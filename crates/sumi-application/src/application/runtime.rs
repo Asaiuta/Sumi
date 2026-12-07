@@ -13,7 +13,7 @@ use tokio::{
 };
 
 use super::{
-    bootstrap, jobs::Cancellation, options::AppOptions, playback, state::AppState, AppError,
+    AppError, bootstrap, jobs::Cancellation, options::AppOptions, playback, state::AppState,
 };
 use crate::{
     runtime::{DataDirectoryLease, RuntimePaths},
@@ -355,12 +355,12 @@ impl Owned {
         let mut failure = self.runtime.block_on(async {
             let mut failure = None;
             for task in supervisors {
-                if let Err(error) = task.await {
-                    if !error.is_cancelled() {
-                        failure.get_or_insert_with(|| {
-                            AppError::Failed(format!("Application supervisor failed: {error}"))
-                        });
-                    }
+                if let Err(error) = task.await
+                    && !error.is_cancelled()
+                {
+                    failure.get_or_insert_with(|| {
+                        AppError::Failed(format!("Application supervisor failed: {error}"))
+                    });
                 }
             }
             if let Err(error) = self.state.playback.jobs.drain().await {

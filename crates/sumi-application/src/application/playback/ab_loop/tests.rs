@@ -179,11 +179,13 @@ fn ab_seek_admission_does_not_write_history_sessions_or_transport_intent() {
         revision
     );
     assert_eq!(state.playback.intent.load(Ordering::Acquire), intent);
-    assert!(state
-        .app_db
-        .recent_playback_history(100)
-        .unwrap()
-        .is_empty());
+    assert!(
+        state
+            .app_db
+            .recent_playback_history(100)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         serde_json::to_value(state.app_db.recent_playback_sessions(10).unwrap()).unwrap(),
         sessions_before
@@ -255,11 +257,13 @@ fn ab_pause_at_boundary_does_not_seek_resume_or_finalize_natural_end() {
         revision
     );
     assert_eq!(*state.playback.active_session_id.lock(), Some(session));
-    assert!(state
-        .app_db
-        .recent_playback_history(100)
-        .unwrap()
-        .is_empty());
+    assert!(
+        state
+            .app_db
+            .recent_playback_history(100)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

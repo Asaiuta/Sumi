@@ -1,10 +1,10 @@
 //! File replacement and scan publication share a gate independent of SQLite reads.
 use super::{
-    now_epoch_secs_i64, AppDatabase, DbError, LibraryRootSourceKind, MediaCodecUpdate,
-    MediaMetadataScanInput,
+    AppDatabase, DbError, LibraryRootSourceKind, MediaCodecUpdate, MediaMetadataScanInput,
+    now_epoch_secs_i64,
 };
 use crate::{decoder::TrackMetadata, metadata::editor::Snapshot};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]

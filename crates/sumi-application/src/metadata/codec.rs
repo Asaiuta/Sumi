@@ -2,7 +2,7 @@
 //! once alongside tag extraction; statistics never open media files.
 use std::{fs::File, path::Path};
 use symphonia::core::{
-    formats::{probe::Hint, TrackType},
+    formats::{TrackType, probe::Hint},
     io::MediaSourceStream,
 };
 

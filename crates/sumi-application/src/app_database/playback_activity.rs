@@ -1,9 +1,9 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value as JsonValue;
 
 use super::{
-    bool_to_sqlite, media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult,
-    PlaybackHistoryEntry, PlaybackRuntimeSnapshot, PlaybackSessionRecord,
+    AppDatabase, DbError, DbResult, PlaybackHistoryEntry, PlaybackRuntimeSnapshot,
+    PlaybackSessionRecord, bool_to_sqlite, media_id_for_path, now_epoch_secs_i64,
 };
 
 const HISTORY_SELECT: &str = r#"

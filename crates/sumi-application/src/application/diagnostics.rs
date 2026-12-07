@@ -1,7 +1,7 @@
 //! Runtime diagnostics for the embedded application.
-use super::{jobs::Ticket, state::AppState, AppError, AppServices};
+use super::{AppError, AppServices, jobs::Ticket, state::AppState};
 use serde::Serialize;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 mod phase_timing;
 mod playback;
@@ -134,16 +134,11 @@ fn build_runtime_diagnostics(data: &AppState) -> RuntimeDiagnosticsSnapshot {
         playback: playback::build_playback_diagnostics(data),
         policies: DiagnosticsPolicies {
             sensitive_paths_redacted: true,
-            cache_cleanup_policy:
-                "provider audio and online lyric caches are cleared by explicit user action",
-            database_cleanup_policy:
-                "startup GC removes terminal analysis tasks/history and orphan cover art",
-            webdav_degradation_policy:
-                "WebDAV browse runs behind analysis concurrency and timeout limits",
-            scan_degradation_policy:
-                "scan task records are bounded by max entries and terminal-record TTL",
-            spectrum_degradation_policy:
-                "spectrum production follows a bounded demand lease refreshed by visible consumers",
+            cache_cleanup_policy: "provider audio and online lyric caches are cleared by explicit user action",
+            database_cleanup_policy: "startup GC removes terminal analysis tasks/history and orphan cover art",
+            webdav_degradation_policy: "WebDAV browse runs behind analysis concurrency and timeout limits",
+            scan_degradation_policy: "scan task records are bounded by max entries and terminal-record TTL",
+            spectrum_degradation_policy: "spectrum production follows a bounded demand lease refreshed by visible consumers",
         },
     }
 }

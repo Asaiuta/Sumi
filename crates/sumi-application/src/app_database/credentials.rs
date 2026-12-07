@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::credential_protection::{protect, unprotect};
 
@@ -33,7 +33,7 @@ pub(super) fn migrate_v4(connection: &Connection) -> DbResult<()> {
     let version: i64 = tx
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|error| DbError::sqlite("read schema version for credential migration", error))?;
-    if version == super::schema::CURRENT_SCHEMA_VERSION {
+    if version == super::schema::V5_SCHEMA_VERSION {
         return Ok(());
     }
     if version != super::schema::V4_SCHEMA_VERSION {
@@ -66,7 +66,7 @@ pub(super) fn migrate_v4(connection: &Connection) -> DbResult<()> {
          CREATE TABLE credential_cleanup_pending (pending INTEGER);",
     )
     .map_err(|error| DbError::sqlite("remove plaintext credential columns", error))?;
-    tx.pragma_update(None, "user_version", super::schema::CURRENT_SCHEMA_VERSION)
+    tx.pragma_update(None, "user_version", super::schema::V5_SCHEMA_VERSION)
         .map_err(|error| DbError::sqlite("record credential migration version", error))?;
     tx.commit()
         .map_err(|error| DbError::sqlite("commit credential migration", error))

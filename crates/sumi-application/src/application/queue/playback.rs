@@ -3,11 +3,11 @@ use super::{AppError, AppServices, QueueService, QueueSource, QueueStart};
 use crate::app_database::{QueueEntryRecord, QueueEntryStatus};
 use crate::application::{
     jobs::Ticket,
-    playback::{lifecycle, load, queue_order, source_access, PlaybackSnapshot},
+    playback::{PlaybackSnapshot, lifecycle, load, queue_order, source_access},
     state::AppState,
 };
 use crate::player::ShuffleMode;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 struct NextPreparation {
     entry: QueueEntryRecord,
     playback_intent: u64,
@@ -247,15 +247,14 @@ impl QueueService {
                 (result, shared, path, position)
             };
             if let Err(error) = result {
-                if let Some(id) = pending_id {
-                    if let Err(persist_error) =
+                if let Some(id) = pending_id
+                    && let Err(persist_error) =
                         state.app_db.mark_queue_entry_status("active", id, QueueEntryStatus::Queued)
                     {
                         log::warn!(
                             "Failed to restore queue entry {id} after next-track preload failed ({error}): {persist_error}"
                         );
                     }
-                }
                 return Err(AppError::Failed(error));
             }
             let session = *state.playback.active_session_id.lock();

@@ -14,15 +14,15 @@ pub(super) fn clamp(value: f64, range: RangeInclusive<f64>) -> f64 {
 }
 
 pub(crate) fn validate_update(update: &EngineSettingsUpdate) -> Result<(), String> {
-    if let Some(volume) = update.volume {
-        if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
-            return Err("Volume must be between 0.0 and 1.0".to_string());
-        }
+    if let Some(volume) = update.volume
+        && (!volume.is_finite() || !(0.0..=1.0).contains(&volume))
+    {
+        return Err("Volume must be between 0.0 and 1.0".to_string());
     }
-    if let Some(eq_type) = update.eq_type.as_deref() {
-        if EqType::parse(eq_type).is_none() {
-            return Err("EQ type must be IIR or FIR".to_string());
-        }
+    if let Some(eq_type) = update.eq_type.as_deref()
+        && EqType::parse(eq_type).is_none()
+    {
+        return Err("EQ type must be IIR or FIR".to_string());
     }
     if let Some(eq_bands) = update.eq_bands.as_ref() {
         let mut unknown_bands = Vec::new();
@@ -34,33 +34,42 @@ pub(crate) fn validate_update(update: &EngineSettingsUpdate) -> Result<(), Strin
         }
         validate_numeric_values("EQ band gain", eq_bands.values().copied(), EQ_GAIN_DB)?;
     }
-    if let Some(Some(sample_rate)) = update.target_samplerate {
-        if !(8_000..=384_000).contains(&sample_rate) {
-            return Err("Target sample rate must be between 8000 and 384000 Hz".to_string());
-        }
+    if let Some(Some(sample_rate)) = update.target_samplerate
+        && !(8_000..=384_000).contains(&sample_rate)
+    {
+        return Err("Target sample rate must be between 8000 and 384000 Hz".to_string());
     }
-    if let Some(bits) = update.output_bits {
-        if !matches!(bits, 16 | 24 | 32) {
-            return Err("Output bit depth must be 16, 24, or 32".to_string());
-        }
+    if let Some(bits) = update.output_bits
+        && !matches!(bits, 16 | 24 | 32)
+    {
+        return Err("Output bit depth must be 16, 24, or 32".to_string());
+    }
+    if update
+        .fade_duration_ms
+        .is_some_and(|value| !(MIN_FADE_DURATION_MS..=MAX_FADE_DURATION_MS).contains(&value))
+    {
+        return Err(format!(
+            "Fade duration must be between {} and {} ms",
+            MIN_FADE_DURATION_MS, MAX_FADE_DURATION_MS
+        ));
     }
     if update.fir_taps == Some(0) {
         return Err("FIR tap count must be positive".to_string());
     }
-    if let Some(quality) = update.resample_quality.as_deref() {
-        if parse_resample_quality(quality).is_none() {
-            return Err(format!("Unknown resample quality: {quality}"));
-        }
+    if let Some(quality) = update.resample_quality.as_deref()
+        && parse_resample_quality(quality).is_none()
+    {
+        return Err(format!("Unknown resample quality: {quality}"));
     }
-    if let Some(mode) = update.loudness_mode.as_deref() {
-        if parse_normalization_mode(mode).is_none() {
-            return Err(format!("Unknown loudness mode: {mode}"));
-        }
+    if let Some(mode) = update.loudness_mode.as_deref()
+        && parse_normalization_mode(mode).is_none()
+    {
+        return Err(format!("Unknown loudness mode: {mode}"));
     }
-    if let Some(curve) = update.noise_shaper_curve.as_deref() {
-        if parse_noise_shaper_curve(curve).is_none() {
-            return Err(format!("Unknown noise shaper curve: {curve}"));
-        }
+    if let Some(curve) = update.noise_shaper_curve.as_deref()
+        && parse_noise_shaper_curve(curve).is_none()
+    {
+        return Err(format!("Unknown noise shaper curve: {curve}"));
     }
     validate_optional_number("Target LUFS", update.target_lufs, TARGET_LUFS)?;
     validate_optional_number("Preamp", update.preamp_db, PREAMP_DB)?;

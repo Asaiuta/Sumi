@@ -85,27 +85,7 @@ pub fn extract_lofty_metadata(path: &str) -> Result<Option<LoftyMetadata>, Lofty
         track_number: tag.track(),
         disc_number: tag.disk(),
         genre: tag.genre().map(|s| s.to_string()),
-        lyrics: tag
-            .get_string(&ItemKey::Lyrics)
-            .and_then(non_empty_tag_string)
-            .or_else(|| {
-                [
-                    "LYRICS",
-                    "UNSYNCEDLYRICS",
-                    "UNSYNCED LYRICS",
-                    "UNSYNCHRONISEDLYRICS",
-                    "UNSYNCHRONISED LYRICS",
-                    "UNSYNCHRONIZEDLYRICS",
-                    "UNSYNCHRONIZED LYRICS",
-                    "SYNCEDLYRICS",
-                    "SYNCED LYRICS",
-                ]
-                .into_iter()
-                .find_map(|key| {
-                    tag.get_string(&ItemKey::Unknown(key.to_string()))
-                        .and_then(non_empty_tag_string)
-                })
-            }),
+        lyrics: lyric_tag(tag),
         ..Default::default()
     };
 
@@ -130,6 +110,52 @@ pub fn extract_lofty_metadata(path: &str) -> Result<Option<LoftyMetadata>, Lofty
         .map(|kbps| f64::from(kbps) * 1000.0);
 
     Ok(Some(meta))
+}
+
+/// Reads lyric tags only. This path deliberately skips audio properties and pictures.
+pub(crate) fn read_local_lyrics(path: &str) -> Result<Option<String>, LoftyMetadataError> {
+    let tagged = Probe::open(path)
+        .map_err(|source| LoftyMetadataError::Open {
+            path: path.to_owned(),
+            source,
+        })?
+        .options(
+            lofty::config::ParseOptions::new()
+                .read_properties(false)
+                .read_cover_art(false),
+        )
+        .read()
+        .map_err(|source| LoftyMetadataError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .and_then(lyric_tag))
+}
+
+fn lyric_tag(tag: &lofty::tag::Tag) -> Option<String> {
+    tag.get_string(&ItemKey::Lyrics)
+        .and_then(non_empty_tag_string)
+        .or_else(|| {
+            [
+                "LYRICS",
+                "UNSYNCEDLYRICS",
+                "UNSYNCED LYRICS",
+                "UNSYNCHRONISEDLYRICS",
+                "UNSYNCHRONISED LYRICS",
+                "UNSYNCHRONIZEDLYRICS",
+                "UNSYNCHRONIZED LYRICS",
+                "SYNCEDLYRICS",
+                "SYNCED LYRICS",
+            ]
+            .into_iter()
+            .find_map(|key| {
+                tag.get_string(&ItemKey::Unknown(key.to_string()))
+                    .and_then(non_empty_tag_string)
+            })
+        })
 }
 
 /// Read local-file metadata through the same sources the player and library use.
@@ -205,40 +231,6 @@ fn non_empty_tag_string(value: &str) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        extract_lofty_metadata, parse_year_from_date, read_local_metadata, LoftyMetadataError,
-    };
-
-    #[test]
-    fn successful_untagged_audio_is_not_a_probe_failure() {
-        let path =
-            std::env::temp_dir().join(format!("sumi-untagged-{}.wav", rand::random::<u64>()));
-        crate::application::test_support::write_wave(&path, 1);
-
-        let metadata = read_local_metadata(&path.to_string_lossy()).unwrap();
-
-        assert!(!metadata.probe_failed);
-        assert!(metadata.metadata.title.is_none());
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn year_parser_does_not_panic_when_four_bytes_split_a_character() {
-        assert_eq!(parse_year_from_date("a🎵bc"), None);
-        assert_eq!(parse_year_from_date("2023-01-15"), Some(2023));
-    }
-
-    #[test]
-    fn lofty_extractor_preserves_open_failure() {
-        let path =
-            std::env::temp_dir().join(format!("sumi-missing-lofty-{}.flac", rand::random::<u64>()));
-        let error = extract_lofty_metadata(&path.to_string_lossy()).unwrap_err();
-        assert!(matches!(error, LoftyMetadataError::Open { .. }));
-    }
-}
-
 /// Merge lofty metadata into Symphonia's `TrackMetadata`.
 ///
 /// Fields from `lofty` take precedence because its tag parsing is more complete.
@@ -269,10 +261,44 @@ pub fn merge_lofty_into(symphonia: &mut TrackMetadata, lofty_meta: &LoftyMetadat
         symphonia.lyrics = Some(v.clone());
     }
     // Only use lofty cover art if Symphonia didn't extract any.
-    if symphonia.cover_art.is_none() {
-        if let Some(ref art) = lofty_meta.cover_art {
-            symphonia.cover_art = Some(art.clone());
-            symphonia.cover_art_mime = lofty_meta.cover_art_mime.clone();
-        }
+    if symphonia.cover_art.is_none()
+        && let Some(ref art) = lofty_meta.cover_art
+    {
+        symphonia.cover_art = Some(art.clone());
+        symphonia.cover_art_mime = lofty_meta.cover_art_mime.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        LoftyMetadataError, extract_lofty_metadata, parse_year_from_date, read_local_metadata,
+    };
+
+    #[test]
+    fn successful_untagged_audio_is_not_a_probe_failure() {
+        let path =
+            std::env::temp_dir().join(format!("sumi-untagged-{}.wav", rand::random::<u64>()));
+        crate::application::test_support::write_wave(&path, 1);
+
+        let metadata = read_local_metadata(&path.to_string_lossy()).unwrap();
+
+        assert!(!metadata.probe_failed);
+        assert!(metadata.metadata.title.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn year_parser_does_not_panic_when_four_bytes_split_a_character() {
+        assert_eq!(parse_year_from_date("a🎵bc"), None);
+        assert_eq!(parse_year_from_date("2023-01-15"), Some(2023));
+    }
+
+    #[test]
+    fn lofty_extractor_preserves_open_failure() {
+        let path =
+            std::env::temp_dir().join(format!("sumi-missing-lofty-{}.flac", rand::random::<u64>()));
+        let error = extract_lofty_metadata(&path.to_string_lossy()).unwrap_err();
+        assert!(matches!(error, LoftyMetadataError::Open { .. }));
     }
 }

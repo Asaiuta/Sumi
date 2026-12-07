@@ -1,8 +1,8 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use super::{
-    now_epoch_secs_i64, AppDatabase, DbError, DbResult, LibraryRootRecord, LibraryRootScanStatus,
-    LibraryRootSourceKind,
+    AppDatabase, DbError, DbResult, LibraryRootRecord, LibraryRootScanStatus,
+    LibraryRootSourceKind, now_epoch_secs_i64,
 };
 
 fn library_root_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryRootRecord> {

@@ -8,7 +8,7 @@ use audio_runtime_paths::FILE_ONLINE_SETTINGS;
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
-    sync::{atomic::AtomicU64, Arc},
+    sync::{Arc, atomic::AtomicU64},
 };
 
 pub(crate) fn test_app_state_for_analysis(
@@ -146,7 +146,7 @@ pub(crate) fn stage_ready_gapless_preload(
 ) {
     use crate::player::streaming::{
         memory::DecodedMemoryOwner,
-        pcm_window::{geometry::PcmWindowGeometry, PcmWindow},
+        pcm_window::{PcmWindow, geometry::PcmWindowGeometry},
         rt_view::{
             PendingPreloadIdentity, ProducerSnapshot, StreamingDecodeState, StreamingRtView,
             WindowIdentitySnapshot,
@@ -240,7 +240,6 @@ pub(crate) fn stage_ready_gapless_preload(
 pub(crate) fn render_across_track_end(shared: &crate::player::SharedState) -> [f32; 8] {
     let mut chain = crate::processor::DspChain::with_capacity(0, 44_100).expect("dsp chain");
     let loudness = Arc::new(crate::processor::AtomicLoudnessState::default());
-    let (spectrum_tx, _spectrum_rx) = crossbeam::channel::bounded(4);
     let mut scratch = crate::player::CallbackScratch::new(2);
     let mut output = [0.0; 8];
     crate::player::audio_callback_lockfree(
@@ -250,7 +249,6 @@ pub(crate) fn render_across_track_end(shared: &crate::player::SharedState) -> [f
             dsp_chain: &mut chain,
             final_noise_shaper: None,
             loudness_state: &loudness,
-            spectrum_tx: &spectrum_tx,
             channels: 2,
             resampler: &mut None,
             scratch: &mut scratch,

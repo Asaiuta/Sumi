@@ -1,20 +1,20 @@
 //! Login credentials never cross the application result boundary.
 use super::{
-    identity_changed, read_profile_snapshot, snapshot, AccountService, AccountSnapshot,
-    NcmProfileSnapshot,
+    AccountService, AccountSnapshot, NcmProfileSnapshot, identity_changed, read_profile_snapshot,
+    snapshot,
 };
 use crate::app_database::NcmAccountUpsert;
 use crate::application::{
-    jobs::{Cancellation, Ticket},
     AppError,
+    jobs::{Cancellation, Ticket},
 };
 use serde_json::Value;
 use std::{
     future::Future,
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
-use sumi_ncm_api::{has_login_cookie, merge_login_cookie, NcmApiClient, NcmQuery};
+use sumi_ncm_api::{NcmApiClient, NcmQuery, has_login_cookie, merge_login_cookie};
 
 #[derive(Clone)]
 pub struct QrLoginChallenge {
@@ -242,6 +242,7 @@ fn read_user_level(body: &Value) -> Option<i64> {
         .flatten()
 }
 
+/// Only an explicit login-required or guest response yields an expired session.
 fn authenticated_profile(body: &Value) -> Result<Option<NcmProfileSnapshot>, AppError> {
     let data = body
         .get("data")
@@ -251,23 +252,28 @@ fn authenticated_profile(body: &Value) -> Result<Option<NcmProfileSnapshot>, App
     if code == Some(301) {
         return Ok(None);
     }
-    if code != Some(200) || (data.get("account").is_none() && data.get("profile").is_none()) {
+    if code != Some(200) {
         return Err(AppError::Upstream(
             "Unrecognized NetEase login status".into(),
         ));
     }
-    if !data["account"].is_object()
-        || data["account"]["anonimous"].as_bool() == Some(true)
-        || !data["profile"].is_object()
-    {
+    let account = &data["account"];
+    if account["anonimous"].as_bool() == Some(true) {
         return Ok(None);
     }
-    let profile = read_profile_snapshot(body).filter(|profile| {
-        data["profile"]["userId"].as_i64() == Some(profile.user_id)
-            && profile.user_id > 0
-            && profile.nickname.is_some()
-    });
-    Ok(profile)
+    let profile_id = data["profile"]["userId"].as_i64();
+    let account_id = account["id"].as_i64();
+    read_profile_snapshot(body)
+        .filter(|profile| {
+            account.is_object()
+                && profile_id == Some(profile.user_id)
+                && profile.user_id > 0
+                && account_id.is_none_or(|id| id == profile.user_id)
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            AppError::Upstream("Incomplete or inconsistent NetEase login profile".into())
+        })
 }
 
 #[cfg(test)]
@@ -310,9 +316,30 @@ mod tests {
             "code": 200, "account": {"id": 42, "anonimous": true}, "profile": profile
         });
         assert!(authenticated_profile(&guest).unwrap().is_none());
-        let signed_out = serde_json::json!({"code": 200, "account": account, "profile": null});
-        assert!(authenticated_profile(&signed_out).unwrap().is_none());
-        assert!(authenticated_profile(&serde_json::json!({"code": 200})).is_err());
+        assert!(
+            authenticated_profile(&serde_json::json!({"code": 301}))
+                .unwrap()
+                .is_none()
+        );
+
+        let without_nickname = serde_json::json!({
+            "code": 200, "account": account, "profile": {"userId": 42}
+        });
+        let profile = authenticated_profile(&without_nickname).unwrap().unwrap();
+        assert_eq!(profile.user_id, 42);
+        assert!(profile.nickname.is_none());
+
+        for incomplete in [
+            serde_json::json!({"code": 200, "account": account, "profile": null}),
+            serde_json::json!({"code": 200, "account": account, "profile": {"nickname": "Missing ID"}}),
+            serde_json::json!({"code": 200, "account": account, "profile": {"userId": 43}}),
+            serde_json::json!({"code": 200}),
+        ] {
+            assert!(matches!(
+                authenticated_profile(&incomplete),
+                Err(AppError::Upstream(_))
+            ));
+        }
         assert!(validate_cookie("MUSIC_A=guest").is_err());
         assert!(validate_cookie("MUSIC_U=token==").is_ok());
     }
@@ -347,14 +374,16 @@ mod tests {
         cancel.cancel();
         assert!(matches!(ticket.blocking_result(), Err(AppError::Cancelled)));
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(services
-            .accounts()
-            .snapshot()
-            .unwrap()
-            .blocking_result()
-            .unwrap()
-            .accounts
-            .is_empty());
+        assert!(
+            services
+                .accounts()
+                .snapshot()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .accounts
+                .is_empty()
+        );
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

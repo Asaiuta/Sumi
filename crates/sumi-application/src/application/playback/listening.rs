@@ -1,7 +1,7 @@
 //! Local listening ledger. This is independent of provider scrobble submission.
 use std::time::{Duration, Instant};
 
-use crate::app_database::{AppDatabase, ListeningError};
+use crate::app_database::{AppDatabase, ListeningError, MIN_LISTENING_MS};
 
 #[derive(Default)]
 pub(crate) struct ListeningState {
@@ -49,25 +49,44 @@ impl ListeningState {
         playing: bool,
         now: Instant,
         wall: u64,
-    ) -> Result<bool, ListeningError> {
-        let mut changed = false;
-        if self
+    ) -> (bool, Result<(), ListeningError>) {
+        let counted = if self
             .active
             .as_ref()
             .is_some_and(|session| Some(session.playback_id) != playback_id)
         {
-            changed |= self.finish(db, now)?;
-        }
-        if self.active.is_none() && playing {
-            if let Some(playback_id) = playback_id {
-                self.active = Some(Session {
-                    playback_id,
-                    row_id: db.begin_listening_session(playback_id, wall)?,
-                    clock: ListeningClock::default(),
-                    checkpoint: now,
-                });
-                changed = true;
+            match self.finish(db, now) {
+                Ok(counted) => counted,
+                Err(error) => return (false, Err(error)),
             }
+        } else {
+            false
+        };
+        // A committed finalization survives a failure to start the next session.
+        (
+            counted,
+            self.update_active(db, playback_id, playing, now, wall),
+        )
+    }
+
+    fn update_active(
+        &mut self,
+        db: &AppDatabase,
+        playback_id: Option<i64>,
+        playing: bool,
+        now: Instant,
+        wall: u64,
+    ) -> Result<(), ListeningError> {
+        if self.active.is_none()
+            && playing
+            && let Some(playback_id) = playback_id
+        {
+            self.active = Some(Session {
+                playback_id,
+                row_id: db.begin_listening_session(playback_id, wall)?,
+                clock: ListeningClock::default(),
+                checkpoint: now,
+            });
         }
         if let Some(session) = self.active.as_mut() {
             let stopped = session.clock.running.is_some() && !playing;
@@ -78,10 +97,9 @@ impl ListeningState {
             {
                 db.checkpoint_listening(session.row_id, session.clock.elapsed_ms(now), false)?;
                 session.checkpoint = now;
-                changed = true;
             }
         }
-        Ok(changed)
+        Ok(())
     }
 
     pub(crate) fn finish(
@@ -89,13 +107,15 @@ impl ListeningState {
         db: &AppDatabase,
         now: Instant,
     ) -> Result<bool, ListeningError> {
-        let changed = self.active.is_some();
-        if let Some(session) = self.active.as_mut() {
-            session.clock.sync(false, now);
-            db.checkpoint_listening(session.row_id, session.clock.elapsed_ms(now), true)?;
-        }
+        let Some(session) = self.active.as_mut() else {
+            return Ok(false);
+        };
+        session.clock.sync(false, now);
+        let elapsed = session.clock.elapsed_ms(now);
+        db.checkpoint_listening(session.row_id, elapsed, true)?;
         self.active = None;
-        Ok(changed)
+        // Listening queries include only finalized sessions of at least five seconds.
+        Ok(elapsed >= MIN_LISTENING_MS)
     }
 }
 
@@ -107,24 +127,19 @@ pub(crate) fn sync_from_shared(
     let active = data.playback.active_session_id.lock();
     let playing = shared.state.load() == crate::player::PlayerState::Playing
         && !shared.loading.is_loading.load(Ordering::Acquire);
-    let result = data.playback.listening.lock().sync(
+    let (counted, result) = data.playback.listening.lock().sync(
         &data.app_db,
         *active,
         playing,
         Instant::now(),
         super::now_epoch_secs(),
     );
-    match result {
-        Ok(false) => {}
-        Ok(true) => data
-            .changes
-            .publish(&[crate::application::changes::Domain::Listening]),
-        Err(error) => {
-            // A previous session may have finalized before a later write failed.
-            data.changes
-                .publish(&[crate::application::changes::Domain::Listening]);
-            log::warn!("Listening checkpoint failed: {error}");
-        }
+    if counted {
+        data.changes
+            .publish(&[crate::application::changes::Domain::Listening]);
+    }
+    if let Err(error) = result {
+        log::warn!("Listening checkpoint failed: {error}");
     }
 }
 
@@ -174,12 +189,14 @@ mod tests {
             .unwrap();
         let t = Instant::now();
         let mut state = ListeningState::default();
-        state.sync(&db, Some(id), true, t, 100).unwrap();
+        state.sync(&db, Some(id), true, t, 100).1.unwrap();
         state
             .sync(&db, Some(id), false, t + Duration::from_secs(3), 103)
+            .1
             .unwrap();
         state
             .sync(&db, Some(id), true, t + Duration::from_secs(20), 120)
+            .1
             .unwrap();
         state.finish(&db, t + Duration::from_secs(24)).unwrap();
         state.finish(&db, t + Duration::from_secs(25)).unwrap();
@@ -188,10 +205,11 @@ mod tests {
         assert_eq!(tracks[0].listened_ms, 7000);
         state
             .sync(&db, Some(id), true, t + Duration::from_secs(30), 130)
+            .1
             .unwrap();
-        state
-            .sync(&db, None, false, t + Duration::from_secs(36), 136)
-            .unwrap();
+        let (counted, result) = state.sync(&db, None, false, t + Duration::from_secs(36), 136);
+        result.unwrap();
+        assert!(counted);
         let tracks = db.top_listened_tracks(6).unwrap();
         assert_eq!(tracks[0].play_count, 2);
         assert_eq!(tracks[0].listened_ms, 13000);
@@ -201,11 +219,11 @@ mod tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
-    use crate::application::{test_support::test_app_state_for_analysis, AppServices};
+    use crate::application::{AppServices, test_support::test_app_state_for_analysis};
     use crate::player::PlayerState;
 
     #[test]
-    fn listening_publication_follows_durable_changes_and_suppresses_unchanged_sync() {
+    fn listening_publication_follows_counted_finalization() {
         let dir = std::env::temp_dir().join(format!(
             "sumi-listening-revisions-{}",
             rand::random::<u64>()
@@ -232,21 +250,45 @@ mod publication_tests {
         let revision = || services.subscribe().unwrap().initial.listening;
         let before = revision();
         sync_from_shared(&state, &shared);
-        let started = revision();
-        assert!(started > before);
+        assert_eq!(revision(), before);
+        let mut listening = state.playback.listening.lock();
+        let session = listening.active.as_mut().unwrap();
+        let earlier = Instant::now() - Duration::from_secs(6);
+        session.clock.running = Some(earlier);
+        session.checkpoint = earlier;
+        drop(listening);
         sync_from_shared(&state, &shared);
-        assert_eq!(revision(), started);
+        assert_eq!(revision(), before);
         shared.state.store(PlayerState::Paused);
         sync_from_shared(&state, &shared);
-        let paused = revision();
-        assert!(paused > started);
-        sync_from_shared(&state, &shared);
-        assert_eq!(revision(), paused);
+        assert_eq!(revision(), before);
         finish(&state).unwrap();
         let finished = revision();
-        assert!(finished > paused);
+        assert!(finished > before);
         finish(&state).unwrap();
         assert_eq!(revision(), finished);
+
+        shared.state.store(PlayerState::Playing);
+        sync_from_shared(&state, &shared);
+        finish(&state).unwrap();
+        assert_eq!(revision(), finished);
+
+        sync_from_shared(&state, &shared);
+        state
+            .playback
+            .listening
+            .lock()
+            .active
+            .as_mut()
+            .unwrap()
+            .clock
+            .running = Some(Instant::now() - Duration::from_secs(6));
+        *state.playback.active_session_id.lock() = Some(i64::MAX);
+        sync_from_shared(&state, &shared);
+        let switched = revision();
+        assert!(switched > finished);
+        sync_from_shared(&state, &shared);
+        assert_eq!(revision(), switched);
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }

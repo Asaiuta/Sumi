@@ -2,8 +2,8 @@
 //! See `crates/sumi-application/SIGNATURE-LICENSE-MIT.txt`.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     OnceLock,
+    atomic::{AtomicBool, Ordering},
 };
 
 const SAMPLE_RATE: usize = 16_000;

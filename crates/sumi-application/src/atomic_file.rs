@@ -48,15 +48,14 @@ pub(crate) fn write(path: &Path, content: &[u8]) -> Result<(), String> {
         Ok(())
     })();
 
-    if write_result.is_err() {
-        if let Err(error) = fs::remove_file(&temp_path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                log::warn!(
-                    "Failed to remove temporary file '{}': {error}",
-                    temp_path.display()
-                );
-            }
-        }
+    if write_result.is_err()
+        && let Err(error) = fs::remove_file(&temp_path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!(
+            "Failed to remove temporary file '{}': {error}",
+            temp_path.display()
+        );
     }
     write_result
 }
@@ -84,8 +83,8 @@ pub(crate) fn replace(temp_path: &Path, destination: &Path) -> std::io::Result<(
 pub(crate) fn replace(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-        REPLACEFILE_WRITE_THROUGH,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_WRITE_THROUGH,
+        ReplaceFileW,
     };
 
     fn wide(path: &Path) -> Vec<u16> {

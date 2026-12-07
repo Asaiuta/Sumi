@@ -5,10 +5,10 @@ use super::queue_order::emit_queue_updated_from_shared;
 use super::queue_preload::requeue_failed_preload_candidate;
 use crate::app_database::{PlaybackRuntimeSnapshot, QueueEntryStatus};
 use crate::application::state_view::build_runtime_snapshot;
-use crate::application::{state::AppState, AppError};
+use crate::application::{AppError, state::AppState};
 use crate::player::{RepeatMode, SharedState};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 fn emit_playback_history_updated_from_shared(shared: &Arc<SharedState>) {
     shared.events.event_flags.fetch_or(
@@ -143,28 +143,28 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
     let current_path = shared_state.track_identity().path().map(str::to_owned);
     let current_entry_id = shared_state.current_queue_entry_id();
 
-    if repeat_mode == RepeatMode::One {
-        if let Some(ref path) = current_path {
-            log::info!("Repeat one restarting '{}'", path);
-            let restart_result = {
-                let mut player = data.player.lock();
-                player.seek(0.0).and_then(|_| player.play())
-            };
-            if let Err(e) = restart_result {
-                log::warn!(
-                    "Failed to restart repeat-one playback for '{}': {}",
-                    path,
-                    e
-                );
-                finish_active_session_on_natural_end(data);
-            } else {
-                emit_playback_event_from_shared(
-                    &shared_state,
-                    crate::player::EVENT_PLAYBACK_SEEKED | crate::player::EVENT_PLAYBACK_STARTED,
-                );
-            }
-            return;
+    if repeat_mode == RepeatMode::One
+        && let Some(ref path) = current_path
+    {
+        log::info!("Repeat one restarting '{}'", path);
+        let restart_result = {
+            let mut player = data.player.lock();
+            player.seek(0.0).and_then(|_| player.play())
+        };
+        if let Err(e) = restart_result {
+            log::warn!(
+                "Failed to restart repeat-one playback for '{}': {}",
+                path,
+                e
+            );
+            finish_active_session_on_natural_end(data);
+        } else {
+            emit_playback_event_from_shared(
+                &shared_state,
+                crate::player::EVENT_PLAYBACK_SEEKED | crate::player::EVENT_PLAYBACK_STARTED,
+            );
         }
+        return;
     }
 
     match data

@@ -3,8 +3,8 @@ use crate::application::ncm::browse;
 use crate::{
     app_database::NcmAccountUpsert,
     application::{
-        playback::{queue_order, queue_preload},
         AppOptions, AppRuntime,
+        playback::{queue_order, queue_preload},
     },
 };
 use std::time::Duration;
@@ -121,15 +121,16 @@ fn account_round_trip_rejects_held_refill_and_exits_mode() {
         Err(AppError::Conflict(_))
     ));
     assert!(!app.state().unwrap().playback.radio.active());
-    assert!(app
-        .state()
-        .unwrap()
-        .playback
-        .radio
-        .state
-        .lock()
-        .tracks
-        .is_empty());
+    assert!(
+        app.state()
+            .unwrap()
+            .playback
+            .radio
+            .state
+            .lock()
+            .tracks
+            .is_empty()
+    );
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -228,9 +229,11 @@ fn fm_does_not_mutate_queue_snapshot_and_locks_shuffle_repeat_and_previous() {
         app.queue().previous().unwrap().blocking_result(),
         Err(AppError::Conflict(_))
     ));
-    assert!(queue_preload::queue_next_from_persistent_queue(&state)
-        .unwrap()
-        .is_none());
+    assert!(
+        queue_preload::queue_next_from_persistent_queue(&state)
+            .unwrap()
+            .is_none()
+    );
     let replacement = directory.join("local-new.wav");
     std::fs::write(&replacement, []).unwrap();
     app.queue()
@@ -245,14 +248,15 @@ fn fm_does_not_mutate_queue_snapshot_and_locks_shuffle_repeat_and_previous() {
     drop(state);
     owner.shutdown().unwrap();
     let (owner, app) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
-    assert!(app
-        .playback()
-        .snapshot()
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .fm
-        .is_none());
+    assert!(
+        app.playback()
+            .snapshot()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .fm
+            .is_none()
+    );
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }

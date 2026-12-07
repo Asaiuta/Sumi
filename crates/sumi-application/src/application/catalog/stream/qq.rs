@@ -1,15 +1,15 @@
 use super::{
-    url_policy::{self, StreamProvider},
     ResolvedCatalogStream,
+    url_policy::{self, StreamProvider},
 };
 use crate::stream_quality::{QqQuality, QualityPreference, StreamQuality};
 use crate::{
-    application::{providers::qq, AppError},
-    track_metadata::ProviderTrackMetadata,
     TrackId,
+    application::{AppError, providers::qq},
+    track_metadata::ProviderTrackMetadata,
 };
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) async fn resolve(
     client: &Client,

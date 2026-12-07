@@ -1,6 +1,6 @@
 //! Durable application settings. Runtime publication follows successful replacement.
 use parking_lot::Mutex;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{io::Read, path::PathBuf};
 
 const MAX_BYTES: usize = 128 * 1024;
@@ -124,15 +124,17 @@ mod tests {
         assert_eq!(store.get(), expected);
         assert_eq!(SettingsFile::<Values>::load(path.clone()).get(), expected);
         let bytes = std::fs::read(&path).unwrap();
-        assert!(store
-            .change(
-                |value| {
-                    value.first = 0;
-                    Err("invalid".into())
-                },
-                |_| panic!("must not publish")
-            )
-            .is_err());
+        assert!(
+            store
+                .change(
+                    |value| {
+                        value.first = 0;
+                        Err("invalid".into())
+                    },
+                    |_| panic!("must not publish")
+                )
+                .is_err()
+        );
         assert_eq!(store.get(), expected);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_file(path).unwrap();
@@ -146,9 +148,11 @@ mod tests {
         ));
         let store = SettingsFile::<String>::load(path.clone());
         store.update("retained".into(), |_| {}).unwrap();
-        assert!(store
-            .update("x".repeat(super::MAX_BYTES), |_| panic!("must not publish"))
-            .is_err());
+        assert!(
+            store
+                .update("x".repeat(super::MAX_BYTES), |_| panic!("must not publish"))
+                .is_err()
+        );
         assert_eq!(store.get(), "retained");
         assert_eq!(SettingsFile::<String>::load(path.clone()).get(), "retained");
         std::fs::write(&path, vec![b' '; super::MAX_BYTES + 1]).unwrap();

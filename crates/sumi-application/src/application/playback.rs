@@ -1,7 +1,7 @@
 //! Typed playback commands. Admission is bounded and mutations share the
 //! settings control lane. Decoder opening remains in the owned player workers.
 
-use super::{jobs::Ticket, state::AppState, state_view, AppError, AppServices};
+use super::{AppError, AppServices, jobs::Ticket, state::AppState, state_view};
 use crate::player::{RepeatMode, ShuffleMode};
 pub(crate) mod ab_loop;
 pub(crate) mod lifecycle;
@@ -18,7 +18,7 @@ pub(crate) mod source_access;
 pub(crate) mod tag_edit;
 
 use crate::player::SharedState;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use super::state_view::PlaybackSnapshot;
@@ -357,8 +357,8 @@ pub(super) fn apply_transport(
         if let Err(error) = persisted {
             log::warn!("Failed to update playback session {session_id}: {error}");
         }
-        if let Some(path) = path {
-            if let Err(error) = lifecycle::append_playback_history_and_emit(
+        if let Some(path) = path
+            && let Err(error) = lifecycle::append_playback_history_and_emit(
                 state,
                 &shared,
                 Some(session_id),
@@ -366,11 +366,11 @@ pub(super) fn apply_transport(
                 kind,
                 position,
                 payload.as_ref(),
-            ) {
-                log::warn!(
-                    "Failed to append {kind} playback history for session {session_id} at '{path}': {error}"
-                );
-            }
+            )
+        {
+            log::warn!(
+                "Failed to append {kind} playback history for session {session_id} at '{path}': {error}"
+            );
         }
     }
     if matches!(command, Transport::Stop) {
@@ -463,11 +463,9 @@ pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::J
                         && !shared.preload_failed_for_load(
                             shared.loading.load_generation.load(Ordering::Acquire),
                         )
+                        && let Err(error) = queue_preload::queue_next_from_persistent_queue(&owned)
                     {
-                        if let Err(error) = queue_preload::queue_next_from_persistent_queue(&owned)
-                        {
-                            log::warn!("Supervisor failed to preload next queue entry: {error}");
-                        }
+                        log::warn!("Supervisor failed to preload next queue entry: {error}");
                     }
                     ncm_scrobble::sync_ncm_scrobble_segment_from_shared(&owned, &shared);
                     if checkpoint {

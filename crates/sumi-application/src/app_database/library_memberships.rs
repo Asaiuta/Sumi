@@ -1,15 +1,15 @@
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, LibraryCleanupReport,
-    LibraryRootDeleteRecord, LibraryRootScanStatus, LibraryRootSourceKind,
-    LibraryScanFinalizeRecord, LibraryScanSnapshotRecord,
+    AppDatabase, DbError, DbResult, LibraryCleanupReport, LibraryRootDeleteRecord,
+    LibraryRootScanStatus, LibraryRootSourceKind, LibraryScanFinalizeRecord,
+    LibraryScanSnapshotRecord, media_id_for_path, now_epoch_secs_i64,
 };
 
 mod cleanup;
 mod metadata_probe_failures;
-pub(super) use cleanup::{cleanup_media_targets_tx, LibraryCleanupTarget};
+pub(super) use cleanup::{LibraryCleanupTarget, cleanup_media_targets_tx};
 pub(crate) use metadata_probe_failures::LocalMetadataProbeFailure;
 use metadata_probe_failures::{clear_probe_seen_on, prune_unseen_probe_failures_on};
 #[derive(Debug, thiserror::Error)]

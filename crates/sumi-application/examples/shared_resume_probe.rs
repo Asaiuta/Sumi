@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 use sumi_application::application::{
-    diagnostics::PlaybackDiagnostics, jobs::Ticket, playback::LoadTrack, AppOptions, AppRuntime,
-    AppServices,
+    AppOptions, AppRuntime, AppServices, diagnostics::PlaybackDiagnostics, jobs::Ticket,
+    playback::LoadTrack,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

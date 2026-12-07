@@ -67,7 +67,7 @@ pub(crate) fn http_client() -> &'static Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_json, MAX_RESPONSE_BYTES};
+    use super::{MAX_RESPONSE_BYTES, decode_json};
     use crate::application::AppError;
     use reqwest::Client;
     use std::{

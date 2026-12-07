@@ -1,7 +1,7 @@
 use super::*;
+use crate::TrackId;
 use crate::decoder::TrackMetadata;
 use crate::webdav::WebDavConfig;
-use crate::TrackId;
 use crate::{application::library::catalog, library_catalog::*};
 use rusqlite::params;
 use std::collections::HashSet;

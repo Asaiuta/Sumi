@@ -4,15 +4,15 @@ mod shazam;
 mod signature;
 
 use super::{
-    jobs::{Cancellation, Ticket},
     AppError, AppServices,
+    jobs::{Cancellation, Ticket},
 };
 use serde::Serialize;
 use std::{
     future::Future,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -237,8 +237,8 @@ fn validate_samples(samples: &[i16]) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_samples, CaptureControl, RecognitionPhase, MAX_CAPTURE_SAMPLES,
-        MIN_RECOGNITION_SAMPLES,
+        CaptureControl, MAX_CAPTURE_SAMPLES, MIN_RECOGNITION_SAMPLES, RecognitionPhase,
+        validate_samples,
     };
     use crate::application::{AppError, AppOptions, AppRuntime};
 

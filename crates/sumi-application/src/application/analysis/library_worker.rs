@@ -1,13 +1,14 @@
 //! Own local scan worker lifetime, cancellation, progress and final publication.
-use super::library::{finalize_scan, persist_library_scan_task, LibraryScanMode};
 use super::AnalysisCancelToken;
-use crate::application::{state::AppState, AppError};
-use crossbeam::channel::{bounded, Receiver, SendTimeoutError, Sender};
+use super::library::{finalize_scan, persist_library_scan_task};
+use super::library_scheduler::ScanIntent;
+use crate::application::{AppError, state::AppState};
+use crossbeam::channel::{Receiver, SendTimeoutError, Sender, bounded};
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -26,6 +27,82 @@ const LOCAL_SCAN_DB_BATCH_MAX_BYTES: usize = 64 * 1024 * 1024;
 const LOCAL_SCAN_PROGRESS_INTERVAL: u64 = 25;
 const LOCAL_SCAN_CHANNEL_RETRY_MS: u64 = 100;
 
+// This accounts retained scan payload, not decoder scratch or process RSS.
+const LOCAL_SCAN_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+const LOCAL_SCAN_ITEM_BYTES: usize = 8 * 1024 * 1024;
+
+struct PayloadBudget {
+    available: parking_lot::Mutex<usize>,
+    changed: parking_lot::Condvar,
+    item_limit: usize,
+}
+
+struct PayloadPermit {
+    budget: Arc<PayloadBudget>,
+    bytes: usize,
+}
+
+struct BudgetedResult {
+    item: probe::ProbeResult,
+    permit: PayloadPermit,
+}
+
+impl PayloadBudget {
+    fn new(bytes: usize, item_limit: usize) -> Arc<Self> {
+        assert!(item_limit > 0 && item_limit <= bytes);
+        Arc::new(Self {
+            available: parking_lot::Mutex::new(bytes),
+            changed: parking_lot::Condvar::new(),
+            item_limit,
+        })
+    }
+
+    // Reserve before decoding. Unused credit is returned before queue publication.
+    fn reserve(self: &Arc<Self>, cancel: &AnalysisCancelToken) -> Result<PayloadPermit, AppError> {
+        let mut available = self.available.lock();
+        loop {
+            cancel.check()?;
+            if *available >= self.item_limit {
+                *available -= self.item_limit;
+                return Ok(PayloadPermit {
+                    budget: self.clone(),
+                    bytes: self.item_limit,
+                });
+            }
+            self.changed.wait_for(
+                &mut available,
+                Duration::from_millis(LOCAL_SCAN_CHANNEL_RETRY_MS),
+            );
+        }
+    }
+}
+
+impl PayloadPermit {
+    fn admit(mut self, item: probe::ProbeResult) -> Result<BudgetedResult, AppError> {
+        let bytes = item.estimated_batch_bytes();
+        if bytes > self.bytes {
+            // In particular, a failed embedded-cover cache write may leave a BLOB.
+            // Fail the scan without finalization rather than discard art or exceed credit.
+            return Err(AppError::Failed(format!(
+                "Local scan payload is {bytes} bytes (item limit: {} bytes); embedded cover cache fallback or metadata exceeds the retained payload budget",
+                self.bytes
+            )));
+        }
+        let released = self.bytes - bytes;
+        self.bytes = bytes;
+        *self.budget.available.lock() += released;
+        self.budget.changed.notify_all();
+        Ok(BudgetedResult { item, permit: self })
+    }
+}
+
+impl Drop for PayloadPermit {
+    fn drop(&mut self) {
+        *self.budget.available.lock() += self.bytes;
+        self.budget.changed.notify_all();
+    }
+}
+
 fn estimated_metadata_bytes(metadata: &crate::decoder::TrackMetadata) -> usize {
     metadata.title.as_ref().map_or(0, String::len)
         + metadata.artist.as_ref().map_or(0, String::len)
@@ -43,7 +120,7 @@ pub(super) fn scan_local_library(
     root_id: i64,
     root_path: &str,
     cancel_token: AnalysisCancelToken,
-    mode: LibraryScanMode,
+    intent: ScanIntent,
     cue_encoding: crate::cue_sheet::CueTextEncoding,
 ) -> Result<(), AppError> {
     cancel_token.check()?;
@@ -75,7 +152,7 @@ pub(super) fn scan_local_library(
     let cover_max_bytes = data.library_scans.cover_max_bytes().max(1);
     let cover_cache_dir = data.runtime_paths.cover_cache_dir.clone();
     let (path_tx, path_rx) = bounded::<PathBuf>(LOCAL_SCAN_CHANNEL_CAPACITY);
-    let (write_tx, write_rx) = bounded::<probe::ProbeResult>(LOCAL_SCAN_CHANNEL_CAPACITY);
+    let (write_tx, write_rx) = bounded::<BudgetedResult>(LOCAL_SCAN_CHANNEL_CAPACITY);
 
     let writer_handle = spawn_local_scan_writer(
         data,
@@ -88,7 +165,7 @@ pub(super) fn scan_local_library(
     let probe = Arc::new(probe::ProbeContext {
         snapshot,
         probe_failures,
-        mode,
+        intent,
         covers: probe::CoverPolicy {
             max_bytes: cover_max_bytes,
             cache_dir: cover_cache_dir,
@@ -96,6 +173,7 @@ pub(super) fn scan_local_library(
     });
     let worker_handles = spawn_local_scan_workers(
         worker_count,
+        PayloadBudget::new(LOCAL_SCAN_PAYLOAD_BYTES, LOCAL_SCAN_ITEM_BYTES),
         path_rx,
         write_tx.clone(),
         probe,
@@ -206,14 +284,16 @@ fn scan_local_cue_sheets(
 
 fn spawn_local_scan_workers(
     worker_count: usize,
+    budget: Arc<PayloadBudget>,
     path_rx: Receiver<PathBuf>,
-    write_tx: Sender<probe::ProbeResult>,
+    write_tx: Sender<BudgetedResult>,
     probe: Arc<probe::ProbeContext>,
     scanned_count: Arc<AtomicU64>,
     cancel_token: AnalysisCancelToken,
 ) -> Vec<std::thread::JoinHandle<Result<(), AppError>>> {
     (0..worker_count)
         .map(|_| {
+            let budget = budget.clone();
             let path_rx = path_rx.clone();
             let write_tx = write_tx.clone();
             let probe = Arc::clone(&probe);
@@ -223,7 +303,11 @@ fn spawn_local_scan_workers(
                 for path in path_rx.iter() {
                     cancel_token.check()?;
                     scanned_count.fetch_add(1, Ordering::Relaxed);
+                    let reservation = budget.reserve(&cancel_token)?;
                     if let Some(item) = probe.probe(&path, &cancel_token)? {
+                        let item = reservation.admit(item).map_err(|error| {
+                            AppError::Failed(format!("{}: {error}", path.display()))
+                        })?;
                         send_with_cancel(&write_tx, item, &cancel_token)?;
                     }
                 }
@@ -235,7 +319,7 @@ fn spawn_local_scan_workers(
 
 fn spawn_local_scan_writer(
     data: &Arc<AppState>,
-    rx: Receiver<probe::ProbeResult>,
+    rx: Receiver<BudgetedResult>,
     scanned_count: Arc<AtomicU64>,
     scan_task_id: u64,
     root_id: i64,

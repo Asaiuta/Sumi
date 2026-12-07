@@ -1,16 +1,16 @@
 use super::parsers::common::first_normalized_text as first_text;
 use super::{
-    catalog_error,
+    CatalogCollection, CatalogEntry, CollectionId, CollectionKind, CollectionPageRequest,
+    CollectionSection, Provider, catalog_error,
     collections::ParsedCollectionPage,
     parsers::{
         kugou_cover, qq_album_cover, read_count, read_kugou_playlist_track,
         read_kugou_resource_track, read_qq_playlist_track, read_qq_track, secure_url,
     },
     types::CollectionReference,
-    CatalogCollection, CatalogEntry, CollectionId, CollectionKind, CollectionPageRequest,
-    CollectionSection, Provider,
 };
 use crate::application::{
+    AppError,
     providers::{
         http,
         kugou::{
@@ -19,10 +19,9 @@ use crate::application::{
         },
         qq,
     },
-    AppError,
 };
 use reqwest::{Client, Method};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const QQ_PLAYLIST_ENDPOINT: &str =
     "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg";

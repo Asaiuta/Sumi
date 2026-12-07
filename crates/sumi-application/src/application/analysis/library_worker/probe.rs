@@ -1,8 +1,8 @@
 //! Probe files and prepare artwork from immutable scan snapshots without catalog writes.
-use super::super::library::LibraryScanMode;
-use super::{estimated_metadata_bytes, AnalysisCancelToken, AppError};
+use super::super::{library::LibraryScanMode, library_scheduler::ScanIntent};
+use super::{AnalysisCancelToken, AppError, estimated_metadata_bytes};
 use crate::application::assets::local_cover::{
-    cached_cover_file_is_available, scan_cover_art_file_reference, LocalCoverArtFile,
+    LocalCoverArtFile, cached_cover_file_is_available, scan_cover_art_file_reference,
 };
 use std::{
     collections::HashMap,
@@ -19,7 +19,7 @@ pub(super) struct CoverPolicy {
 pub(super) struct ProbeContext {
     pub(super) snapshot: HashMap<String, crate::app_database::LibraryScanSnapshotRecord>,
     pub(super) probe_failures: HashMap<String, crate::app_database::LocalMetadataProbeFailure>,
-    pub(super) mode: LibraryScanMode,
+    pub(super) intent: ScanIntent,
     pub(super) covers: CoverPolicy,
 }
 
@@ -58,6 +58,11 @@ pub(super) enum ProbeResult {
 impl ParsedTrack {
     pub(super) fn estimated_batch_bytes(&self) -> usize {
         self.source_path.len()
+            + self.codec.as_ref().map_or(0, String::len)
+            + self
+                .probe_failure
+                .as_ref()
+                .map_or(0, |failure| failure.source_path.len())
             + estimated_metadata_bytes(&self.metadata)
             + self.cover_art_file.as_ref().map_or(0, |cover| {
                 cover.path.len()
@@ -72,8 +77,22 @@ impl ProbeResult {
     pub(super) fn estimated_batch_bytes(&self) -> usize {
         match self {
             ProbeResult::Seen(media_id) => media_id.len() + std::mem::size_of::<String>(),
-            ProbeResult::Failed { failure, .. } => failure.source_path.len(),
-            ProbeResult::ResolvedIgnored { source_path, .. } => source_path.len(),
+            ProbeResult::Failed {
+                failure,
+                existing_media_id,
+            } => {
+                failure.source_path.len()
+                    + existing_media_id.as_ref().map_or(0, String::len)
+                    + std::mem::size_of::<Self>()
+            }
+            ProbeResult::ResolvedIgnored {
+                source_path,
+                existing_media_id,
+            } => {
+                source_path.len()
+                    + existing_media_id.as_ref().map_or(0, String::len)
+                    + std::mem::size_of::<Self>()
+            }
             ProbeResult::Parsed(track) => track.estimated_batch_bytes(),
         }
     }
@@ -88,7 +107,8 @@ impl ProbeContext {
         cancel_token.check()?;
         let snapshot = &self.snapshot;
         let probe_failures = &self.probe_failures;
-        let mode = self.mode;
+        let mode = self.intent.mode;
+        let force_cover = self.intent.forces_cover(path);
 
         let source_path = local_scan_source_path(path, snapshot);
         let previous_failure = probe_failures.get(&source_path);
@@ -104,7 +124,7 @@ impl ProbeContext {
         let keep_existing = || {
             previous_failure
                 .cloned()
-                .map(&keep_failed)
+                .map(keep_failed)
                 .or_else(|| existing_scan_media(&source_path, snapshot))
         };
 
@@ -135,6 +155,7 @@ impl ProbeContext {
         let now = now_epoch_secs();
         if let Some(failure) = previous_failure.filter(|failure| {
             mode == LibraryScanMode::Incremental
+                && !force_cover
                 && failure.matches_fingerprint(mtime, size)
                 && failure.retry_after_epoch_secs > now
         }) {
@@ -154,6 +175,7 @@ impl ProbeContext {
             let mtime_unchanged = existing.mtime.is_some_and(|old| (old - mtime).abs() < 1.0);
             let size_unchanged = existing.size_bytes == Some(size);
             if mode == LibraryScanMode::Incremental
+                && !force_cover
                 && mtime_unchanged
                 && size_unchanged
                 && previous_failure.is_none()
@@ -231,6 +253,8 @@ impl ProbeContext {
 }
 
 pub(super) fn normalize_metadata(path: &Path, metadata: &mut crate::decoder::TrackMetadata) {
+    // Local catalog persistence has no lyric column. Keep lyrics in their asset owner.
+    metadata.lyrics = None;
     let file_stem = path
         .file_stem()
         .and_then(|value| value.to_str())

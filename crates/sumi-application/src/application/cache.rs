@@ -1,7 +1,7 @@
 //! Managed song/lyric cache operations. Measurements never delete files.
 use super::{
-    jobs::{Cancellation, Ticket},
     AppError, AppServices,
+    jobs::{Cancellation, Ticket},
 };
 use crate::TrackId;
 use std::{
@@ -127,13 +127,13 @@ impl CacheService {
 pub fn clear_offline(root: &Path) -> Result<(), AppError> {
     clear_managed_cache(root, ClearCache::All, &Cancellation::default(), remove_file)?;
     for (directory, _) in managed_directories(root) {
-        if let Err(error) = fs::remove_dir(&directory) {
-            if !matches!(
+        if let Err(error) = fs::remove_dir(&directory)
+            && !matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
-            ) {
-                return Err(failed(&directory, error));
-            }
+            )
+        {
+            return Err(failed(&directory, error));
         }
     }
     Ok(())
@@ -276,7 +276,7 @@ fn visit_files(
             return Err(AppError::Failed(format!(
                 "Cache directory is a link: {}",
                 directory.display()
-            )))
+            )));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(failed(directory, error)),
@@ -294,7 +294,7 @@ fn visit_files(
                     .map_err(|error| failed(&entry.path(), error))?;
             }
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(failed(&entry.path(), error))
+                return Err(failed(&entry.path(), error));
             }
             _ => (),
         }

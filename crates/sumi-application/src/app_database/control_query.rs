@@ -1,6 +1,6 @@
 //! Bounded, path-free local catalog projection for external controllers.
 use super::{AppDatabase, DbError, DbResult};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
@@ -116,9 +116,10 @@ mod tests {
         }
         let rows = db.search_control_tracks("SONG %", 3).unwrap();
         assert_eq!(rows.len(), 3);
-        assert!(rows
-            .iter()
-            .all(|row| row.title.as_ref().unwrap().chars().count() == 128));
+        assert!(
+            rows.iter()
+                .all(|row| row.title.as_ref().unwrap().chars().count() == 128)
+        );
         assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
         assert!(db.search_control_tracks("", 10).is_err());
         assert!(db.search_control_tracks("Song", 101).is_err());

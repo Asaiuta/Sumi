@@ -12,7 +12,7 @@ CREATE TABLE analysis_tasks (
     error_text    TEXT
 );
 
-CREATE TABLE catalog_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL);
+CREATE TABLE catalog_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, projection_revision INTEGER NOT NULL DEFAULT 0);
 INSERT INTO catalog_revision (id, revision) VALUES (1, 0);
 
 CREATE TABLE cover_art_cache (
@@ -319,6 +319,9 @@ CREATE INDEX idx_local_track_likes_added_at_epoch_secs
 CREATE INDEX idx_media_items_source_path
     ON media_items(source_path);
 
+CREATE INDEX idx_media_items_library_order
+    ON media_items(lower(COALESCE(NULLIF(title, ''), source_path)), media_id);
+
 CREATE INDEX idx_online_track_sources_track
     ON online_track_sources(provider, track_id);
 
@@ -518,5 +521,17 @@ CREATE INDEX idx_cleanup_library_root_memberships_media_id
     ON library_root_memberships(media_id COLLATE MEDIA_PATH);
 
 
-PRAGMA user_version = 5;
+CREATE TRIGGER catalog_projection_media_timestamp AFTER UPDATE OF updated_at ON media_items
+WHEN OLD.updated_at IS NOT NEW.updated_at
+BEGIN
+    UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER catalog_projection_root_fields AFTER UPDATE OF updated_at, cue_encoding ON library_roots
+WHEN OLD.updated_at IS NOT NEW.updated_at OR OLD.cue_encoding IS NOT NEW.cue_encoding
+BEGIN
+    UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
+END;
+
+PRAGMA user_version = 6;
 COMMIT;

@@ -1,5 +1,5 @@
 //! Binary assets and lyrics consumed directly by native clients.
-use super::{changes::Domain, jobs::Ticket, lyrics::LyricLine, AppError, AppServices};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket, lyrics::LyricLine};
 use std::sync::Arc;
 pub const MAX_LOCAL_LYRIC_DIRECTORIES: usize = 16;
 pub(crate) mod library;
@@ -8,7 +8,8 @@ pub(in crate::application) mod local_cover;
 mod local;
 mod lyrics;
 pub mod motion;
-pub use lyrics::LyricsRequestControl;
+pub use super::lyrics::OnlineLyricFormat;
+pub use lyrics::{LyricsRequestControl, LyricsUpdate};
 pub(crate) mod remote;
 
 #[derive(Clone, Debug)]
@@ -18,11 +19,32 @@ pub struct CoverArt {
     pub bytes: Arc<[u8]>,
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LyricResolutionOptions {
+    /// Upgrade an existing lyric only when an exact-ID online candidate has a
+    /// strictly higher-ranked supported format.
+    pub prefer_online: bool,
+    /// Highest-priority online payload format first.
+    pub format_order: Vec<OnlineLyricFormat>,
+}
+
+impl Default for LyricResolutionOptions {
+    fn default() -> Self {
+        Self {
+            prefer_online: true,
+            format_order: OnlineLyricFormat::default_order(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentLyricsRequest {
     pub song_id: Option<crate::TrackId>,
     pub lyric_dirs: Vec<String>,
+    #[serde(default)]
+    pub options: LyricResolutionOptions,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -232,6 +254,7 @@ mod tests {
         let request = CurrentLyricsRequest {
             song_id: None,
             lyric_dirs: Vec::new(),
+            options: LyricResolutionOptions::default(),
         };
         let lyrics = services
             .assets()
@@ -282,6 +305,7 @@ mod tests {
                 CurrentLyricsRequest {
                     song_id: None,
                     lyric_dirs: vec![],
+                    options: LyricResolutionOptions::default(),
                 },
                 LyricsRequestControl::default(),
             )

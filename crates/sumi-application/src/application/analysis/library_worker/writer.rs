@@ -1,8 +1,6 @@
 //! Persist scan facts under the cancellation gate and revalidate versions inside the DB lock.
 use super::probe::ProbeResult;
-use super::{
-    AnalysisCancelToken, AppError, LOCAL_SCAN_DB_BATCH_MAX_BYTES, LOCAL_SCAN_DB_BATCH_SIZE,
-};
+use super::{AnalysisCancelToken, AppError, BudgetedResult, LOCAL_SCAN_DB_BATCH_SIZE};
 use crate::app_database::{AppDatabase, LibraryCleanupReport};
 use crossbeam::channel::Receiver;
 
@@ -25,25 +23,26 @@ pub(super) struct BatchResult {
 pub(super) fn write_batches(
     database: &AppDatabase,
     scan: ScanIdentity,
-    rx: Receiver<ProbeResult>,
+    rx: Receiver<BudgetedResult>,
     cancel_token: &AnalysisCancelToken,
     mut committed: impl FnMut(u64),
 ) -> Result<WriteSummary, AppError> {
     let mut batch = Vec::with_capacity(LOCAL_SCAN_DB_BATCH_SIZE);
-    let mut batch_bytes = 0_usize;
+    let mut permits = Vec::with_capacity(LOCAL_SCAN_DB_BATCH_SIZE);
     let mut indexed_count = 0_u64;
     let mut failed_count = 0;
     let mut first_failure = None;
 
     while let Ok(item) = rx.recv() {
-        batch_bytes += item.estimated_batch_bytes();
-        batch.push(item);
-        while batch.len() < LOCAL_SCAN_DB_BATCH_SIZE && batch_bytes < LOCAL_SCAN_DB_BATCH_MAX_BYTES
-        {
+        permits.push(item.permit);
+        batch.push(item.item);
+        // Never wait for more input while holding a batch's permits: a producer
+        // may need that very credit to finish. Commit what is currently ready.
+        while batch.len() < LOCAL_SCAN_DB_BATCH_SIZE {
             match rx.try_recv() {
                 Ok(item) => {
-                    batch_bytes += item.estimated_batch_bytes();
-                    batch.push(item);
+                    permits.push(item.permit);
+                    batch.push(item.item);
                 }
                 Err(_) => break,
             }
@@ -57,7 +56,7 @@ pub(super) fn write_batches(
             first_failure = result.failures.into_iter().next();
         }
         batch.clear();
-        batch_bytes = 0;
+        permits.clear();
 
         committed(indexed_count);
     }
@@ -139,21 +138,34 @@ pub(super) fn commit_batch(
     cancel_token.check()?;
     db.store_local_metadata_probe_failures(root_id, scan_task_id, &probe_failures)
         .map_err(AppError::Database)?;
+    let clear_cover_art_source_paths = parsed_tracks
+        .iter()
+        .filter(|track| track.cover_art_file.is_none() && track.metadata.cover_art.is_none())
+        .map(|track| track.source_path.clone())
+        .collect::<Vec<_>>();
     // The commit guard fences this whole write against cancellation. The
     // database callback only validates file versions after acquiring its lock.
     let parsed_report = db
-        .record_local_scan_metadata_batch_checked(&parsed_records, || {
-            for item in batch {
-                if let ProbeResult::Parsed(track) = item {
-                    let current = std::fs::metadata(&track.source_path)
-                        .map_err(|e| format!("Media changed during scan: {e}"))?;
-                    if current.len() != track.size || current.modified().ok() != track.modified {
-                        return Err(format!("Media changed during scan: {}", track.source_path));
+        .record_local_scan_metadata_batch_checked_with_cover_cleanup(
+            &parsed_records,
+            &clear_cover_art_source_paths,
+            || {
+                for item in batch {
+                    if let ProbeResult::Parsed(track) = item {
+                        let current = std::fs::metadata(&track.source_path)
+                            .map_err(|e| format!("Media changed during scan: {e}"))?;
+                        if current.len() != track.size || current.modified().ok() != track.modified
+                        {
+                            return Err(format!(
+                                "Media changed during scan: {}",
+                                track.source_path
+                            ));
+                        }
                     }
                 }
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
         .map_err(|error| match error {
             crate::app_database::MediaMetadataBatchWriteError::Database(error) => {
                 AppError::Database(error)

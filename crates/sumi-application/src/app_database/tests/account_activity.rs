@@ -242,10 +242,11 @@ fn recent_tracks_deduplicate_before_limiting_and_clear_only_history() {
     assert!(db.recent_playback_history(10).unwrap().is_empty());
     assert!(db.recent_playback_tracks(10).unwrap().is_empty());
     assert!(db.media_metadata_for_path(local).unwrap().is_some());
-    assert!(db
-        .online_track_source_for_path("https://example.test/new.mp3")
-        .unwrap()
-        .is_some());
+    assert!(
+        db.online_track_source_for_path("https://example.test/new.mp3")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

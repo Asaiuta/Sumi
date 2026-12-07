@@ -1,6 +1,6 @@
 use rusqlite::params;
 
-use super::{now_epoch_secs_i64, AppDatabase, DbError, DbResult};
+use super::{AppDatabase, DbError, DbResult, now_epoch_secs_i64};
 
 impl AppDatabase {
     pub fn gc_on_startup(&self) -> DbResult<()> {

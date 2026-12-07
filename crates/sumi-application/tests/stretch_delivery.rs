@@ -5,14 +5,13 @@ mod allocations;
 mod fixture;
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 use sumi_application::player::bench_support::stretch::{
-    delivery,
+    DeliveryIdentity, delivery,
     stream::{Controls, Source, SourceRead, Stream},
-    DeliveryIdentity,
 };
 
 #[global_allocator]
@@ -92,9 +91,11 @@ fn parameter_edits_preserve_queued_audio_and_continuous_source_coordinates() {
             span.source_start
         );
         assert!(span.source_end >= span.source_start);
-        assert!(output[..span.frames * 2]
-            .iter()
-            .all(|sample| sample.is_finite()));
+        assert!(
+            output[..span.frames * 2]
+                .iter()
+                .all(|sample| sample.is_finite())
+        );
         if consumed < committed {
             assert_eq!(
                 delivery.identity.parameter_revision, 0,
@@ -142,7 +143,7 @@ fn parameter_edits_preserve_queued_audio_and_continuous_source_coordinates() {
 #[test]
 fn resident_window_reads_preserve_f64_and_allocate_nothing() {
     use sumi_application::player::bench_support::stretch::finite_window_source_for_bench;
-    use sumi_application::player::bench_support::{create_pcm_window_for_bench, PcmWindowGeometry};
+    use sumi_application::player::bench_support::{PcmWindowGeometry, create_pcm_window_for_bench};
 
     let parts =
         create_pcm_window_for_bench(PcmWindowGeometry::for_slot_count(2, 1).unwrap(), 3, 100)
@@ -178,7 +179,7 @@ fn resident_window_reads_preserve_f64_and_allocate_nothing() {
 #[test]
 fn worker_consumes_resident_windows_with_exact_finite_source_mapping() {
     use sumi_application::player::bench_support::stretch::finite_window_source_for_bench;
-    use sumi_application::player::bench_support::{create_pcm_window_for_bench, PcmWindowGeometry};
+    use sumi_application::player::bench_support::{PcmWindowGeometry, create_pcm_window_for_bench};
 
     for channels in [1, 2] {
         let geometry = PcmWindowGeometry::for_slot_count(channels, 3).unwrap();
@@ -223,9 +224,11 @@ fn worker_consumes_resident_windows_with_exact_finite_source_mapping() {
                 if span.frames > 0 {
                     assert!((span.source_start - position).abs() < 1e-6);
                     position = span.source_end;
-                    assert!(output[..span.frames * channels]
-                        .iter()
-                        .all(|value| value.is_finite()));
+                    assert!(
+                        output[..span.frames * channels]
+                            .iter()
+                            .all(|value| value.is_finite())
+                    );
                     if speed == 1.0 {
                         assert_eq!(
                             &output[..span.frames * channels],
@@ -503,17 +506,19 @@ fn invalid_formats_and_controls_do_not_enter_worker() {
     let (mut worker, _consumer) = delivery::Worker::new(48_000, 2).unwrap();
     let source = Arc::new(Tone::new(48_000, 1));
     for speed in [f32::NAN, f32::INFINITY, 0.49, 2.01] {
-        assert!(worker
-            .replace(
-                source.clone(),
-                0,
-                Controls {
-                    speed,
-                    ..Controls::default()
-                },
-                TEST_IDENTITY,
-            )
-            .is_err());
+        assert!(
+            worker
+                .replace(
+                    source.clone(),
+                    0,
+                    Controls {
+                        speed,
+                        ..Controls::default()
+                    },
+                    TEST_IDENTITY,
+                )
+                .is_err()
+        );
     }
     assert!(
         Controls {
@@ -524,12 +529,14 @@ fn invalid_formats_and_controls_do_not_enter_worker() {
         .pitch()
             == 1.5
     );
-    assert!(Controls {
-        semitones: 12,
-        preserve_pitch: false,
-        ..Controls::default()
-    }
-    .bypass());
+    assert!(
+        Controls {
+            semitones: 12,
+            preserve_pitch: false,
+            ..Controls::default()
+        }
+        .bypass()
+    );
     // The candidate screen uses the same reusable processor as the worker.
     let p = audio_engine_core::processor::stretch::StretchProcessor::new(48_000, 2).unwrap();
     assert!(p.adapter_bytes() > 0);
@@ -623,14 +630,16 @@ fn shutdown_releases_stalled_and_pending_sources_and_rejects_commands() {
         .unwrap();
     worker.shutdown().unwrap();
     assert!(weak.upgrade().is_none());
-    assert!(worker
-        .replace(
-            Arc::new(Tone::new(48_000, 1)),
-            0,
-            Controls::default(),
-            TEST_IDENTITY,
-        )
-        .is_err());
+    assert!(
+        worker
+            .replace(
+                Arc::new(Tone::new(48_000, 1)),
+                0,
+                Controls::default(),
+                TEST_IDENTITY,
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -707,8 +716,11 @@ fn finite_stream_keeps_audio_at_both_edges() {
                 assert!(eof);
                 let expected = 0.2 * f64::from(rate) * 0.25f64.powi(2) / 2.0 / p.speed();
                 for (index, measured) in [energy[0], energy[2]].into_iter().enumerate() {
-                    assert!((0.25..4.0).contains(&(measured / expected)),
-                        "edge {index}, rate={rate}, speed={speed}, pitch={semitones}: energy ratio {}", measured / expected);
+                    assert!(
+                        (0.25..4.0).contains(&(measured / expected)),
+                        "edge {index}, rate={rate}, speed={speed}, pitch={semitones}: energy ratio {}",
+                        measured / expected
+                    );
                 }
                 assert!(energy[1] < expected * 0.01, "silence contaminated");
             }

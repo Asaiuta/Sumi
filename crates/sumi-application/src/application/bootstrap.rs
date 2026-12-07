@@ -14,7 +14,7 @@ use audio_runtime_paths::FILE_ONLINE_SETTINGS;
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
-    sync::{atomic::AtomicU64, Arc},
+    sync::{Arc, atomic::AtomicU64},
 };
 
 pub(crate) fn create_state(
@@ -66,13 +66,12 @@ pub(crate) fn create_state(
     let player_shared = player.shared_state();
     let queue_snapshot = app_db.get_queue_snapshot().map_err(std::io::Error::other)?;
     if let Some(snapshot) = queue_snapshot {
-        if let Some(entry_id) = snapshot.current_entry_id {
-            if app_db
+        if let Some(entry_id) = snapshot.current_entry_id
+            && app_db
                 .queue_entry_exists("active", entry_id)
                 .map_err(std::io::Error::other)?
-            {
-                player_shared.set_current_queue_entry_id(Some(entry_id));
-            }
+        {
+            player_shared.set_current_queue_entry_id(Some(entry_id));
         }
         if snapshot.shuffle_enabled {
             player.set_shuffle_mode(crate::player::ShuffleMode::On);

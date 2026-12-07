@@ -1,5 +1,5 @@
 use super::CatalogError;
-use crate::{track_metadata::ProviderTrackMetadata, TrackId};
+use crate::{TrackId, track_metadata::ProviderTrackMetadata};
 use serde::{Deserialize, Serialize};
 
 const MAX_COLLECTION_ID_BYTES: usize = 256;

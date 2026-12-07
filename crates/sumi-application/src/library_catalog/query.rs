@@ -50,7 +50,7 @@ impl LibraryTrackViewQuery {
 
 pub(crate) fn project_view(
     stats: LibrarySummaryStatsRecord,
-    tracks: Vec<LibraryTrackSummaryRecord>,
+    tracks: &[LibraryTrackSummaryRecord],
     query: LibraryTrackViewQuery,
 ) -> LibraryTrackViewRecord {
     let (folder_filtered, folders) = filter_and_sort_library_tracks(
@@ -62,7 +62,7 @@ pub(crate) fn project_view(
     );
 
     let total_count = folder_filtered.len() as u64;
-    let total_size_bytes = unique_media_size_bytes(&folder_filtered);
+    let total_size_bytes = unique_media_size_bytes(folder_filtered.iter().copied());
     let media_ids = query.include_media_ids.then(|| {
         folder_filtered
             .iter()
@@ -77,9 +77,10 @@ pub(crate) fn project_view(
                 .into_iter()
                 .skip(start)
                 .take(end - start)
+                .cloned()
                 .collect()
         }
-        None => folder_filtered,
+        None => folder_filtered.into_iter().cloned().collect(),
     };
 
     LibraryTrackViewRecord {
@@ -96,7 +97,7 @@ pub(crate) fn project_view(
 
 pub(crate) fn project_groups(
     stats: LibrarySummaryStatsRecord,
-    tracks: Vec<LibraryTrackSummaryRecord>,
+    tracks: &[LibraryTrackSummaryRecord],
     query: LibraryTrackGroupsQuery,
 ) -> LibraryTrackGroupsRecord {
     let (folder_filtered, folders) = filter_and_sort_library_tracks(
@@ -113,11 +114,12 @@ pub(crate) fn project_groups(
         .filter(|key| groups.iter().any(|group| group.key == *key))
         .or_else(|| groups.first().map(|group| group.key.clone()));
     let total_count = folder_filtered.len() as u64;
-    let total_size_bytes = unique_media_size_bytes(&folder_filtered);
+    let total_size_bytes = unique_media_size_bytes(folder_filtered.iter().copied());
     let rows = match selected_group_key.as_deref() {
         Some(group_key) => folder_filtered
             .into_iter()
             .filter(|track| track_is_in_group(track, query.kind, group_key))
+            .cloned()
             .collect(),
         None => Vec::new(),
     };
@@ -185,13 +187,6 @@ fn query_matches_fields<'a>(
         .all(|query| lowercase_haystack.contains(query))
 }
 
-fn compare_text(left: Option<&str>, right: Option<&str>) -> std::cmp::Ordering {
-    left.unwrap_or("")
-        .trim()
-        .to_lowercase()
-        .cmp(&right.unwrap_or("").trim().to_lowercase())
-}
-
 fn fallback_group_key(kind: LibraryTrackGroupKind) -> &'static str {
     match kind {
         LibraryTrackGroupKind::Artists => "__unknown_artist",
@@ -234,7 +229,7 @@ fn track_group_keys(
 }
 
 fn group_summaries_for_tracks(
-    tracks: &[LibraryTrackSummaryRecord],
+    tracks: &[&LibraryTrackSummaryRecord],
     kind: LibraryTrackGroupKind,
 ) -> Vec<LibraryTrackGroupSummaryRecord> {
     #[derive(Default)]
@@ -278,13 +273,8 @@ fn group_summaries_for_tracks(
             external_artwork_url: group.external_artwork_url,
         })
         .collect::<Vec<_>>();
-    summaries.sort_by(|left, right| {
-        left.label
-            .as_deref()
-            .unwrap_or(&left.key)
-            .to_lowercase()
-            .cmp(&right.label.as_deref().unwrap_or(&right.key).to_lowercase())
-    });
+    summaries
+        .sort_by_cached_key(|group| group.label.as_deref().unwrap_or(&group.key).to_lowercase());
     summaries
 }
 
@@ -299,34 +289,53 @@ fn track_is_in_group(
 }
 
 fn sort_tracks_for_view(
-    tracks: &mut [LibraryTrackSummaryRecord],
+    tracks: &mut [&LibraryTrackSummaryRecord],
     field: LibraryTrackViewSortField,
     order: LibraryTrackViewSortOrder,
 ) {
     if field == LibraryTrackViewSortField::Default || order == LibraryTrackViewSortOrder::Default {
         return;
     }
+    if matches!(
+        field,
+        LibraryTrackViewSortField::Title
+            | LibraryTrackViewSortField::Artist
+            | LibraryTrackViewSortField::Album
+            | LibraryTrackViewSortField::Filename
+    ) {
+        // Cached-key sort is stable in both directions. Equal normalized keys
+        // retain the exact SQLite default order, including its media-id tie break.
+        let key = |track: &&LibraryTrackSummaryRecord| {
+            match field {
+                LibraryTrackViewSortField::Title => {
+                    track.title.as_deref().unwrap_or(&track.file_name)
+                }
+                LibraryTrackViewSortField::Artist => track.artist.as_deref().unwrap_or(""),
+                LibraryTrackViewSortField::Album => track.album.as_deref().unwrap_or(""),
+                LibraryTrackViewSortField::Filename => &track.file_name,
+                _ => unreachable!(),
+            }
+            .trim()
+            .to_lowercase()
+        };
+        if order == LibraryTrackViewSortOrder::Desc {
+            tracks.sort_by_cached_key(|track| std::cmp::Reverse(key(track)));
+        } else {
+            tracks.sort_by_cached_key(key);
+        }
+        return;
+    }
     tracks.sort_by(|left, right| {
         let result = match field {
-            LibraryTrackViewSortField::Default => std::cmp::Ordering::Equal,
-            LibraryTrackViewSortField::Title => compare_text(
-                left.title.as_deref().or(Some(left.file_name.as_str())),
-                right.title.as_deref().or(Some(right.file_name.as_str())),
-            ),
-            LibraryTrackViewSortField::Artist => {
-                compare_text(left.artist.as_deref(), right.artist.as_deref())
-            }
-            LibraryTrackViewSortField::Album => {
-                compare_text(left.album.as_deref(), right.album.as_deref())
-            }
+            LibraryTrackViewSortField::Default
+            | LibraryTrackViewSortField::Title
+            | LibraryTrackViewSortField::Artist
+            | LibraryTrackViewSortField::Album
+            | LibraryTrackViewSortField::Filename => std::cmp::Ordering::Equal,
             LibraryTrackViewSortField::TrackNumber => left
                 .track_number
                 .unwrap_or(0)
                 .cmp(&right.track_number.unwrap_or(0)),
-            LibraryTrackViewSortField::Filename => compare_text(
-                Some(left.file_name.as_str()),
-                Some(right.file_name.as_str()),
-            ),
             LibraryTrackViewSortField::Duration => left
                 .duration_secs
                 .unwrap_or(0.0)
@@ -350,16 +359,17 @@ fn sort_tracks_for_view(
     });
 }
 
-fn filter_and_sort_library_tracks(
-    mut tracks: Vec<LibraryTrackSummaryRecord>,
+fn filter_and_sort_library_tracks<'a>(
+    tracks: &'a [LibraryTrackSummaryRecord],
     query_terms: &[String],
     folder_path: Option<&str>,
     sort_field: LibraryTrackViewSortField,
     sort_order: LibraryTrackViewSortOrder,
 ) -> (
-    Vec<LibraryTrackSummaryRecord>,
+    Vec<&'a LibraryTrackSummaryRecord>,
     Vec<LibraryFolderSummaryRecord>,
 ) {
+    let mut tracks = tracks.iter().collect::<Vec<_>>();
     let queries = query_terms
         .iter()
         .map(|value| normalize_query(value))
@@ -369,7 +379,7 @@ fn filter_and_sort_library_tracks(
         let mut haystack = String::new();
         tracks.retain(|track| track_matches_queries(track, &queries, &mut haystack));
     }
-    let folders = folders_for_tracks(&tracks);
+    let folders = folders_for_tracks(tracks.iter().copied());
     if let Some(path) = folder_path.filter(|path| !path.trim().is_empty()) {
         let parent = normalized_folder_path(path);
         let prefix = format!("{parent}/");
@@ -413,6 +423,104 @@ mod query_matching_tests {
     }
 
     #[test]
+    fn cached_text_keys_match_stable_unicode_reference_in_both_directions() {
+        let mut tracks = vec![
+            track(1, "/a/ Z.flac", " Ä ", 1),
+            track(2, "/b/ z.flac ", "ä", 1),
+            track(3, "/c/a.flac", "", 1),
+            track(4, "/d/b.flac", "ΟΣ", 1),
+            track(5, "/e/c.flac", "ος", 1),
+            track(6, "/f/å.flac", "unused", 1),
+        ];
+        tracks[0].artist = Some(" Artist ".into());
+        tracks[1].artist = Some("artist".into());
+        tracks[2].artist = None;
+        tracks[3].artist = Some("ΟΣ".into());
+        tracks[4].artist = Some("ος".into());
+        tracks[5].title = None;
+        for track in &mut tracks {
+            track.album = track.artist.clone();
+        }
+        for field in [
+            LibraryTrackViewSortField::Title,
+            LibraryTrackViewSortField::Artist,
+            LibraryTrackViewSortField::Album,
+            LibraryTrackViewSortField::Filename,
+        ] {
+            for order in [
+                LibraryTrackViewSortOrder::Asc,
+                LibraryTrackViewSortOrder::Desc,
+            ] {
+                let value = |track: &LibraryTrackSummaryRecord| {
+                    match field {
+                        LibraryTrackViewSortField::Title => {
+                            track.title.as_deref().unwrap_or(&track.file_name)
+                        }
+                        LibraryTrackViewSortField::Artist => track.artist.as_deref().unwrap_or(""),
+                        LibraryTrackViewSortField::Album => track.album.as_deref().unwrap_or(""),
+                        LibraryTrackViewSortField::Filename => &track.file_name,
+                        _ => unreachable!(),
+                    }
+                    .trim()
+                    .to_lowercase()
+                };
+                let mut expected = tracks.iter().collect::<Vec<_>>();
+                expected.sort_by(|left, right| {
+                    let compared = value(left).cmp(&value(right));
+                    if order == LibraryTrackViewSortOrder::Desc {
+                        compared.reverse()
+                    } else {
+                        compared
+                    }
+                });
+                let mut actual = tracks.iter().collect::<Vec<_>>();
+                sort_tracks_for_view(&mut actual, field, order);
+                assert_eq!(
+                    actual
+                        .iter()
+                        .map(|track| track.track_key)
+                        .collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|track| track.track_key)
+                        .collect::<Vec<_>>(),
+                    "{field:?} {order:?}"
+                );
+                // Normalized ties must retain input (SQL default) order even descending.
+                let first = actual
+                    .iter()
+                    .position(|track| track.track_key == 1)
+                    .unwrap();
+                let second = actual
+                    .iter()
+                    .position(|track| track.track_key == 2)
+                    .unwrap();
+                assert!(first < second, "{field:?} {order:?}");
+            }
+        }
+        for (field, order) in [
+            (
+                LibraryTrackViewSortField::Default,
+                LibraryTrackViewSortOrder::Desc,
+            ),
+            (
+                LibraryTrackViewSortField::Title,
+                LibraryTrackViewSortOrder::Default,
+            ),
+        ] {
+            let mut actual = tracks.iter().collect::<Vec<_>>();
+            sort_tracks_for_view(&mut actual, field, order);
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|track| track.track_key)
+                    .collect::<Vec<_>>(),
+                [1, 2, 3, 4, 5, 6]
+            );
+        }
+    }
+
+    #[test]
     fn artist_splitter_owns_separator_and_empty_segment_rules() {
         assert_eq!(
             split_artist_names(Some(" A /、 B，, C; & D ")).collect::<Vec<_>>(),
@@ -452,7 +560,7 @@ mod query_matching_tests {
         };
         let view = project_view(
             stats.clone(),
-            tracks.clone(),
+            &tracks,
             LibraryTrackViewQuery {
                 queries: vec!["ΟΣ".into()],
                 folder_path: Some("/music".into()),
@@ -483,7 +591,7 @@ mod query_matching_tests {
 
         let groups = project_groups(
             stats,
-            tracks,
+            &tracks,
             LibraryTrackGroupsQuery {
                 kind: LibraryTrackGroupKind::Artists,
                 queries: vec!["ΟΣ".into()],
@@ -496,10 +604,12 @@ mod query_matching_tests {
         assert_eq!(groups.rows.len(), 2);
         assert_eq!(groups.total_size_bytes, 1000);
         assert_eq!(groups.groups.len(), 2);
-        assert!(groups
-            .groups
-            .iter()
-            .all(|group| group.count == 2 && group.artwork_track_key == Some(2)));
+        assert!(
+            groups
+                .groups
+                .iter()
+                .all(|group| group.count == 2 && group.artwork_track_key == Some(2))
+        );
     }
 
     #[test]

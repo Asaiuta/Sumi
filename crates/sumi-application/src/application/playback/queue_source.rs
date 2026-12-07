@@ -5,8 +5,8 @@ use crate::app_database::QueueEntryRecord;
 use crate::application::state::AppState;
 use crate::player::{PlayerState, SharedState};
 use std::future::Future;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// Identifies one provider preparation against the queue occurrence and transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, params};
 use std::collections::HashMap;
 
 use super::{AppDatabase, DbError, DbResult};
@@ -263,12 +263,13 @@ mod tests {
         assert_eq!(loaded.get(&failure.source_path), Some(&failure));
         assert_eq!(db.library_summary_stats().unwrap().revision, before);
 
-        db.clear_local_metadata_probe_failures(root_id, &[failure.source_path.clone()])
+        db.clear_local_metadata_probe_failures(root_id, std::slice::from_ref(&failure.source_path))
             .unwrap();
-        assert!(db
-            .load_local_metadata_probe_failures(root_id)
-            .unwrap()
-            .is_empty());
+        assert!(
+            db.load_local_metadata_probe_failures(root_id)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(db.library_summary_stats().unwrap().revision, before);
     }
 
@@ -298,10 +299,11 @@ mod tests {
             .unwrap();
         db.finalize_library_root_scan(root_id, 41, 100).unwrap();
 
-        assert!(db
-            .load_local_metadata_probe_failures(root_id)
-            .unwrap()
-            .contains_key(&failure.source_path));
+        assert!(
+            db.load_local_metadata_probe_failures(root_id)
+                .unwrap()
+                .contains_key(&failure.source_path)
+        );
         let conn = db.conn.lock().unwrap();
         let memberships: i64 = conn
             .query_row(

@@ -1,12 +1,12 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use crate::webdav::WebDavConfig;
 
 use super::{
+    AppDatabase, DbError, DbResult, LibraryRootSourceKind, StoredWebDavSource, WebDavSourceRecord,
     bool_to_sqlite,
     credentials::{open_text, seal_text},
-    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, LibraryRootSourceKind,
-    StoredWebDavSource, WebDavSourceRecord,
+    media_id_for_path, now_epoch_secs_i64,
 };
 
 pub(super) fn webdav_source_keys_for_media_path_tx(

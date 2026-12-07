@@ -81,12 +81,11 @@ pub fn parse_pls(content: &str) -> Vec<PlaylistEntry> {
             files.push((index, value.to_string()));
         } else if let Some(index) = numbered_key_index(key, "Title") {
             titles.push((index, value.to_string()));
-        } else if let Some(index) = numbered_key_index(key, "Length") {
-            if let Ok(length) = value.parse::<f64>() {
-                if length >= 0.0 {
-                    lengths.push((index, length));
-                }
-            }
+        } else if let Some(index) = numbered_key_index(key, "Length")
+            && let Ok(length) = value.parse::<f64>()
+            && length >= 0.0
+        {
+            lengths.push((index, length));
         }
     }
 
@@ -343,10 +342,12 @@ Title1=First
             entry.path == "webdav://example.test/a.flac"
                 && entry.reason == "WebDAV playlist URLs require a configured source"
         }));
-        assert!(validated
-            .borrow()
-            .iter()
-            .any(|path| path == "https://example.test/a.flac"));
+        assert!(
+            validated
+                .borrow()
+                .iter()
+                .any(|path| path == "https://example.test/a.flac")
+        );
     }
 
     #[test]

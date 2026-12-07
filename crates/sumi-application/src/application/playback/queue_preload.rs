@@ -6,8 +6,8 @@ use super::source_access::resolve_queue_media_source;
 use crate::app_database::QueueEntryStatus;
 use crate::application::state::AppState;
 use crate::player::{PlayerState, SharedState};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub(crate) async fn handle_preload_failures(data: &Arc<AppState>, shared: &Arc<SharedState>) {
     let Some(failure) = shared.take_preload_failure_entry() else {

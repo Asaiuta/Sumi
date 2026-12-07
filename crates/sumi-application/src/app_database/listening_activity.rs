@@ -1,6 +1,7 @@
 //! Calendar and ranking views over the measured listening ledger.
 use super::{
     AppDatabase, DbError, DbResult, ListeningActivity, ListeningDay, ListeningGroup, ListeningHour,
+    MIN_LISTENING_MS,
 };
 use rusqlite::{Connection, params};
 
@@ -19,17 +20,17 @@ fn activity(conn: &Connection, now: i64) -> rusqlite::Result<ListeningActivity> 
     })?;
     let daily = conn.prepare(
         "SELECT date(started_at, 'unixepoch', 'localtime') AS day, COUNT(*)
-         FROM listening_sessions WHERE finalized = 1 AND listened_ms >= 5000
+         FROM listening_sessions WHERE finalized = 1 AND listened_ms >= ?2
              AND started_at <= ?1
              AND date(started_at, 'unixepoch', 'localtime') >= date(?1, 'unixepoch', 'localtime', '-89 days')
          GROUP BY day ORDER BY day"
-    )?.query_map([now], |r| Ok(ListeningDay { day: r.get(0)?, play_count: r.get(1)? }))?
+    )?.query_map(params![now, MIN_LISTENING_MS], |r| Ok(ListeningDay { day: r.get(0)?, play_count: r.get(1)? }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let hourly = conn.prepare(
         "SELECT CAST(strftime('%H', started_at, 'unixepoch', 'localtime') AS INTEGER) AS hour, COUNT(*)
-         FROM listening_sessions WHERE finalized = 1 AND listened_ms >= 5000 AND started_at <= ?1
+         FROM listening_sessions WHERE finalized = 1 AND listened_ms >= ?2 AND started_at <= ?1
          GROUP BY hour ORDER BY hour"
-    )?.query_map([now], |r| Ok(ListeningHour { hour: r.get(0)?, play_count: r.get(1)? }))?
+    )?.query_map(params![now, MIN_LISTENING_MS], |r| Ok(ListeningHour { hour: r.get(0)?, play_count: r.get(1)? }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(ListeningActivity {
         today,
@@ -49,7 +50,7 @@ fn groups(conn: &Connection, now: i64, artists: bool) -> rusqlite::Result<Vec<Li
                 m.external_artwork_url,
                 TRIM(CASE WHEN ?2 THEN m.artist ELSE m.album END) AS name
             FROM listening_sessions l JOIN media_items m ON m.media_id = l.media_id
-            WHERE l.finalized = 1 AND l.listened_ms >= 5000 AND l.started_at <= ?1
+            WHERE l.finalized = 1 AND l.listened_ms >= ?3 AND l.started_at <= ?1
                 AND (m.source_kind = 'local' OR EXISTS (SELECT 1 FROM online_track_sources n WHERE n.media_id = m.media_id))
          ), ranked AS (
             SELECT *, COUNT(*) OVER (PARTITION BY name) AS plays,
@@ -62,7 +63,7 @@ fn groups(conn: &Connection, now: i64, artists: bool) -> rusqlite::Result<Vec<Li
             FROM plays WHERE name IS NOT NULL AND name <> ''
          ) SELECT name, artist, media_id, group_artwork_url, plays, source_kind = 'local'
            FROM ranked WHERE rank = 1 ORDER BY plays DESC, started_at DESC, id DESC LIMIT 10"
-    )?.query_map(params![now, artists], |r| Ok(ListeningGroup {
+    )?.query_map(params![now, artists, MIN_LISTENING_MS], |r| Ok(ListeningGroup {
         name: r.get(0)?, artist: r.get(1)?, media_id: r.get(2)?,
         external_artwork_url: r.get(3)?, play_count: r.get(4)?, local: r.get(5)?,
     }))?.collect()

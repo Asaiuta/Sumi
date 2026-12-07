@@ -1,7 +1,7 @@
 use crate::application::state::{AppState, NcmScrobbleSession};
 use crate::player::{PlayerState, SharedState};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use sumi_ncm_api::NcmQuery;
 
@@ -46,10 +46,10 @@ pub(crate) fn begin_ncm_scrobble_session(
 
 pub(crate) fn start_ncm_scrobble_segment(data: &Arc<AppState>, session_id: i64) {
     let mut state = data.playback.ncm_scrobble.lock();
-    if let Some(session) = state.sessions.get_mut(&session_id) {
-        if session.segment_started_at.is_none() {
-            session.segment_started_at = Some(Instant::now());
-        }
+    if let Some(session) = state.sessions.get_mut(&session_id)
+        && session.segment_started_at.is_none()
+    {
+        session.segment_started_at = Some(Instant::now());
     }
 }
 

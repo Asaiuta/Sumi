@@ -1,8 +1,8 @@
 use super::*;
 use crate::application::test_support::playback_test_state;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 #[test]

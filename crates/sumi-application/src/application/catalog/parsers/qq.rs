@@ -1,17 +1,17 @@
 //! QQ Music catalog payload parsing.
 
 use super::super::{
-    pagination::ParsedCatalogPage,
-    types::{CatalogCollection, CatalogTrack},
     CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest, CollectionId,
     CollectionKind, CollectionReference, Provider,
+    pagination::ParsedCatalogPage,
+    types::{CatalogCollection, CatalogTrack},
 };
 use super::common::{
     ensure_raw_page_budget, first_count, first_native_id, first_number, first_text,
     has_positive_size, normalize_provider_text, push_unique, read_artist_references, read_count,
     read_nonnegative_number, related_reference, secure_url, split_artist_text,
 };
-use crate::{track_metadata::ProviderTrackMetadata, TrackId};
+use crate::{TrackId, track_metadata::ProviderTrackMetadata};
 use serde_json::Value;
 use std::collections::HashSet;
 

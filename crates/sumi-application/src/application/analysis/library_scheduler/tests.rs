@@ -1,10 +1,10 @@
 use super::*;
 use crate::application::{
-    analysis::{
-        tasks::{CancelResult, TaskRecord},
-        LibraryScanRequest,
-    },
     AppOptions, AppRuntime, AppServices,
+    analysis::{
+        LibraryScanRequest,
+        tasks::{CancelResult, TaskRecord},
+    },
 };
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 
@@ -269,12 +269,14 @@ fn same_root_rerun_waits_for_exit_and_preserves_fifo_between_eligible_roots() {
     let (next_entered, next_release) = fixture.hold_next();
     release.send(()).unwrap();
     next_entered.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(fixture
-        .state
-        .library_scans
-        .scheduler
-        .lock()
-        .running(second.root_id.unwrap()));
+    assert!(
+        fixture
+            .state
+            .library_scans
+            .scheduler
+            .lock()
+            .running(second.root_id.unwrap())
+    );
     assert_eq!(fixture.task(rerun.task_id).status, TaskStatus::Queued);
     next_release.send(()).unwrap();
     assert_eq!(fixture.wait(second.task_id).status, TaskStatus::Success);
@@ -320,13 +322,15 @@ fn pending_cancel_and_root_removal_never_start_a_worker_or_delete_files() {
         .unwrap();
     assert_eq!(fixture.wait(removed.task_id).status, TaskStatus::Canceled);
     assert_eq!(std::fs::read(marker).unwrap(), b"preserved");
-    assert!(fixture
-        .state
-        .library_scans
-        .scheduler
-        .lock()
-        .pending
-        .is_empty());
+    assert!(
+        fixture
+            .state
+            .library_scans
+            .scheduler
+            .lock()
+            .pending
+            .is_empty()
+    );
     let roots = fixture
         .app
         .library()
@@ -334,15 +338,19 @@ fn pending_cancel_and_root_removal_never_start_a_worker_or_delete_files() {
         .unwrap()
         .blocking_result()
         .unwrap();
-    assert!(!roots
-        .iter()
-        .any(|root| Some(root.root_id) == removed.root_id));
-    assert!(roots
-        .iter()
-        .find(|root| Some(root.root_id) == canceled.root_id)
-        .unwrap()
-        .last_scan_started_at_epoch_secs
-        .is_none());
+    assert!(
+        !roots
+            .iter()
+            .any(|root| Some(root.root_id) == removed.root_id)
+    );
+    assert!(
+        roots
+            .iter()
+            .find(|root| Some(root.root_id) == canceled.root_id)
+            .unwrap()
+            .last_scan_started_at_epoch_secs
+            .is_none()
+    );
     release.send(()).unwrap();
     assert_eq!(fixture.wait(active.task_id).status, TaskStatus::Success);
 }
@@ -423,27 +431,33 @@ fn shutdown_cancels_pending_and_joins_the_running_worker() {
         );
     }
     assert!(fixture.state.analysis_tasks.stats().active == 0);
-    assert!(fixture
-        .state
-        .library_scans
-        .scheduler
-        .lock()
-        .pending
-        .is_empty());
-    assert!(fixture
-        .state
-        .library_scans
-        .scheduler
-        .lock()
-        .running
-        .is_empty());
-    assert!(fixture
-        .state
-        .app_db
-        .list_library_roots()
-        .unwrap()
-        .iter()
-        .all(|root| root.scan_status == crate::app_database::LibraryRootScanStatus::Canceled));
+    assert!(
+        fixture
+            .state
+            .library_scans
+            .scheduler
+            .lock()
+            .pending
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .state
+            .library_scans
+            .scheduler
+            .lock()
+            .running
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .state
+            .app_db
+            .list_library_roots()
+            .unwrap()
+            .iter()
+            .all(|root| root.scan_status == crate::app_database::LibraryRootScanStatus::Canceled)
+    );
 }
 
 #[test]
@@ -498,6 +512,29 @@ fn rejected_supervisor_leaves_no_queued_task_or_owned_root() {
             .scan_status,
         crate::app_database::LibraryRootScanStatus::Error
     );
+}
+
+#[test]
+fn scan_intent_merges_cover_directories_and_promotes_bounded_overflow() {
+    let mut intent = ScanIntent::from(LibraryScanMode::Incremental);
+    intent.force_cover_dir(std::path::Path::new("D:/Music/Album"));
+    let mut rerun = ScanIntent::from(LibraryScanMode::Incremental);
+    rerun.force_cover_dir(std::path::Path::new("D:/Music/Other"));
+    intent.merge(rerun);
+    assert!(intent.forces_cover(std::path::Path::new("D:/Music/Album/song.flac")));
+    assert!(intent.forces_cover(std::path::Path::new("D:/Music/Other/song.flac")));
+    assert_eq!(intent.mode, LibraryScanMode::Incremental);
+
+    let mut full = ScanIntent::from(LibraryScanMode::Full);
+    full.merge(intent);
+    assert_eq!(full.mode, LibraryScanMode::Full);
+    assert!(!full.forces_cover(std::path::Path::new("D:/Music/Album/song.flac")));
+
+    let mut bounded = ScanIntent::from(LibraryScanMode::Incremental);
+    for index in 0..=256 {
+        bounded.force_cover_dir(std::path::Path::new(&format!("D:/Music/{index}")));
+    }
+    assert_eq!(bounded.mode, LibraryScanMode::Full);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Event-driven local-library maintenance. One OS watcher and one sleeping
 //! supervisor reuse scan admission; neither file events nor idle roots own jobs.
-use super::{analysis::library::LibraryScanMode, state::AppState, AppError, AppServices};
+use super::analysis::library_scheduler::ScanIntent;
+use super::{AppError, AppServices, analysis::library::LibraryScanMode, state::AppState};
 use crate::app_database::{LibraryRootScanStatus, LibraryRootSourceKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
@@ -71,14 +72,14 @@ impl WatchState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Dirty {
     first: Instant,
     last: Instant,
-    mode: LibraryScanMode,
+    intent: ScanIntent,
 }
 impl Dirty {
-    fn deadline(self) -> Instant {
+    fn deadline(&self) -> Instant {
         (self.last + QUIET).min(self.first + MAX_DELAY)
     }
 }
@@ -91,18 +92,21 @@ struct Inbox {
     topology_changed: bool,
 }
 impl Inbox {
-    fn mark(&mut self, id: i64, mode: LibraryScanMode, now: Instant) {
-        self.dirty
-            .entry(id)
-            .and_modify(|entry| {
-                entry.last = now;
-                entry.mode = entry.mode.max(mode);
-            })
-            .or_insert(Dirty {
-                first: now,
-                last: now,
-                mode,
-            });
+    fn mark(&mut self, id: i64, intent: impl Into<ScanIntent>, now: Instant) {
+        let intent = intent.into();
+        if let Some(entry) = self.dirty.get_mut(&id) {
+            entry.last = now;
+            entry.intent.merge(intent);
+        } else {
+            self.dirty.insert(
+                id,
+                Dirty {
+                    first: now,
+                    last: now,
+                    intent,
+                },
+            );
+        }
     }
     fn all(&mut self, mode: LibraryScanMode, now: Instant) {
         for index in 0..self.roots.len() {
@@ -143,7 +147,13 @@ impl Inbox {
                 let visible_child = path.strip_prefix(root).is_ok_and(|p| !hidden_path(p));
                 if ancestor || (visible_child && (mode.is_some() || directory)) {
                     let id = *id;
-                    self.mark(id, mode.unwrap_or_default(), now);
+                    let mut intent = ScanIntent::from(mode.unwrap_or_default());
+                    if is_cover_path(path)
+                        && let Some(directory) = path.parent()
+                    {
+                        intent.force_cover_dir(directory);
+                    }
+                    self.mark(id, intent, now);
                     self.topology_changed |= ancestor;
                     changed = true;
                 }
@@ -158,14 +168,22 @@ fn hidden_path(path: &Path) -> bool {
         .any(|c| c.as_os_str().to_str().is_some_and(|s| s.starts_with('.')))
 }
 
+fn is_cover_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|extension| {
+            ["jpg", "jpeg", "png", "webp"]
+                .iter()
+                .any(|e| extension.eq_ignore_ascii_case(e))
+        })
+}
+
 fn relevant_path(path: &Path) -> Option<LibraryScanMode> {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if ["jpg", "jpeg", "png", "webp", "cue"]
         .iter()
         .any(|e| extension.eq_ignore_ascii_case(e))
-    {
-        Some(LibraryScanMode::Full)
-    } else if extension.is_empty()
+        || extension.is_empty()
         || path.is_dir()
         || super::analysis::library_worker::is_supported_media_path(path)
     {
@@ -366,7 +384,7 @@ pub(crate) fn spawn_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle
                     .dirty
                     .iter()
                     .filter(|(_, d)| d.deadline() <= now)
-                    .map(|(id, d)| (*id, *d))
+                    .map(|(id, d)| (*id, d.clone()))
                     .collect();
                 for id in due.keys() {
                     inbox.dirty.remove(id);
@@ -380,15 +398,16 @@ pub(crate) fn spawn_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle
                 if !due.contains_key(&root.root_id) {
                     continue;
                 }
-                let mode = due
-                    .get(&root.root_id)
-                    .map_or(LibraryScanMode::Incremental, |d| d.mode);
-                let result = match services.analysis().rescan_library(root.root_id, mode) {
+                let intent = due[&root.root_id].intent.clone();
+                let result = match services
+                    .analysis()
+                    .rescan_library_intent(root.root_id, intent.clone())
+                {
                     Ok(ticket) => ticket.result().await,
                     Err(error) => Err(error),
                 };
                 match result {
-                    Err(AppError::Busy) => inbox.lock().mark(root.root_id, mode, Instant::now()),
+                    Err(AppError::Busy) => inbox.lock().mark(root.root_id, intent, Instant::now()),
                     Ok(_) | Err(AppError::Closing) => {}
                     Err(error) => {
                         log::warn!("Automatic scan of '{}' failed: {error}", root.source_path);

@@ -1,6 +1,6 @@
 //! Account-scoped daily snapshots. The local calendar changes at 06:00.
 use super::{AppDatabase, DbError, DbResult};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 const MAX_DAILY_ARCHIVE_BYTES: usize = 262_144;
 

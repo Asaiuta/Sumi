@@ -197,9 +197,11 @@ fn sparse_queue_insert_and_move_preserve_identity_and_original_order() {
             original[3].entry_id
         ]
     );
-    assert!(after_insert
-        .windows(2)
-        .all(|pair| pair[0].position_index < pair[1].position_index));
+    assert!(
+        after_insert
+            .windows(2)
+            .all(|pair| pair[0].position_index < pair[1].position_index)
+    );
 
     db.move_queue_entry(
         "active",
@@ -390,13 +392,14 @@ fn sparse_queue_shuffle_rebalance_assigns_distinct_playback_keys() {
         .unwrap();
     }
 
-    assert!(db
-        .move_queue_entry(
+    assert!(
+        db.move_queue_entry(
             "active",
             before[2].entry_id,
             QueueMovePlacement::Before(before[1].entry_id),
         )
-        .unwrap());
+        .unwrap()
+    );
 
     let rebalanced = db.list_queue_entries("active").unwrap();
     assert_eq!(
@@ -406,9 +409,11 @@ fn sparse_queue_shuffle_rebalance_assigns_distinct_playback_keys() {
             .collect::<Vec<_>>(),
         [before[0].entry_id, before[2].entry_id, before[1].entry_id]
     );
-    assert!(rebalanced
-        .windows(2)
-        .all(|pair| { pair[0].shuffle_index.unwrap() < pair[1].shuffle_index.unwrap() }));
+    assert!(
+        rebalanced
+            .windows(2)
+            .all(|pair| { pair[0].shuffle_index.unwrap() < pair[1].shuffle_index.unwrap() })
+    );
     for entry in &rebalanced {
         let previous = before
             .iter()
@@ -470,20 +475,22 @@ fn sparse_queue_next_insert_preserves_input_order_and_move_failures_are_atomic()
         .iter()
         .map(|entry| (entry.entry_id, entry.position_index, entry.source.clone()))
         .collect::<Vec<_>>();
-    assert!(db
-        .move_queue_entry(
+    assert!(
+        db.move_queue_entry(
             "active",
             after[1].entry_id,
             QueueMovePlacement::Before(after[1].entry_id),
         )
-        .is_err());
-    assert!(db
-        .move_queue_entry(
+        .is_err()
+    );
+    assert!(
+        db.move_queue_entry(
             "active",
             after[1].entry_id,
             QueueMovePlacement::Before(i64::MAX),
         )
-        .is_err());
+        .is_err()
+    );
     let after_invalid = db.list_queue_entries("active").unwrap();
     assert_eq!(
         after_invalid
@@ -651,9 +658,10 @@ fn refreshing_queue_source_preserves_entry_identity_order_and_duplicate_rows() {
     db.mark_queue_entry_status("active", target_id, QueueEntryStatus::Playing)
         .unwrap();
 
-    assert!(db
-        .refresh_queue_entry_source("active", target_id, Some(old_path), fresh_path)
-        .unwrap());
+    assert!(
+        db.refresh_queue_entry_source("active", target_id, Some(old_path), fresh_path)
+            .unwrap()
+    );
 
     let refreshed = db.queue_entry_by_id("active", target_id).unwrap().unwrap();
     let duplicate = db
@@ -670,14 +678,15 @@ fn refreshing_queue_source_preserves_entry_identity_order_and_duplicate_rows() {
     assert_eq!(refreshed.status, QueueEntryStatus::Playing);
     assert_eq!(duplicate.source.path().unwrap(), old_path);
     assert_eq!(duplicate.media_id.as_deref(), Some(old_media_id.as_str()));
-    assert!(!db
-        .refresh_queue_entry_source(
+    assert!(
+        !db.refresh_queue_entry_source(
             "active",
             target_id,
             Some(old_path),
             "https://music.example.test/stale.flac"
         )
-        .unwrap());
+        .unwrap()
+    );
     assert_eq!(
         db.queue_entry_by_id("active", target_id)
             .unwrap()
@@ -1036,9 +1045,11 @@ fn repeat_all_reset_requeues_played_entries() {
         .unwrap();
     assert_eq!(first.source.path().unwrap(), "D:/music/a.flac");
     let queue = db.list_queue_entries("active").unwrap();
-    assert!(queue
-        .iter()
-        .all(|entry| entry.status == QueueEntryStatus::Queued));
+    assert!(
+        queue
+            .iter()
+            .all(|entry| entry.status == QueueEntryStatus::Queued)
+    );
 }
 
 #[test]
@@ -1148,9 +1159,11 @@ fn queue_entry_status_updates_target_exact_duplicate_entry() {
         )
         .unwrap();
     let error = db.list_queue_entries("active").unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("Unknown queue entry status: unknown"));
+    assert!(
+        error
+            .to_string()
+            .contains("Unknown queue entry status: unknown")
+    );
 }
 
 #[test]
@@ -1165,12 +1178,14 @@ fn failed_preload_requeues_only_an_entry_still_marked_preloading() {
     db.mark_queue_entry_status("active", queue[1].entry_id, QueueEntryStatus::Preloading)
         .unwrap();
 
-    assert!(db
-        .requeue_preloading_entry("active", queue[1].entry_id)
-        .unwrap());
-    assert!(!db
-        .requeue_preloading_entry("active", queue[1].entry_id)
-        .unwrap());
+    assert!(
+        db.requeue_preloading_entry("active", queue[1].entry_id)
+            .unwrap()
+    );
+    assert!(
+        !db.requeue_preloading_entry("active", queue[1].entry_id)
+            .unwrap()
+    );
     assert_eq!(
         db.list_queue_entries("active").unwrap()[1].status,
         QueueEntryStatus::Queued
@@ -1178,9 +1193,10 @@ fn failed_preload_requeues_only_an_entry_still_marked_preloading() {
 
     db.mark_queue_entry_status("active", queue[1].entry_id, QueueEntryStatus::Playing)
         .unwrap();
-    assert!(!db
-        .requeue_preloading_entry("active", queue[1].entry_id)
-        .unwrap());
+    assert!(
+        !db.requeue_preloading_entry("active", queue[1].entry_id)
+            .unwrap()
+    );
     assert_eq!(
         db.list_queue_entries("active").unwrap()[1].status,
         QueueEntryStatus::Playing

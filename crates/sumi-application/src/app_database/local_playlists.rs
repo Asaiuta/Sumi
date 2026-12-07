@@ -1,11 +1,11 @@
 use rand::Rng;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use std::collections::HashSet;
 
 use super::library_memberships::reindex_local_playlist_items_in_conn;
 use super::{
-    media_item_from_row, now_epoch_secs_i64, AppDatabase, DbError, DbResult,
-    LocalPlaylistDetailRecord, LocalPlaylistRecord,
+    AppDatabase, DbError, DbResult, LocalPlaylistDetailRecord, LocalPlaylistRecord,
+    media_item_from_row, now_epoch_secs_i64,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -638,9 +638,10 @@ mod reorder_tests {
             .into();
         let playlist = db.create_local_playlist("Order", None).unwrap().playlist_id;
         db.add_media_to_local_playlist(&playlist, &songs).unwrap();
-        assert!(db
-            .move_local_playlist_item(&playlist, &songs[0], None, &songs)
-            .unwrap());
+        assert!(
+            db.move_local_playlist_item(&playlist, &songs[0], None, &songs)
+                .unwrap()
+        );
         let moved = vec![songs[1].clone(), songs[2].clone(), songs[0].clone()];
         assert_eq!(ids(&db, &playlist), moved);
         let stale = db.move_local_playlist_item(&playlist, &songs[1], None, &songs);
@@ -648,9 +649,10 @@ mod reorder_tests {
             stale,
             Err(LocalPlaylistMutationError::StalePlaylist)
         ));
-        assert!(!db
-            .move_local_playlist_item(&playlist, &songs[1], Some(&songs[2]), &moved)
-            .unwrap());
+        assert!(
+            !db.move_local_playlist_item(&playlist, &songs[1], Some(&songs[2]), &moved)
+                .unwrap()
+        );
         assert_eq!(ids(&db, &playlist), moved);
         db.conn.lock().unwrap().execute_batch("CREATE TRIGGER reject_reorder BEFORE UPDATE OF position_index ON local_playlist_items WHEN NEW.position_index = 1 BEGIN SELECT RAISE(ABORT,'fixture failure'); END;").unwrap();
         let database_error = db

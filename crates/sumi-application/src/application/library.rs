@@ -2,8 +2,8 @@
 pub(crate) mod catalog;
 mod control;
 pub mod tag_edit;
-use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
-use std::sync::{atomic::Ordering, Arc};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket, state::AppState};
+use std::sync::{Arc, atomic::Ordering};
 
 pub use crate::app_database::{
     LibraryRootDeleteError, LibraryRootRecord, LibraryTrackDetailRecord, ListeningActivity,

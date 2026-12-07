@@ -4,7 +4,7 @@ use crate::{
     application::AppError,
     player::{PlayerState, SharedState, SpectrumFrame},
 };
-use std::sync::{atomic::Ordering, Arc, Weak};
+use std::sync::{Arc, Weak, atomic::Ordering};
 
 pub struct PlaybackMonitor(Weak<SharedState>);
 
@@ -43,7 +43,7 @@ impl PlaybackMonitor {
             load_progress: shared.loading.load_progress.load(Ordering::Relaxed),
             needs_preload: shared.preload.needs_preload.load(Ordering::Acquire),
             remaining_secs: total.saturating_sub(position) as f64 / rate as f64,
-            spectrum: spectrum.then(|| shared.streaming.spectrum_data.load_full()),
+            spectrum: spectrum.then(|| shared.streaming.spectrum.frame.load_full()),
         })
     }
 }
@@ -57,27 +57,31 @@ mod tests {
         let shared = Arc::new(SharedState::new());
         let monitor = PlaybackMonitor(Arc::downgrade(&shared));
         assert!(monitor.read(false).unwrap().spectrum.is_none());
-        assert!(!shared.streaming.spectrum_wanted.load(Ordering::Acquire));
+        assert!(!shared.streaming.spectrum.wanted());
         let first = Arc::new(SpectrumFrame {
             sample_rate: 48_000,
-            data: vec![0.25; 256],
+            left: [0.25; crate::player::SPECTRUM_BINS],
+            right: [0.75; crate::player::SPECTRUM_BINS],
         });
-        shared.streaming.spectrum_data.store(first.clone());
+        shared.streaming.spectrum.frame.store(first.clone());
         let read = monitor.read(true).unwrap().spectrum.unwrap();
         assert!(Arc::ptr_eq(&first, &read));
-        assert!(shared.streaming.spectrum_wanted.load(Ordering::Acquire));
+        assert!(shared.streaming.spectrum.wanted());
         shared.sample_rate.store(96_000, Ordering::Relaxed);
         let next = Arc::new(SpectrumFrame {
             sample_rate: 192_000,
-            data: vec![0.5; 256],
+            left: [0.5; crate::player::SPECTRUM_BINS],
+            right: [1.0; crate::player::SPECTRUM_BINS],
         });
-        shared.streaming.spectrum_data.store(next.clone());
+        shared.streaming.spectrum.frame.store(next.clone());
         let latest = monitor.read(true).unwrap().spectrum.unwrap();
         assert!(Arc::ptr_eq(&next, &latest));
         assert_eq!(latest.sample_rate, 192_000);
-        assert_eq!(latest.data.as_slice(), &[0.5; 256]);
+        assert_eq!(latest.left, next.left);
+        assert_eq!(latest.right, next.right);
         assert_eq!(read.sample_rate, 48_000);
-        assert_eq!(read.data.as_slice(), &[0.25; 256]);
+        assert_eq!(read.left, [0.25; crate::player::SPECTRUM_BINS]);
+        assert_eq!(read.right, [0.75; crate::player::SPECTRUM_BINS]);
     }
 
     #[test]

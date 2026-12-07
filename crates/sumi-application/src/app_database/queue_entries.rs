@@ -1,11 +1,11 @@
 use rand::seq::SliceRandom;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 
 use super::{
-    media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, DbResult, QueueEntryInput,
-    QueueEntryRecord, QueueEntrySource, QueueEntryStatus, QueueMovePlacement, QueueMutationResult,
-    QueueOnlineIdentity, QueuePlacement, QueueSourceAccess, QueueSourceSelection,
+    AppDatabase, DbError, DbResult, QueueEntryInput, QueueEntryRecord, QueueEntrySource,
+    QueueEntryStatus, QueueMovePlacement, QueueMutationResult, QueueOnlineIdentity, QueuePlacement,
+    QueueSourceAccess, QueueSourceSelection, media_id_for_path, now_epoch_secs_i64,
 };
 
 pub(super) const QUEUE_ORDER_KEY_STEP: i64 = 1_i64 << 32;
@@ -436,6 +436,13 @@ enum QueueNextAction<'entries> {
     Insert(&'entries QueueEntryInput),
 }
 
+/// Outcome of a single queue move inside a transaction.
+#[derive(Clone, Copy, Debug)]
+struct QueueMoveOutcome {
+    rebalanced: bool,
+    moved: bool,
+}
+
 fn queue_track_id_for_media_tx(
     conn: &rusqlite::Connection,
     media_id: &str,
@@ -481,7 +488,7 @@ fn move_queue_entry_tx(
     queue_id: &str,
     entry_id: i64,
     placement: QueueMovePlacement,
-) -> QueueEntryResult<bool> {
+) -> QueueEntryResult<QueueMoveOutcome> {
     let shuffled = queue_is_shuffled_tx(tx, queue_id)?;
     let order_column = if shuffled {
         "shuffle_index"
@@ -534,9 +541,10 @@ fn move_queue_entry_tx(
             None => true,
         };
         if already_at_position {
-            return Err(QueueEntryError::Conflict(
-                "Queue entry is already at the requested position".into(),
-            ));
+            return Ok(QueueMoveOutcome {
+                rebalanced,
+                moved: false,
+            });
         }
     }
     tx.execute(
@@ -564,7 +572,10 @@ fn move_queue_entry_tx(
         params![queue_id, entry_id, key, position_key, now_epoch_secs_i64()],
     )
     .map_err(|error| DbError::sqlite("move queue entry", error))?;
-    Ok(rebalanced)
+    Ok(QueueMoveOutcome {
+        rebalanced,
+        moved: true,
+    })
 }
 
 fn insert_queue_entries_tx(
@@ -993,8 +1004,11 @@ impl AppDatabase {
         for action in actions.into_iter().rev() {
             let entry_id = match action {
                 QueueNextAction::Move(entry_id) => {
-                    result.projection_requires_reload |=
+                    let outcome =
                         move_queue_entry_tx(&tx, queue_id, entry_id, QueueMovePlacement::Next)?;
+                    // An entry that already occupies the next slot stays there; the move is a no-op
+                    // and only a rebalance may still require a projection reload.
+                    result.projection_requires_reload |= outcome.rebalanced;
                     entry_id
                 }
                 QueueNextAction::Insert(entry) => {
@@ -1026,10 +1040,16 @@ impl AppDatabase {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| DbError::sqlite("start queue move transaction", error))?;
-        let rebalanced = move_queue_entry_tx(&tx, queue_id, entry_id, placement)?;
+        let outcome = move_queue_entry_tx(&tx, queue_id, entry_id, placement)?;
+        if !outcome.moved {
+            // Dropping the transaction rolls back any rebalance, matching the rejected-move contract.
+            return Err(QueueEntryError::Conflict(
+                "Queue entry is already at the requested position".into(),
+            ));
+        }
         tx.commit()
             .map_err(|error| DbError::sqlite("commit queue move", error))?;
-        Ok(rebalanced)
+        Ok(outcome.rebalanced)
     }
 
     pub fn remove_queue_entry(&self, queue_id: &str, entry_id: i64) -> QueueEntryResult<()> {
@@ -1246,12 +1266,11 @@ impl AppDatabase {
                     "#,
                 )
                 .map_err(|error| DbError::sqlite("prepare queue shuffle query", error))?;
-            let rows = stmt
-                .query_map(params![queue_id], |row| row.get::<_, i64>(0))
+
+            stmt.query_map(params![queue_id], |row| row.get::<_, i64>(0))
                 .map_err(|error| DbError::sqlite("query queue entries for shuffle", error))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| DbError::sqlite("decode queue entries for shuffle", error))?;
-            rows
+                .map_err(|error| DbError::sqlite("decode queue entries for shuffle", error))?
         };
 
         let cursor = current_entry_id.or(queue_cursor_tx(&tx, queue_id)?);

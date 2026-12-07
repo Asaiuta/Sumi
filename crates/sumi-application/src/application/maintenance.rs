@@ -1,7 +1,7 @@
 //! Offline application maintenance. Call only while holding the profile lease,
 //! before AppRuntime starts writers. Partial failures must leave the caller's
 //! pending intent intact for retry.
-use super::{online::OnlineSettings, AppError};
+use super::{AppError, online::OnlineSettings};
 use crate::{config::EngineSettings, runtime::RuntimePaths};
 use serde_json::{Map, Value};
 use std::{fs, io, path::Path};

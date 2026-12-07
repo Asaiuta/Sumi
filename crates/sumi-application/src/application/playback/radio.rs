@@ -1,23 +1,23 @@
 //! Playback-owned FM pool outside the persistent queue. Refill has no transport intent.
-use super::{load, PlaybackService};
+use super::{PlaybackService, load};
 use crate::application::{
+    AppError, AppServices,
     catalog::CatalogTrack,
     changes::Domain,
     jobs::Ticket,
     ncm::{
+        NcmRequestRunner, RequestContext,
         radio::{self as provider, FmOptions},
         types::PersonalFmTrashRequest,
-        NcmRequestRunner, RequestContext,
     },
     queue::QueueStart,
     state::AppState,
-    AppError, AppServices,
 };
 use parking_lot::Mutex;
 use std::{
     collections::VecDeque,
     future::Future,
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
 };
 
 #[derive(Default)]
@@ -140,35 +140,30 @@ impl PlaybackService {
                     })
                     .await?;
                 crate::application::ncm::native_operations::require_user(&context, user)?;
-                if trash {
-                    if let Some(song_id) = current {
-                        let seconds = context.state.player_shared.current_time_secs();
-                        let service =
-                            NcmRequestRunner::new(AppServices::from_state(&context.state));
-                        let request = PersonalFmTrashRequest {
-                            user_id: user,
-                            song_id,
-                            played_secs: Some(seconds),
-                        };
-                        let revision = context.revision;
-                        if let Err(error) = service.perform(true, move |context| async move {
-                            if context.revision != revision {
-                                return Err(AppError::Conflict(
-                                    "The FM account has changed".into(),
-                                ));
-                            }
-                            if let Err(error) =
-                                crate::application::ncm::tracks::trash_ncm_personal_fm_track(
-                                    &context, request,
-                                )
-                                .await
-                            {
-                                log::warn!("FM trash failed: {error}");
-                            }
-                            Ok(())
-                        }) {
-                            log::warn!("FM trash admission failed: {error}");
+                if trash && let Some(song_id) = current {
+                    let seconds = context.state.player_shared.current_time_secs();
+                    let service = NcmRequestRunner::new(AppServices::from_state(&context.state));
+                    let request = PersonalFmTrashRequest {
+                        user_id: user,
+                        song_id,
+                        played_secs: Some(seconds),
+                    };
+                    let revision = context.revision;
+                    if let Err(error) = service.perform(true, move |context| async move {
+                        if context.revision != revision {
+                            return Err(AppError::Conflict("The FM account has changed".into()));
                         }
+                        if let Err(error) =
+                            crate::application::ncm::tracks::trash_ncm_personal_fm_track(
+                                &context, request,
+                            )
+                            .await
+                        {
+                            log::warn!("FM trash failed: {error}");
+                        }
+                        Ok(())
+                    }) {
+                        log::warn!("FM trash admission failed: {error}");
                     }
                 }
                 // Fill intentionally drops the playback intent. Pause/seek may retire

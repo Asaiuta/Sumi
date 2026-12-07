@@ -3,14 +3,13 @@
 #[allow(dead_code)] // This matrix records allocation failures before enforcing them.
 mod allocations;
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use sumi_application::{
     player::{
-        audio_callback_lockfree,
-        bench_support::{spectrum_channel_for_bench, stretch},
         CallbackScratch, LockfreeDspContext, PlaybackSpeed, PlayerState, SharedState,
+        audio_callback_lockfree, bench_support::stretch,
     },
     processor::*,
 };
@@ -88,7 +87,6 @@ fn production_callback_matrix() {
                     )
                     .unwrap();
                     let loudness = Arc::new(AtomicLoudnessState::default());
-                    let spectrum = spectrum_channel_for_bench(1).0;
                     let mut resampler = None;
                     let mut output = vec![0f32; frames * 2];
                     let count = (rate as usize).div_ceil(frames);
@@ -108,7 +106,6 @@ fn production_callback_matrix() {
                                 dsp_chain: &mut chain,
                                 final_noise_shaper: None,
                                 loudness_state: &loudness,
-                                spectrum_tx: &spectrum,
                                 channels: 2,
                                 resampler: &mut resampler,
                                 scratch: &mut scratch,

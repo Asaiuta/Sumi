@@ -1,13 +1,16 @@
-//! One bounded repository index per application. Only blocking jobs call `read`.
-use super::{local::decode_lyric_bytes, CurrentLyrics};
-use crate::application::{jobs::Cancellation, lyrics, AppError};
+//! The library owns committed snapshots and one coalescing runtime-owned refresh.
+use super::CurrentLyrics;
+use crate::application::{
+    AppError,
+    jobs::{Cancellation, Jobs},
+    lyrics,
+};
 use parking_lot::Mutex;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -15,22 +18,51 @@ const MAX_ROOTS: usize = super::MAX_LOCAL_LYRIC_DIRECTORIES;
 const MAX_DIRS: usize = 1024;
 const MAX_ENTRIES: usize = 65_536;
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = lyrics::MAX_LYRIC_INPUT_BYTES as u64;
 const MAX_SCAN_BYTES: usize = 128 * 1024 * 1024;
 const DIRECTORY_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LocalLyricLibrary {
-    epoch: AtomicU64,
-    validating: AtomicBool,
-    index: Mutex<Option<Index>>,
+    owner: Arc<Mutex<Owner>>,
 }
 
-struct ValidationGuard<'a>(&'a AtomicBool);
+struct Owner {
+    epoch: u64,
+    desired: Vec<String>,
+    committed: Option<Arc<Index>>,
+    running: Option<Cancellation>,
+    checked_at: Option<std::time::Instant>,
+    completion: tokio::sync::watch::Sender<u64>,
+}
 
-impl Drop for ValidationGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+impl Default for Owner {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            desired: Vec::new(),
+            committed: None,
+            running: None,
+            checked_at: None,
+            completion: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    epoch: u64,
+    index: Option<Arc<Index>>,
+    refresh: Option<tokio::sync::watch::Receiver<u64>>,
+}
+
+impl Snapshot {
+    pub(super) fn refreshing(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    pub(super) fn is_cold(&self) -> bool {
+        self.index.is_none() && self.refreshing()
     }
 }
 
@@ -39,7 +71,6 @@ struct Index {
     roots: Vec<PathBuf>,
     epoch: u64,
     directories: Vec<(PathBuf, Option<SystemTime>)>,
-    validated_at: Option<std::time::Instant>,
     entries: Vec<Entry>,
     ids: HashMap<u64, Vec<usize>>,
     titles: HashMap<String, Vec<usize>>,
@@ -64,14 +95,218 @@ pub(super) struct Identity<'a> {
 }
 
 impl LocalLyricLibrary {
-    /// Constant-time invalidation, safe on the UI thread; scanning stays on a job.
+    /// Invalidates the desired version without walking the filesystem.
     pub(crate) fn invalidate(&self) {
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        let mut owner = self.owner.lock();
+        owner.epoch = owner.epoch.wrapping_add(1);
+        owner.checked_at = None;
+        owner
+            .completion
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
+        if let Some(cancel) = &owner.running {
+            cancel.cancel();
+        }
+    }
+
+    /// Start validation on the blocking lane. On the first lookup for an
+    /// epoch the caller can use track-local lyrics while the index is built.
+    pub(super) fn snapshot(
+        &self,
+        directories: &[String],
+        jobs: &Jobs,
+        cancel: &Cancellation,
+        closing: &Cancellation,
+    ) -> Result<Snapshot, AppError> {
+        cancel.check()?;
+        closing.check()?;
+        if directories.len() > MAX_ROOTS || directories.iter().any(|dir| dir.trim().len() > 4096) {
+            return Err(limit());
+        }
+
+        let mut owner = self.owner.lock();
+        if owner.desired != directories {
+            owner.desired = directories.to_vec();
+            owner.epoch = owner.epoch.wrapping_add(1);
+            owner.checked_at = None;
+            if let Some(cancel) = &owner.running {
+                cancel.cancel();
+            }
+            owner
+                .completion
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        let epoch = owner.epoch;
+        let index = owner
+            .committed
+            .as_ref()
+            .filter(|index| index.epoch == epoch)
+            .cloned();
+        if index.as_ref().is_some_and(|index| index.exceeded) {
+            return Err(limit());
+        }
+        let due = owner
+            .checked_at
+            .is_none_or(|at| at.elapsed() >= DIRECTORY_RECHECK_INTERVAL);
+        // Only a nonempty configuration needs a blocking scan. Wake obsolete
+        // waiters above even when the new configuration disables the repository.
+        if !directories.is_empty() && owner.running.is_none() && (index.is_none() || due) {
+            let library = self.clone();
+            match jobs.spawn_blocking(move |closing| library.refresh(&closing)) {
+                Ok(_) => {
+                    owner.running = Some(Cancellation::default());
+                    owner.checked_at = Some(std::time::Instant::now());
+                }
+                Err(AppError::Busy) if index.is_some() => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(Snapshot {
+            epoch,
+            index,
+            refresh: (!directories.is_empty() && owner.running.is_some())
+                .then(|| owner.completion.subscribe()),
+        })
+    }
+
+    /// Return a replacement only if the worker actually rebuilt the index.
+    pub(super) async fn refreshed(
+        &self,
+        snapshot: &mut Snapshot,
+        cancel: &Cancellation,
+        closing: &Cancellation,
+    ) -> Result<Option<Snapshot>, AppError> {
+        let Some(mut refresh) = snapshot.refresh.take() else {
+            return Ok(None);
+        };
+        tokio::select! {
+            biased;
+            _ = closing.cancelled() => return Err(AppError::Cancelled),
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            result = refresh.changed() => result.map_err(|_| AppError::WorkerTerminated("Lyric index"))?,
+        }
+
+        let owner = self.owner.lock();
+        if owner.epoch != snapshot.epoch {
+            return Err(AppError::Conflict(
+                "Local lyric configuration changed during refresh".into(),
+            ));
+        }
+        let index = owner
+            .committed
+            .as_ref()
+            .filter(|index| index.epoch == snapshot.epoch)
+            .ok_or(AppError::WorkerTerminated("Lyric index"))?;
+        if index.exceeded {
+            return Err(limit());
+        }
+        if snapshot
+            .index
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, index))
+        {
+            return Ok(None);
+        }
+        Ok(Some(Snapshot {
+            epoch: snapshot.epoch,
+            index: Some(index.clone()),
+            refresh: None,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn hold_cold_scan(
+        &self,
+        directories: &[String],
+        jobs: &Jobs,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        crate::application::jobs::Ticket<()>,
+    ) {
+        let (release, wait) = std::sync::mpsc::channel();
+        let library = self.clone();
+        let mut owner = self.owner.lock();
+        assert!(owner.committed.is_none() && owner.running.is_none());
+        owner.desired = directories.to_vec();
+        owner.epoch += 1;
+        owner.running = Some(Cancellation::default());
+        let ticket = jobs
+            .spawn_blocking(move |closing| {
+                library.refresh_with(&closing, &|roots, epoch, check| {
+                    let _ = wait.recv_timeout(Duration::from_secs(5));
+                    Index::scan(roots, epoch, check)
+                })
+            })
+            .unwrap();
+        (release, ticket)
+    }
+
+    fn refresh(&self, closing: &Cancellation) -> Result<(), AppError> {
+        self.refresh_with(closing, &|roots, epoch, check| {
+            Index::scan(roots, epoch, &check)
+        })
+    }
+
+    fn refresh_with(
+        &self,
+        closing: &Cancellation,
+        scan: &impl Fn(Vec<PathBuf>, u64, &dyn Fn() -> Result<(), AppError>) -> Result<Index, AppError>,
+    ) -> Result<(), AppError> {
+        loop {
+            let (directories, epoch, cancel, previous) = {
+                let mut owner = self.owner.lock();
+                let cancel = Cancellation::default();
+                owner.running = Some(cancel.clone());
+                (
+                    owner.desired.clone(),
+                    owner.epoch,
+                    cancel,
+                    owner.committed.clone(),
+                )
+            };
+            let check = || {
+                closing.check()?;
+                cancel.check()
+            };
+            let result = (|| {
+                let roots = roots(&directories, &check)?;
+                if let Some(previous) =
+                    previous.filter(|index| index.roots == roots && index.epoch == epoch)
+                {
+                    let mut changed = false;
+                    for (path, stamp) in &previous.directories {
+                        check()?;
+                        if directory_stamp(path) != *stamp {
+                            changed = true;
+                            break;
+                        }
+                    }
+                    if !changed {
+                        return Ok(previous);
+                    }
+                }
+                scan(roots, epoch, &check).map(Arc::new)
+            })();
+            let mut owner = self.owner.lock();
+            if !closing.is_cancelled() && owner.epoch != epoch {
+                // One admitted worker consumes only the latest pending version.
+                continue;
+            }
+            owner.running = None;
+            if let Ok(index) = &result {
+                owner.committed = Some(index.clone());
+                owner.checked_at = Some(std::time::Instant::now());
+            }
+            owner
+                .completion
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+            return result.map(|_| ());
+        }
     }
 
     pub(super) fn read(
         &self,
-        directories: &[String],
+        snapshot: &Snapshot,
         identity: Identity<'_>,
         cancel: &Cancellation,
         closing: &Cancellation,
@@ -81,82 +316,13 @@ impl LocalLyricLibrary {
             closing.check()
         };
         check()?;
-        let roots = roots(directories)?;
-        // Directory metadata checks are throttled and run without holding the index lock.
-        let groups = loop {
-            let epoch = self.epoch.load(Ordering::Acquire);
-            let mut cached = loop {
-                if let Some(guard) = self.index.try_lock_for(Duration::from_millis(20)) {
-                    break guard;
-                }
-                check()?;
-            };
-            let needs_scan = cached
-                .as_ref()
-                .is_none_or(|index| index.epoch != epoch || index.roots != roots);
-            if needs_scan {
-                *cached = None;
-                let mut index = Index::scan(roots.clone(), epoch, &check)?;
-                index.validated_at = Some(std::time::Instant::now());
-                *cached = Some(index);
-            }
-            let index = cached.as_mut().expect("index initialized");
-            if index.exceeded {
-                return Err(limit());
-            }
-            let now = std::time::Instant::now();
-            let needs_validation = index
-                .validated_at
-                .is_none_or(|checked| now.duration_since(checked) >= DIRECTORY_RECHECK_INTERVAL);
-            if needs_validation
-                && self
-                    .validating
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                let _validation = ValidationGuard(&self.validating);
-                let directories = index.directories.clone();
-                drop(cached);
-                let changed = directories
-                    .iter()
-                    .try_fold(false, |changed, (dir, stamp)| {
-                        check()?;
-                        Ok::<_, AppError>(changed || directory_stamp(dir) != *stamp)
-                    })?;
-                check()?;
-                let refreshed = if changed {
-                    let mut index = Index::scan(roots.clone(), epoch, &check)?;
-                    index.validated_at = Some(std::time::Instant::now());
-                    Some(index)
-                } else {
-                    None
-                };
-                let mut cached = loop {
-                    if let Some(guard) = self.index.try_lock_for(Duration::from_millis(20)) {
-                        break guard;
-                    }
-                    check()?;
-                };
-                if self.epoch.load(Ordering::Acquire) != epoch
-                    || cached.as_ref().is_none_or(|index| {
-                        index.epoch != epoch
-                            || index.roots != roots
-                            || index.directories != directories
-                    })
-                {
-                    continue;
-                }
-                if let Some(index) = refreshed {
-                    *cached = Some(index);
-                } else if let Some(index) = cached.as_mut() {
-                    index.validated_at = Some(std::time::Instant::now());
-                }
-                continue;
-            }
-            let groups = matching_groups(index, &identity);
-            drop(cached);
-            break groups;
+        let Some(index) = &snapshot.index else {
+            return Ok(None);
         };
+        if index.exceeded {
+            return Err(limit());
+        }
+        let groups = matching_groups(index, &identity);
         for (entry, ambiguous) in groups {
             if ambiguous {
                 return Ok(None);
@@ -254,12 +420,11 @@ impl Index {
     fn scan(
         roots: Vec<PathBuf>,
         epoch: u64,
-        check: &impl Fn() -> Result<(), AppError>,
+        check: &(impl Fn() -> Result<(), AppError> + ?Sized),
     ) -> Result<Self, AppError> {
         let mut index = Self {
             roots,
             epoch,
-            validated_at: Some(std::time::Instant::now()),
             ..Self::default()
         };
         let mut visited = HashSet::new();
@@ -424,26 +589,21 @@ impl Entry {
     }
 }
 
-fn roots(directories: &[String]) -> Result<Vec<PathBuf>, AppError> {
-    if directories.len() > MAX_ROOTS {
-        return Err(limit());
-    }
+fn roots(
+    directories: &[String],
+    check: &impl Fn() -> Result<(), AppError>,
+) -> Result<Vec<PathBuf>, AppError> {
     let mut roots = Vec::new();
     for dir in directories {
+        check()?;
         let dir = dir.trim();
         if dir.is_empty() || crate::source_policy::looks_like_http_url(dir) {
             continue;
-        }
-        if dir.len() > 4096 {
-            return Err(limit());
         }
         let Ok(path) = crate::source_policy::validate_path(dir) else {
             continue;
         };
         let path = PathBuf::from(path);
-        if !path.is_dir() {
-            continue;
-        }
         if !roots.contains(&path) {
             roots.push(path);
         }
@@ -464,13 +624,7 @@ fn read_file(path: &Path) -> Option<String> {
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return None;
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= MAX_FILE_BYTES).then(|| decode_lyric_bytes(&bytes))
+    super::local::read_lyric_file_lossy(path).ok()
 }
 
 fn normalize(value: &str) -> String {

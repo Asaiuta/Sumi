@@ -1,7 +1,7 @@
 //! Typed settings operations shared by application clients. The existing
 //! coordinator remains the only writer of desired/effective settings.
 
-use super::{jobs::Ticket, AppError, AppServices};
+use super::{AppError, AppServices, jobs::Ticket};
 use crate::{
     audio_settings::{AudioSettingsCommitError, AudioSettingsSnapshot},
     config::EngineSettingsUpdate,

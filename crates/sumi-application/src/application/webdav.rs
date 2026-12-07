@@ -1,12 +1,12 @@
 //! Configured WebDAV sources and bounded browse operations.
-use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket, state::AppState};
 pub use crate::app_database::WebDavSourceRecord;
-use crate::webdav::{normalize_source_key as normalize_webdav_source_key, DavEntry, WebDavConfig};
+use crate::webdav::{DavEntry, WebDavConfig, normalize_source_key as normalize_webdav_source_key};
 use parking_lot::Mutex;
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -366,12 +366,14 @@ mod service_tests {
             .unwrap();
         let request = server.join().unwrap();
         assert!(request.starts_with(b"PROPFIND "));
-        assert!(webdav
-            .sources()
-            .unwrap()
-            .blocking_result()
-            .unwrap()
-            .is_empty());
+        assert!(
+            webdav
+                .sources()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .is_empty()
+        );
         drop(state);
         let _ = std::fs::remove_dir_all(path);
     }
@@ -419,13 +421,15 @@ mod service_tests {
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert!(!services
-            .state()
-            .unwrap()
-            .webdav
-            .default_source
-            .lock()
-            .is_configured());
+        assert!(
+            !services
+                .state()
+                .unwrap()
+                .webdav
+                .default_source
+                .lock()
+                .is_configured()
+        );
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

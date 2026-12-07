@@ -1,15 +1,15 @@
 //! Bounded FIFO mutations with independent terminal replies. Accepted work drains
 //! on close; dropping the caller's ticket never cancels a persistent mutation.
 
-use super::{jobs::Ticket, AppError};
-use crossbeam::channel::{bounded, Sender, TrySendError};
+use super::{AppError, jobs::Ticket};
+use crossbeam::channel::{Sender, TrySendError, bounded};
 use parking_lot::Mutex;
 use std::{
-    panic::{catch_unwind, AssertUnwindSafe},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     thread::{self, JoinHandle},
 };
-use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -112,12 +112,12 @@ impl OrderedJobs {
     /// Actual join, called only by the lifetime owner on a background thread.
     pub fn drain(&self) -> Result<(), AppError> {
         self.close();
-        if let Some(worker) = self.worker.lock().take() {
-            if worker.join().is_err() {
-                self.failure
-                    .lock()
-                    .get_or_insert_with(|| AppError::Failed("Ordered worker panicked".into()));
-            }
+        if let Some(worker) = self.worker.lock().take()
+            && worker.join().is_err()
+        {
+            self.failure
+                .lock()
+                .get_or_insert_with(|| AppError::Failed("Ordered worker panicked".into()));
         }
         self.failure.lock().take().map_or(Ok(()), Err)
     }

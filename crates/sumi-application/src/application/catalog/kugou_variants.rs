@@ -1,5 +1,5 @@
-use crate::track_metadata::{KugouQuality, KugouQualityHash};
 use crate::TrackId;
+use crate::track_metadata::{KugouQuality, KugouQualityHash};
 
 /// One quality variant reported by a Kugou endpoint, before hash validation.
 pub(super) struct KugouVariant {

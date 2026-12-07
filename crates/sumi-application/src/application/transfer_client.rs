@@ -59,6 +59,18 @@ pub(super) fn validate_upload_body(url: &Url) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn cdn_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many download redirects");
+        }
+        match validate_stream_cdn_url(attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(error) => attempt.error(error),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{validate_remote_artwork, validate_upload_body, validate_upload_lbs};
@@ -111,16 +123,4 @@ mod tests {
             );
         }
     }
-}
-
-pub(super) fn cdn_redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Too many download redirects");
-        }
-        match validate_stream_cdn_url(attempt.url()) {
-            Ok(()) => attempt.follow(),
-            Err(error) => attempt.error(error),
-        }
-    })
 }

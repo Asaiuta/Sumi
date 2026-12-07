@@ -1,7 +1,7 @@
-use crate::application::{providers::http, AppError};
+use crate::application::{AppError, providers::http};
 use base64::Engine;
 use reqwest::{Client, RequestBuilder};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -1,14 +1,14 @@
 //! Motion artwork uses a separate, explicitly selected provider. Static artwork never calls this service.
-use super::{remote, AssetService};
+use super::{AssetService, remote};
+use crate::TrackId;
 use crate::application::{
+    AppError,
     cache::MOTION_COVER_DIRECTORY,
     jobs::{Cancellation, Ticket},
     ncm::types::ResolveNcmTrackSupplementRequest,
-    AppError,
 };
-use crate::TrackId;
 use serde::{Deserialize, Serialize};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 mod apple;
 

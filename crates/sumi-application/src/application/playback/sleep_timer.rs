@@ -1,6 +1,6 @@
 //! One application-owned deadline; no per-second work or persistent timer state.
-use super::{apply_transport, queue_preload, PlaybackService, PlaybackSnapshot, Transport};
-use crate::application::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
+use super::{PlaybackService, PlaybackSnapshot, Transport, apply_transport, queue_preload};
+use crate::application::{AppError, AppServices, changes::Domain, jobs::Ticket, state::AppState};
 use crate::player::PlayerState;
 use parking_lot::Mutex;
 use std::{

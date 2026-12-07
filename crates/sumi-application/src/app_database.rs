@@ -23,6 +23,7 @@ mod library_roots;
 pub(crate) use library_memberships::LocalMetadataProbeFailure;
 mod listening;
 pub use listening::ListeningError;
+pub(crate) use listening::MIN_LISTENING_MS;
 mod listening_activity;
 mod local_playlists;
 pub use local_playlists::LocalPlaylistMutationError;
@@ -55,6 +56,7 @@ pub struct AppDatabase {
     // participate; unrelated database work never waits for bulk filesystem checks.
     media_publication: Mutex<()>,
     library_summary_cache: Mutex<Option<Arc<library_media::LibraryPageSummaryCache>>>,
+    library_catalog_cache: Mutex<Option<Arc<library_media::LibraryCatalogCache>>>,
     db_path: PathBuf,
 }
 
@@ -191,6 +193,7 @@ impl AppDatabase {
             reader: Some(Mutex::new(reader)),
             media_publication: Mutex::new(()),
             library_summary_cache: Mutex::new(None),
+            library_catalog_cache: Mutex::new(None),
             db_path,
         };
         db.gc_on_startup()?;
@@ -208,6 +211,7 @@ impl AppDatabase {
             reader: None,
             media_publication: Mutex::new(()),
             library_summary_cache: Mutex::new(None),
+            library_catalog_cache: Mutex::new(None),
             db_path: PathBuf::from(":memory:"),
         };
         Ok(db)
@@ -326,11 +330,7 @@ fn now_epoch_millis_i64() -> i64 {
 }
 
 fn bool_to_sqlite(value: bool) -> i64 {
-    if value {
-        1
-    } else {
-        0
-    }
+    if value { 1 } else { 0 }
 }
 
 #[cfg(test)]

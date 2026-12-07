@@ -1,8 +1,8 @@
 //! Short control operations around file I/O; a later user intent always wins.
-use super::{apply_transport, load, source_access, Transport};
-use crate::application::{state::AppState, state_view, AppError};
+use super::{Transport, apply_transport, load, source_access};
+use crate::application::{AppError, state::AppState, state_view};
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 

@@ -3,6 +3,8 @@ use rusqlite::params;
 
 use super::{AppDatabase, DbError, DbResult, ListeningSummary, ListeningTopTrack};
 
+pub(crate) const MIN_LISTENING_MS: u64 = 5_000;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ListeningError {
     #[error("playback session {playback_session_id} disappeared before listening began")]
@@ -62,7 +64,7 @@ impl AppDatabase {
                 SELECT today, date(today, '-' || ((CAST(strftime('%w', today) AS INTEGER) + 6) % 7) || ' days') AS week_start FROM clock
              ), plays AS (
                 SELECT date(started_at, 'unixepoch', 'localtime') AS day, listened_ms
-                FROM listening_sessions WHERE finalized = 1 AND listened_ms >= 5000 AND started_at <= ?1
+                FROM listening_sessions WHERE finalized = 1 AND listened_ms >= ?2 AND started_at <= ?1
              ), days AS (
                 SELECT DISTINCT day FROM plays
              ), numbered AS (
@@ -82,7 +84,7 @@ impl AppDatabase {
                     AND l.added_at_epoch_secs <= ?1
                 )
              FROM calendar LEFT JOIN plays ON 1 = 1",
-            params![now as i64],
+            params![now as i64, MIN_LISTENING_MS],
             |row| Ok(ListeningSummary {
                 today_listened_ms: row.get(0)?,
                 week_listened_ms: row.get(1)?,
@@ -101,7 +103,7 @@ impl AppDatabase {
                 SELECT l.*, CASE WHEN n.track_id IS NOT NULL THEN n.provider || ':' || n.track_id ELSE l.media_id END AS identity
                 FROM listening_sessions l LEFT JOIN online_track_sources n ON n.media_id = l.media_id
                 JOIN media_items m ON m.media_id = l.media_id
-                WHERE l.finalized = 1 AND l.listened_ms >= 5000
+                WHERE l.finalized = 1 AND l.listened_ms >= ?2
                     AND (m.source_kind = 'local' OR n.track_id IS NOT NULL)
              ), ranked AS (
                 SELECT *, COUNT(*) OVER (PARTITION BY identity) AS play_count,
@@ -119,22 +121,25 @@ impl AppDatabase {
         )
         .map_err(|source| DbError::sqlite("prepare top listening query", source))?;
         let tracks = statement
-            .query_map(params![limit.clamp(1, 100) as i64], |row| {
-                Ok(ListeningTopTrack {
-                    media_id: row.get(0)?,
-                    track_id: row.get(1)?,
-                    source_path: row.get(2)?,
-                    title: row.get(3)?,
-                    artist: row.get(4)?,
-                    album: row.get(5)?,
-                    duration_secs: row.get(6)?,
-                    external_artwork_url: row.get(7)?,
-                    has_cover_art: row.get(8)?,
-                    play_count: row.get(9)?,
-                    listened_ms: row.get(10)?,
-                    last_started_at_epoch_secs: row.get(11)?,
-                })
-            })
+            .query_map(
+                params![limit.clamp(1, 100) as i64, MIN_LISTENING_MS],
+                |row| {
+                    Ok(ListeningTopTrack {
+                        media_id: row.get(0)?,
+                        track_id: row.get(1)?,
+                        source_path: row.get(2)?,
+                        title: row.get(3)?,
+                        artist: row.get(4)?,
+                        album: row.get(5)?,
+                        duration_secs: row.get(6)?,
+                        external_artwork_url: row.get(7)?,
+                        has_cover_art: row.get(8)?,
+                        play_count: row.get(9)?,
+                        listened_ms: row.get(10)?,
+                        last_started_at_epoch_secs: row.get(11)?,
+                    })
+                },
+            )
             .map_err(|source| DbError::sqlite("query top listening tracks", source))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|source| DbError::sqlite("decode top listening tracks", source))?;

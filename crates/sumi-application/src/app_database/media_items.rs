@@ -1,13 +1,13 @@
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::decoder::TrackMetadata;
 
 use super::library_memberships::reconcile_library_membership_identity;
 use super::online_track_sources::online_track_source_from_row;
 use super::{
-    media_id_for_path, media_item_from_row, now_epoch_secs_i64, AppDatabase, CoverArtRecord,
-    DbError, DbResult, MediaCodecUpdate, MediaItemRecord, MediaMetadataBatchWriteError,
-    MediaMetadataBatchWriteReport, MediaMetadataRecordError, MediaMetadataScanInput,
+    AppDatabase, CoverArtRecord, DbError, DbResult, MediaCodecUpdate, MediaItemRecord,
+    MediaMetadataBatchWriteError, MediaMetadataBatchWriteReport, MediaMetadataRecordError,
+    MediaMetadataScanInput, media_id_for_path, media_item_from_row, now_epoch_secs_i64,
 };
 
 impl AppDatabase {
@@ -108,14 +108,15 @@ impl AppDatabase {
             });
         }
         let mut conn = self.connection("recording local scan metadata batch")?;
-        Self::record_local_scan_metadata_batch_locked(&mut conn, records)
+        Self::record_local_scan_metadata_batch_locked(&mut conn, records, &[])
     }
 
     /// Serialize validation/publication with tag replacement without holding SQLite
     /// during filesystem checks. Queued results cannot overwrite completed edits.
-    pub(crate) fn record_local_scan_metadata_batch_checked(
+    pub(crate) fn record_local_scan_metadata_batch_checked_with_cover_cleanup(
         &self,
         records: &[MediaMetadataScanInput<'_>],
+        clear_cover_art_source_paths: &[String],
         validate: impl FnOnce() -> Result<(), String>,
     ) -> Result<MediaMetadataBatchWriteReport, MediaMetadataBatchWriteError> {
         if records.is_empty() {
@@ -128,8 +129,12 @@ impl AppDatabase {
         let _publication = self.media_publication()?;
         validate().map_err(MediaMetadataBatchWriteError::Validation)?;
         let mut conn = self.connection("recording local scan metadata batch")?;
-        Self::record_local_scan_metadata_batch_locked(&mut conn, records)
-            .map_err(MediaMetadataBatchWriteError::Database)
+        Self::record_local_scan_metadata_batch_locked(
+            &mut conn,
+            records,
+            clear_cover_art_source_paths,
+        )
+        .map_err(MediaMetadataBatchWriteError::Database)
     }
 
     pub fn record_external_media_metadata(
@@ -187,6 +192,7 @@ impl AppDatabase {
     fn record_local_scan_metadata_batch_locked(
         conn: &mut Connection,
         records: &[MediaMetadataScanInput<'_>],
+        clear_cover_art_source_paths: &[String],
     ) -> DbResult<MediaMetadataBatchWriteReport> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -199,6 +205,21 @@ impl AppDatabase {
                 Ok(results) => (results.into_iter().map(Ok).collect(), 0),
                 Err(_) => record_local_scan_metadata_batch_with_fallback(&tx, records, now)?,
             };
+
+        for (record, result) in records.iter().zip(&results) {
+            if result.is_ok()
+                && clear_cover_art_source_paths
+                    .iter()
+                    .any(|path| path == record.source_path)
+            {
+                let media_id = media_id_for_path(record.source_path);
+                tx.execute(
+                    "DELETE FROM cover_art_cache WHERE media_id = ?1",
+                    params![media_id],
+                )
+                .map_err(|source| DbError::sqlite("clear removed local scan cover art", source))?;
+            }
+        }
 
         tx.commit().map_err(|source| {
             DbError::sqlite("commit local scan metadata batch transaction", source)

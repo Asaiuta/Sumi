@@ -1,8 +1,8 @@
 use super::service::{AnalysisService, AnalysisSource};
 use crate::application::playback::source_access::resolve_media_source;
 use crate::application::{
-    jobs::{Cancellation, Ticket},
     AppError,
+    jobs::{Cancellation, Ticket},
 };
 use std::fs;
 

@@ -32,11 +32,11 @@ pub use audio_engine_core::{
 // Re-exports for convenience
 pub use analysis::{LoudnessMeter, SpectrumAnalyzer, TruePeakDetector};
 pub use audio_automix::{
-    analyze_automix, AutomixAnalysis, AutomixAnalysisMode, AutomixAnalysisOptions,
+    AutomixAnalysis, AutomixAnalysisMode, AutomixAnalysisOptions, analyze_automix,
 };
 pub use config::{LoudnessConfig, NormalizationMode};
 pub use decoder::StreamingDecoder;
-pub use loudness_db::{DatabaseStats, LoudnessDatabase, TrackLoudness, CURRENT_SCAN_VERSION};
+pub use loudness_db::{CURRENT_SCAN_VERSION, DatabaseStats, LoudnessDatabase, TrackLoudness};
 pub use player::{AudioDeviceInfo, AudioPlayer, PlayerState, SharedState};
 pub use processor::{
     AtomicLoudnessState, FFTConvolver, IirEqualizer, LoudnessInfo, LoudnessNormalizer, NoiseShaper,

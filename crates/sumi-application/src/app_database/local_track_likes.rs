@@ -1,5 +1,5 @@
 use super::{AppDatabase, DbError, DbResult};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 impl AppDatabase {
     pub fn local_liked_media_ids(&self) -> DbResult<Vec<String>> {
@@ -56,12 +56,12 @@ fn ordered_ids(conn: &Connection) -> DbResult<Vec<String>> {
          WHERE m.source_kind = 'local' ORDER BY l.liked_order DESC, l.media_id",
         )
         .map_err(|source| DbError::sqlite("prepare local likes", source))?;
-    let rows = statement
+
+    statement
         .query_map([], |row| row.get(0))
         .map_err(|source| DbError::sqlite("query local likes", source))?
         .collect::<Result<_, _>>()
-        .map_err(|source| DbError::sqlite("read local likes", source));
-    rows
+        .map_err(|source| DbError::sqlite("read local likes", source))
 }
 
 pub(super) fn reconcile_local_likes(

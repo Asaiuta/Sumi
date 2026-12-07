@@ -89,6 +89,10 @@ impl Default for SaturationConfig {
     }
 }
 
+pub const MIN_FADE_DURATION_MS: u32 = 50;
+pub const MAX_FADE_DURATION_MS: u32 = 500;
+pub const DEFAULT_FADE_DURATION_MS: u32 = 250;
+pub const CROSSFADE_DURATION_MS: u32 = 500;
 pub const DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB: u64 = 128;
 pub const MAX_STREAMING_PCM_WINDOW_LIMIT_MIB: u64 = 4096;
 
@@ -210,6 +214,14 @@ pub fn normalize_eq_bands(
     normalized
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionMode {
+    #[default]
+    Off,
+    Crossfade,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineSettings {
     pub target_samplerate: Option<u32>,
@@ -228,6 +240,12 @@ pub struct EngineSettings {
     pub volume: f32,
     pub device_id: Option<usize>,
     pub exclusive_mode: bool,
+    #[serde(default)]
+    pub fade_enabled: bool,
+    #[serde(default = "default_fade_duration_ms")]
+    pub fade_duration_ms: u32,
+    #[serde(default)]
+    pub transition_mode: TransitionMode,
     pub loudness: LoudnessConfig,
     pub dynamic_loudness: DynamicLoudnessConfig,
     pub saturation: SaturationConfig,
@@ -254,6 +272,9 @@ impl Default for EngineSettings {
             volume: 0.7,
             device_id: None,
             exclusive_mode: false,
+            fade_enabled: false,
+            fade_duration_ms: DEFAULT_FADE_DURATION_MS,
+            transition_mode: TransitionMode::Off,
             loudness: LoudnessConfig::default(),
             dynamic_loudness: DynamicLoudnessConfig::default(),
             saturation: SaturationConfig::default(),
@@ -290,6 +311,9 @@ impl EngineSettings {
             0.0
         };
         self.output_bits = self.output_bits.clamp(8, 32);
+        self.fade_duration_ms = self
+            .fade_duration_ms
+            .clamp(MIN_FADE_DURATION_MS, MAX_FADE_DURATION_MS);
         self.loudness.target_lufs = clamp(self.loudness.target_lufs, TARGET_LUFS);
         self.loudness.true_peak_limit_db = self.loudness.true_peak_limit_db.clamp(-3.0, 0.0);
         self.loudness.smoothing_time_ms = self.loudness.smoothing_time_ms.clamp(10.0, 2000.0);
@@ -390,6 +414,9 @@ setting_fields! {
     #[serde(default, deserialize_with = "deserialize_present_optional")]
     DeviceId => device_id: Option<usize> => device_id, std::convert::identity, Output;
     ExclusiveMode => exclusive_mode: bool => exclusive_mode, std::convert::identity, Output;
+    FadeEnabled => fade_enabled: bool => fade_enabled, std::convert::identity, Live;
+    FadeDurationMs => fade_duration_ms: u32 => fade_duration_ms, std::convert::identity, Live;
+    TransitionMode => transition_mode: TransitionMode => transition_mode, std::convert::identity, Live;
     EqType => eq_type: String => eq_type, |v: String| EqType::parse(&v).expect("validated setting"), Eq;
     EqBands => eq_bands: HashMap<String, f64> => eq_bands, Some, Eq;
     EqEnabled => eq_enabled: bool => eq_enabled, std::convert::identity, Eq;
@@ -431,6 +458,9 @@ pub(crate) fn default_streaming_pcm_window_limit_mib() -> u64 {
 
 pub(crate) fn default_eq_enabled() -> bool {
     false
+}
+pub(crate) fn default_fade_duration_ms() -> u32 {
+    DEFAULT_FADE_DURATION_MS
 }
 
 fn default_use_next_prefetch() -> bool {
@@ -541,6 +571,52 @@ mod tests {
     }
 
     #[test]
+    fn fade_settings_default_and_load_from_legacy_json() {
+        let defaults = EngineSettings::default();
+        assert!(!defaults.fade_enabled);
+        assert_eq!(defaults.fade_duration_ms, DEFAULT_FADE_DURATION_MS);
+
+        let mut legacy = serde_json::to_value(defaults).unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("fade_enabled");
+        object.remove("fade_duration_ms");
+        let loaded: EngineSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!loaded.fade_enabled);
+        assert_eq!(loaded.fade_duration_ms, DEFAULT_FADE_DURATION_MS);
+    }
+
+    #[test]
+    fn fade_duration_patch_is_bounded_and_load_normalization_is_safe() {
+        let mut settings = EngineSettings::default();
+        settings
+            .apply_update(EngineSettingsUpdate {
+                fade_enabled: Some(true),
+                fade_duration_ms: Some(MIN_FADE_DURATION_MS),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(settings.fade_enabled);
+        assert_eq!(settings.fade_duration_ms, MIN_FADE_DURATION_MS);
+
+        assert!(
+            settings
+                .apply_update(EngineSettingsUpdate {
+                    fade_duration_ms: Some(MAX_FADE_DURATION_MS + 1),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(settings.fade_duration_ms, MIN_FADE_DURATION_MS);
+
+        let normalized = EngineSettings {
+            fade_duration_ms: 0,
+            ..EngineSettings::default()
+        }
+        .normalized();
+        assert_eq!(normalized.fade_duration_ms, MIN_FADE_DURATION_MS);
+    }
+
+    #[test]
     fn engine_settings_normalized_clamps_streaming_pcm_window_limit() {
         let settings = EngineSettings {
             streaming_pcm_window_limit_mib: MAX_STREAMING_PCM_WINDOW_LIMIT_MIB + 1,
@@ -561,13 +637,15 @@ mod tests {
             ..EngineSettings::default()
         };
         let before = serde_json::to_value(&settings).unwrap();
-        assert!(settings
-            .apply_update(EngineSettingsUpdate {
-                volume: Some(0.25),
-                noise_shaper_curve: Some("unknown".into()),
-                ..Default::default()
-            })
-            .is_err());
+        assert!(
+            settings
+                .apply_update(EngineSettingsUpdate {
+                    volume: Some(0.25),
+                    noise_shaper_curve: Some("unknown".into()),
+                    ..Default::default()
+                })
+                .is_err()
+        );
         assert_eq!(serde_json::to_value(&settings).unwrap(), before);
 
         settings

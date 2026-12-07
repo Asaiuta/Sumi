@@ -1,17 +1,18 @@
 use super::{
     cue, discovery,
     probe::{
-        local_scan_source_path, normalize_metadata, now_epoch_secs, CoverPolicy, ProbeContext,
-        ProbeResult,
+        CoverPolicy, ProbeContext, ProbeResult, local_scan_source_path, normalize_metadata,
+        now_epoch_secs,
     },
-    writer, LibraryScanMode,
+    writer,
 };
 
 use crate::app_database::{
     LibraryRootScanStatus, LibraryRootSourceKind, LibraryScanSnapshotRecord,
 };
-use crate::application::analysis::AnalysisCancelToken;
 use crate::application::AppError;
+use crate::application::analysis::AnalysisCancelToken;
+use crate::application::analysis::library::LibraryScanMode;
 
 use crossbeam::channel::bounded;
 use std::collections::HashMap;
@@ -66,7 +67,7 @@ fn unchanged_local_scan_marks_seen_when_file_backed_cover_exists() {
     let probe = ProbeContext {
         snapshot,
         probe_failures: HashMap::new(),
-        mode: LibraryScanMode::Incremental,
+        intent: LibraryScanMode::Incremental.into(),
         covers: CoverPolicy {
             max_bytes: 1024,
             cache_dir: temp_dir.join("cache"),
@@ -131,7 +132,7 @@ fn queued_parse_cannot_overwrite_a_changed_file() {
     let probe = ProbeContext {
         snapshot: HashMap::new(),
         probe_failures: HashMap::new(),
-        mode: LibraryScanMode::Full,
+        intent: LibraryScanMode::Full.into(),
         covers: CoverPolicy {
             max_bytes: 1024,
             cache_dir: directory.join("cache"),
@@ -159,11 +160,13 @@ fn queued_parse_cannot_overwrite_a_changed_file() {
         &[parsed],
         &cancel,
     );
-    assert!(result
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("Media changed during scan"));
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Media changed during scan")
+    );
     assert!(database.list_media_items().unwrap().is_empty());
     drop(database);
     fs::remove_dir_all(directory).unwrap();
@@ -202,7 +205,7 @@ fn metadata_refresh_failure_preserves_existing_library_membership() {
     let probe = ProbeContext {
         snapshot,
         probe_failures: HashMap::new(),
-        mode: LibraryScanMode::Incremental,
+        intent: LibraryScanMode::Incremental.into(),
         covers: CoverPolicy {
             max_bytes: 1024,
             cache_dir: temp_dir.join("cache"),
@@ -281,18 +284,110 @@ fn failed_probe_preserves_only_this_roots_existing_memberships() {
 
     let snapshot = database.load_library_scan_snapshot(root_id).unwrap();
     assert_eq!(snapshot.len(), 1);
-    assert!(snapshot
-        .values()
-        .any(|record| record.media_id == existing_id));
-    assert!(!snapshot
-        .values()
-        .any(|record| record.media_id == unrelated_id));
+    assert!(
+        snapshot
+            .values()
+            .any(|record| record.media_id == existing_id)
+    );
+    assert!(
+        !snapshot
+            .values()
+            .any(|record| record.media_id == unrelated_id)
+    );
     assert_eq!(
         database
             .load_local_metadata_probe_failures(root_id)
             .unwrap()
             .len(),
         2
+    );
+}
+
+#[test]
+fn local_scan_no_cover_probe_removes_stale_cache_and_validation_failure_keeps_it() {
+    let database = crate::app_database::AppDatabase::in_memory().unwrap();
+    let source_path = "D:/music/song.flac";
+    let covered = crate::decoder::TrackMetadata {
+        title: Some("Song".into()),
+        cover_art: Some(vec![1, 2, 3]),
+        cover_art_mime: Some("image/jpeg".into()),
+        ..Default::default()
+    };
+    let covered_input = crate::app_database::MediaMetadataScanInput {
+        source_path,
+        metadata: &covered,
+        codec: crate::app_database::MediaCodecUpdate::Probed(Some("flac")),
+        duration_secs: Some(30.0),
+        sample_rate: Some(48_000),
+        channels: Some(2),
+        bitrate_bps: None,
+        bits_per_sample: None,
+        mtime: Some(1.0),
+        created_at: None,
+        size_bytes: Some(1024),
+        cover_art_file: None,
+    };
+    database
+        .record_local_scan_metadata_batch(&[covered_input])
+        .unwrap();
+    assert!(
+        database
+            .media_metadata_for_path(source_path)
+            .unwrap()
+            .unwrap()
+            .has_cover_art
+    );
+
+    let no_cover = crate::decoder::TrackMetadata {
+        title: Some("Song".into()),
+        ..Default::default()
+    };
+    let no_cover_input = crate::app_database::MediaMetadataScanInput {
+        metadata: &no_cover,
+        ..covered_input
+    };
+    database
+        .record_local_scan_metadata_batch_checked_with_cover_cleanup(
+            &[no_cover_input],
+            &[source_path.to_string()],
+            || Ok(()),
+        )
+        .unwrap();
+    assert!(
+        !database
+            .media_metadata_for_path(source_path)
+            .unwrap()
+            .unwrap()
+            .has_cover_art
+    );
+
+    database
+        .record_local_scan_metadata_batch(&[covered_input])
+        .unwrap();
+    assert!(
+        database
+            .media_metadata_for_path(source_path)
+            .unwrap()
+            .unwrap()
+            .has_cover_art
+    );
+    let error = database
+        .record_local_scan_metadata_batch_checked_with_cover_cleanup(
+            &[no_cover_input],
+            &[source_path.to_string()],
+            || Err("scan validation failed".into()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::app_database::MediaMetadataBatchWriteError::Validation(_)
+    ));
+    assert!(
+        database
+            .media_metadata_for_path(source_path)
+            .unwrap()
+            .unwrap()
+            .has_cover_art
     );
 }
 
@@ -462,4 +557,225 @@ fn create_dir_symlink(target: &Path, link: &Path) {
 #[cfg(windows)]
 fn create_dir_symlink(target: &Path, link: &Path) {
     let _ = std::os::windows::fs::symlink_dir(target, link);
+}
+
+fn budget_item(bytes: usize) -> ProbeResult {
+    ProbeResult::Seen("x".repeat(bytes - std::mem::size_of::<String>()))
+}
+
+#[test]
+fn payload_credit_covers_queue_and_blocked_sender_and_cancel_releases_both() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let budget = super::PayloadBudget::new(256, 128);
+    let cancel = AnalysisCancelToken::new();
+    let (tx, rx) = bounded(1);
+    tx.send(
+        budget
+            .reserve(&cancel)
+            .unwrap()
+            .admit(budget_item(128))
+            .unwrap(),
+    )
+    .unwrap();
+    let reservation = budget.reserve(&cancel).unwrap();
+    assert_eq!(*budget.available.lock(), 0);
+    let pending = reservation.admit(budget_item(128)).unwrap();
+    let producer_cancel = cancel.clone();
+    let (started, entered) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        done.send(super::send_with_cancel(&tx, pending, &producer_cancel))
+            .unwrap();
+    });
+    entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(result.recv_timeout(Duration::from_millis(30)).is_err());
+    assert_eq!(*budget.available.lock(), 0);
+    cancel.cancel();
+    assert!(matches!(
+        result.recv_timeout(Duration::from_secs(2)).unwrap(),
+        Err(AppError::Cancelled)
+    ));
+    worker.join().unwrap();
+    assert_eq!(*budget.available.lock(), 128);
+    drop(rx);
+    assert_eq!(*budget.available.lock(), 256);
+}
+
+#[test]
+fn payload_oversize_and_waiting_reservation_release_without_deadlock() {
+    use std::time::Duration;
+    let budget = super::PayloadBudget::new(128, 128);
+    let cancel = AnalysisCancelToken::new();
+    assert!(
+        budget
+            .reserve(&cancel)
+            .unwrap()
+            .admit(budget_item(129))
+            .is_err()
+    );
+    assert_eq!(*budget.available.lock(), 128);
+    let held = budget.reserve(&cancel).unwrap();
+    let waiting_budget = budget.clone();
+    let waiting_cancel = cancel.clone();
+    let (done, result) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        done.send(waiting_budget.reserve(&waiting_cancel).map(|_| ()))
+            .unwrap();
+    });
+    assert!(result.recv_timeout(Duration::from_millis(30)).is_err());
+    cancel.cancel();
+    assert!(matches!(
+        result.recv_timeout(Duration::from_secs(2)).unwrap(),
+        Err(AppError::Cancelled)
+    ));
+    worker.join().unwrap();
+    drop(held);
+    assert_eq!(*budget.available.lock(), 128);
+}
+
+#[test]
+fn writer_drains_credit_before_waiting_for_another_producer() {
+    let database = std::sync::Arc::new(crate::app_database::AppDatabase::in_memory().unwrap());
+    let root_id = database
+        .upsert_library_root(
+            None,
+            "D:/music",
+            LibraryRootSourceKind::Local,
+            "Music",
+            LibraryRootScanStatus::Scanning,
+        )
+        .unwrap();
+    database.begin_library_scan_seen_set(97).unwrap();
+    let budget = super::PayloadBudget::new(128, 128);
+    let cancel = AnalysisCancelToken::new();
+    let (tx, rx) = bounded(1);
+    tx.send(
+        budget
+            .reserve(&cancel)
+            .unwrap()
+            .admit(budget_item(128))
+            .unwrap(),
+    )
+    .unwrap();
+    let writer_database = database.clone();
+    let writer_cancel = cancel.clone();
+    let writer = std::thread::spawn(move || {
+        writer::write_batches(
+            &writer_database,
+            writer::ScanIdentity {
+                task_id: 97,
+                root_id,
+            },
+            rx,
+            &writer_cancel,
+            |_| {},
+        )
+    });
+    // The first batch must release credit even though this sender is still open.
+    let second = budget
+        .reserve(&cancel)
+        .unwrap()
+        .admit(budget_item(128))
+        .unwrap();
+    tx.send(second).unwrap();
+    drop(tx);
+    writer.join().unwrap().unwrap();
+    assert_eq!(*budget.available.lock(), 128);
+
+    // Writer error/cancellation also drops the batch and unread queue credits.
+    let (tx, rx) = bounded(1);
+    tx.send(
+        budget
+            .reserve(&cancel)
+            .unwrap()
+            .admit(budget_item(128))
+            .unwrap(),
+    )
+    .unwrap();
+    cancel.cancel();
+    assert!(
+        writer::write_batches(
+            &database,
+            writer::ScanIdentity {
+                task_id: 97,
+                root_id
+            },
+            rx,
+            &cancel,
+            |_| {}
+        )
+        .is_err()
+    );
+    assert_eq!(*budget.available.lock(), 128);
+}
+
+#[test]
+fn scan_normalization_strips_lyrics_without_changing_persisted_metadata() {
+    let directory = unique_temp_dir("scan_lyrics");
+    fs::create_dir_all(&directory).unwrap();
+    let audio = directory.join("song.wav");
+    crate::application::test_support::write_wave(&audio, 31);
+    let cancel = AnalysisCancelToken::new();
+    let probe = ProbeContext {
+        snapshot: HashMap::new(),
+        probe_failures: HashMap::new(),
+        intent: LibraryScanMode::Incremental.into(),
+        covers: CoverPolicy {
+            max_bytes: 1024,
+            cache_dir: directory.join("cache"),
+        },
+    };
+    let ProbeResult::Parsed(mut parsed) = probe.probe(&audio, &cancel).unwrap().unwrap() else {
+        panic!("expected parsed audio")
+    };
+    parsed.metadata.lyrics = Some("large lyric body".repeat(100));
+    let database = crate::app_database::AppDatabase::in_memory().unwrap();
+    let expected_id = database
+        .record_media_metadata(
+            audio.to_str().unwrap(),
+            &parsed.metadata,
+            parsed.duration_secs,
+            parsed.sample_rate,
+            parsed.channels,
+        )
+        .unwrap();
+    let expected = database
+        .media_metadata_for_path(audio.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    normalize_metadata(&audio, &mut parsed.metadata);
+    assert!(parsed.metadata.lyrics.is_none());
+    let root_id = database
+        .upsert_library_root(
+            None,
+            directory.to_str().unwrap(),
+            LibraryRootSourceKind::Local,
+            "Music",
+            LibraryRootScanStatus::Scanning,
+        )
+        .unwrap();
+    database.begin_library_scan_seen_set(98).unwrap();
+    writer::commit_batch(
+        &database,
+        writer::ScanIdentity {
+            task_id: 98,
+            root_id,
+        },
+        &[ProbeResult::Parsed(parsed)],
+        &cancel,
+    )
+    .unwrap();
+    let actual = database
+        .media_metadata_for_path(audio.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual.media_id, expected_id);
+    assert_eq!(actual.title, expected.title);
+    assert_eq!(actual.artist, expected.artist);
+    assert_eq!(actual.album, expected.album);
+    assert_eq!(actual.duration_secs, expected.duration_secs);
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
 }

@@ -2,14 +2,14 @@ use super::{
     Comment, CommentKind, CommentPage, CommentReply, CommentSource, CommentsRequest, PageWindow,
 };
 use crate::{
-    application::{
-        providers::{http, kugou::gateway::GatewayRequest, metadata_match::MetadataMatch, qq},
-        AppError,
-    },
     TrackId,
+    application::{
+        AppError,
+        providers::{http, kugou::gateway::GatewayRequest, metadata_match::MetadataMatch, qq},
+    },
 };
 use reqwest::{Client, Method};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const KUGOU_SEARCH_ENDPOINT: &str = "https://mobilecdn.kugou.com/api/v3/search/song";
 const KUGOU_COMMENT_ENDPOINT: &str = "https://gateway.kugou.com/mcomment/v1/cmtlist";
@@ -509,7 +509,7 @@ fn non_empty_string(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        best_match, parse_kugou_page, parse_qq_page, read_kugou_comments_at, ProviderTrack,
+        ProviderTrack, best_match, parse_kugou_page, parse_qq_page, read_kugou_comments_at,
     };
     use crate::application::test_support::serve_http_once;
     use serde_json::json;
@@ -530,11 +530,13 @@ mod tests {
         assert_eq!(page.items[0].time, Some(7_000));
         assert_eq!(page.items[0].images, ["https://img.example/p"]);
         assert_eq!(page.items[0].replies[0].content, "Thanks");
-        assert!(parse_qq_page(&json!({"CommentList": {
-            "Total": 1,
-            "Comments": [{"CmId": "c1", "Content": "Nice", "PraiseNum": "invalid"}]
-        }}))
-        .is_err());
+        assert!(
+            parse_qq_page(&json!({"CommentList": {
+                "Total": 1,
+                "Comments": [{"CmId": "c1", "Content": "Nice", "PraiseNum": "invalid"}]
+            }}))
+            .is_err()
+        );
         assert!(parse_qq_page(&json!({"CommentList": {"Comments": []}})).is_err());
         assert!(parse_qq_page(&json!({})).is_err());
     }
@@ -554,22 +556,26 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, "17");
         assert_eq!(page.items[0].images, ["https://img.example/a"]);
-        assert!(parse_kugou_page(&json!({
-            "error_code": 0,
-            "data": {"count": 1, "list": [{"content": "invalid"}]}
-        }))
-        .is_err());
+        assert!(
+            parse_kugou_page(&json!({
+                "error_code": 0,
+                "data": {"count": 1, "list": [{"content": "invalid"}]}
+            }))
+            .is_err()
+        );
         assert!(parse_kugou_page(&json!({
             "error_code": 0,
             "data": {"count": 1, "list": [{"id": 17, "content": "Great", "like": {"count": "invalid"}}]}
         }))
         .is_err());
-        assert!(parse_kugou_page(&json!({
-            "error_code": 0,
-            "count": 0,
-            "list": []
-        }))
-        .is_err());
+        assert!(
+            parse_kugou_page(&json!({
+                "error_code": 0,
+                "count": 0,
+                "list": []
+            }))
+            .is_err()
+        );
         assert!(parse_kugou_page(&json!({"error_code": 500})).is_err());
         assert!(parse_kugou_page(&json!({"data": {"count": 0, "list": []}})).is_err());
         assert!(parse_kugou_page(&json!({"error_code": 0, "data": {"list": []}})).is_err());

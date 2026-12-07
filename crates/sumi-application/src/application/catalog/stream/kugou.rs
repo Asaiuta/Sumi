@@ -1,15 +1,15 @@
 use super::{
-    url_policy::{self, StreamProvider},
     ResolvedCatalogStream,
+    url_policy::{self, StreamProvider},
 };
 use crate::stream_quality::{QualityPreference, StreamQuality};
 use crate::{
+    TrackId,
     application::{
-        providers::kugou::gateway::{self, GatewayRequest},
         AppError,
+        providers::kugou::gateway::{self, GatewayRequest},
     },
     track_metadata::{KugouQuality, KugouQualityHash, ProviderTrackMetadata},
-    TrackId,
 };
 use md5::{Digest, Md5};
 use reqwest::{Client, Method};

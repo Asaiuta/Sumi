@@ -6,7 +6,7 @@ use std::{future::Future, sync::Arc};
 use parking_lot::Mutex;
 use tokio::{
     runtime::Handle,
-    sync::{oneshot, watch, Semaphore},
+    sync::{Semaphore, oneshot, watch},
     task::JoinSet,
 };
 

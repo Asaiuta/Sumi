@@ -1,4 +1,4 @@
-use super::{super::jobs::Cancellation, super::AppError, CoverArt};
+use super::{super::AppError, super::jobs::Cancellation, CoverArt};
 use std::{sync::Arc, time::Duration};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);

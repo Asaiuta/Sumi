@@ -1,9 +1,9 @@
 //! Restores persisted application ownership and playback session state.
 
-use super::{playback::load, settings_file::SettingsFile, state::AppState, AppError};
-use crate::{app_database::QueueEntryRecord, player::PlayerState, TrackId};
+use super::{AppError, playback::load, settings_file::SettingsFile, state::AppState};
+use crate::{TrackId, app_database::QueueEntryRecord, player::PlayerState};
 use serde::{Deserialize, Serialize};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 pub(super) const PLAYBACK_CHECKPOINT_FILE: &str = "playback-resume.json";
 

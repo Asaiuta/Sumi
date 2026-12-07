@@ -1,7 +1,7 @@
 //! Destination primitives shared by public application HTTP transports and URL admission.
 use reqwest::{
-    dns::{Addrs, Name, Resolve, Resolving},
     Url,
+    dns::{Addrs, Name, Resolve, Resolving},
 };
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
@@ -19,10 +19,10 @@ pub(crate) fn validate_public_url(url: &Url) -> Result<(), String> {
     if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
         return Err("URL must use a public address".into());
     }
-    if let Ok(address) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        if !public_address(address) {
-            return Err("URL must use a public address".into());
-        }
+    if let Ok(address) = host.trim_matches(['[', ']']).parse::<IpAddr>()
+        && !public_address(address)
+    {
+        return Err("URL must use a public address".into());
     }
     Ok(())
 }
@@ -156,35 +156,58 @@ mod tests {
 
     #[tokio::test]
     async fn public_redirect_rejects_private_literal_before_second_request() {
-        use std::io::{Read, Write};
+        use std::error::Error as _;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
         let target = TcpListener::bind("127.0.0.1:0").unwrap();
         target.set_nonblocking(true).unwrap();
-        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let first_address = first.local_addr().unwrap();
         let second_address = target.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = first.accept().unwrap();
+        let deadline = Duration::from_secs(2);
+        let server = async {
+            let (socket, _) = first.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let read = socket.read_until(b'\n', &mut line).await.unwrap();
+                assert!(
+                    read > 0,
+                    "client closed before sending complete request headers"
+                );
+                if line == b"\r\n" {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{second_address}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
             socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
                 .unwrap();
-            let mut bytes = [0; 2048];
-            socket.read(&mut bytes).unwrap();
-            write!(socket, "HTTP/1.1 302 Found\r\nLocation: http://{second_address}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-        });
+        };
         // Pin only the first fixture host; the redirect still uses production policy.
         let client = builder()
             .no_proxy()
             .redirect(public_redirects())
             .resolve("fixture.test", first_address)
-            .timeout(Duration::from_secs(2))
+            .timeout(deadline)
             .build()
             .unwrap();
-        assert!(client
+        let request = client
             .get(format!("http://fixture.test:{}/", first_address.port()))
-            .send()
-            .await
-            .is_err());
-        server.join().unwrap();
+            .send();
+        let (served, result) = tokio::join!(tokio::time::timeout(deadline, server), request);
+        served.expect("fixture did not serve the redirect");
+        let error = result.expect_err("redirect to loopback must be rejected");
+        assert!(error.is_redirect(), "{error:?}");
+        assert_eq!(
+            error.source().map(ToString::to_string).as_deref(),
+            Some("URL must use a public address")
+        );
         assert_eq!(
             target.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock

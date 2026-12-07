@@ -480,18 +480,17 @@ impl AudioSettingsCoordinator {
         }
 
         reapply_active_volume_preview(&mut state, player);
-        if expired
+        if (expired
             || removed_eq_preview
             || eq_configuration_changed
-            || !state.eq_previews.is_empty()
+            || !state.eq_previews.is_empty())
+            && let Err(error) = reapply_active_eq_preview(&mut state, player)
         {
-            if let Err(error) = reapply_active_eq_preview(&mut state, player) {
-                log::error!(
-                    "Failed to reapply EQ preview after settings commit: revision={}, error={}",
-                    revision,
-                    error
-                );
-            }
+            log::error!(
+                "Failed to reapply EQ preview after settings commit: revision={}, error={}",
+                revision,
+                error
+            );
         }
         state.state_revision = state.state_revision.saturating_add(1);
         log::info!(
@@ -613,11 +612,9 @@ impl AudioSettingsCoordinator {
         if removed_volume {
             reapply_active_volume_preview(&mut state, player);
         }
-        if removed_eq {
-            if let Err(error) = reapply_active_eq_preview(&mut state, player) {
-                state.state_revision = state.state_revision.saturating_add(1);
-                return Err(error);
-            }
+        if removed_eq && let Err(error) = reapply_active_eq_preview(&mut state, player) {
+            state.state_revision = state.state_revision.saturating_add(1);
+            return Err(error);
         }
         if removed_volume || removed_eq || closed_changed {
             state.state_revision = state.state_revision.saturating_add(1);
@@ -632,14 +629,13 @@ impl AudioSettingsCoordinator {
             && state
                 .last_fir_apply
                 .is_none_or(|at| at.elapsed() >= FIR_PREVIEW_INTERVAL)
+            && let Some(target) = state.pending_eq.take()
         {
-            if let Some(target) = state.pending_eq.take() {
-                if let Err(error) = apply_eq_target(&mut state, player, target, true) {
-                    log::warn!("Apply coalesced EQ preview: {error}");
-                }
-                state.state_revision = state.state_revision.saturating_add(1);
-                changed = true;
+            if let Err(error) = apply_eq_target(&mut state, player, target, true) {
+                log::warn!("Apply coalesced EQ preview: {error}");
             }
+            state.state_revision = state.state_revision.saturating_add(1);
+            changed = true;
         }
         changed
     }
@@ -770,10 +766,11 @@ fn expire_previews_locked_inner(
     if volume_changed {
         reapply_active_volume_preview(state, player);
     }
-    if eq_changed && restore_eq {
-        if let Err(error) = reapply_active_eq_preview(state, player) {
-            log::error!("Failed to restore EQ after preview expiry: {}", error);
-        }
+    if eq_changed
+        && restore_eq
+        && let Err(error) = reapply_active_eq_preview(state, player)
+    {
+        log::error!("Failed to restore EQ after preview expiry: {}", error);
     }
     if volume_changed || eq_changed {
         state.state_revision = state.state_revision.saturating_add(1);
@@ -1359,15 +1356,21 @@ mod tests {
         assert!(!snapshot.effective.eq_enabled);
         assert!(!player.lock().lockfree_eq_params.read().enabled);
         assert_eq!(player.lock().lockfree_eq_preamp_params.gain(), 1.0);
-        assert!(coordinator
-            .preview_equalizer(player.get_mut(), "range", 2, [15.1; 10], 0.0)
-            .is_err());
-        assert!(coordinator
-            .preview_equalizer(player.get_mut(), "range", 2, [0.0; 10], 12.1)
-            .is_err());
-        assert!(coordinator
-            .preview_equalizer(player.get_mut(), "range", 2, [f64::NAN; 10], 0.0)
-            .is_err());
+        assert!(
+            coordinator
+                .preview_equalizer(player.get_mut(), "range", 2, [15.1; 10], 0.0)
+                .is_err()
+        );
+        assert!(
+            coordinator
+                .preview_equalizer(player.get_mut(), "range", 2, [0.0; 10], 12.1)
+                .is_err()
+        );
+        assert!(
+            coordinator
+                .preview_equalizer(player.get_mut(), "range", 2, [f64::NAN; 10], 0.0)
+                .is_err()
+        );
         cleanup_settings_file(&path);
     }
 

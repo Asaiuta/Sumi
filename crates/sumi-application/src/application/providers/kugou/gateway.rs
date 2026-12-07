@@ -1,5 +1,5 @@
-use super::{android_signature, validate_business_status, ANDROID_APP_ID, ANDROID_CLIENT_VERSION};
-use crate::application::{providers::http, AppError};
+use super::{ANDROID_APP_ID, ANDROID_CLIENT_VERSION, android_signature, validate_business_status};
+use crate::application::{AppError, providers::http};
 use reqwest::{Client, Method};
 use serde_json::Value;
 use std::{
@@ -163,11 +163,13 @@ mod tests {
             let captured = String::from_utf8(server.join().unwrap()).unwrap();
             let (headers, body) = captured.split_once("\r\n\r\n").unwrap();
             assert_eq!(body, wire_body);
-            assert!(headers
-                .lines()
-                .next()
-                .unwrap()
-                .contains(&format!("signature={signature}")));
+            assert!(
+                headers
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .contains(&format!("signature={signature}"))
+            );
             let headers = headers.to_ascii_lowercase();
             assert_eq!(
                 headers.contains("\r\ncontent-type: application/json"),

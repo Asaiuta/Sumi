@@ -1,11 +1,13 @@
+use super::library_scheduler::ScanIntent;
 use super::{
-    library_root::{classify_library_scan_root, LibraryScanRoot},
-    library_scheduler, library_worker, tasks, AnalysisCancelToken, AnalysisService,
+    AnalysisCancelToken, AnalysisService,
+    library_root::{LibraryScanRoot, classify_library_scan_root},
+    library_scheduler, library_worker, tasks,
 };
 use crate::{
     app_database::{LibraryRootScanStatus, LibraryRootSourceKind},
     application::{
-        changes::Domain, jobs::Ticket, playback::now_epoch_secs, state::AppState, AppError,
+        AppError, changes::Domain, jobs::Ticket, playback::now_epoch_secs, state::AppState,
     },
 };
 use std::sync::Arc;
@@ -51,7 +53,7 @@ impl AnalysisService {
                 crate::source_policy::validate_path,
             )
             .map_err(AppError::InvalidInput)?;
-            admit_scan(&owned, root, input.display_name, input.mode)
+            admit_scan(&owned, root, input.display_name, input.mode.into())
         })
     }
 
@@ -61,6 +63,14 @@ impl AnalysisService {
         &self,
         root_id: i64,
         mode: LibraryScanMode,
+    ) -> Result<Ticket<StartedTask>, AppError> {
+        self.rescan_library_intent(root_id, mode.into())
+    }
+
+    pub(crate) fn rescan_library_intent(
+        &self,
+        root_id: i64,
+        intent: ScanIntent,
     ) -> Result<Ticket<StartedTask>, AppError> {
         let state = self.0.state()?;
         let owned = state.clone();
@@ -83,7 +93,7 @@ impl AnalysisService {
                     })?,
                 },
             };
-            admit_scan(&owned, identity, Some(root.display_name), mode)
+            admit_scan(&owned, identity, Some(root.display_name), intent)
         })
     }
 }
@@ -92,7 +102,7 @@ fn admit_scan(
     owned: &Arc<AppState>,
     root: LibraryScanRoot,
     display_name: Option<String>,
-    mode: LibraryScanMode,
+    intent: ScanIntent,
 ) -> Result<StartedTask, AppError> {
     if owned.closing.is_cancelled() {
         return Err(AppError::Closing);
@@ -113,7 +123,7 @@ fn admit_scan(
     }
     if let Some(started) = owned
         .library_scans
-        .coalesce_or_check_capacity(&root, mode)?
+        .coalesce_or_check_capacity(&root, intent.clone())?
     {
         return Ok(started);
     }
@@ -195,9 +205,9 @@ fn admit_scan(
             _ = worker_state.closing.cancelled() => None,
             received = receive => received.ok(),
         };
-        let (permit, mode) = permit.map_or(
-            (None, LibraryScanMode::Incremental),
-            |dispatch: library_scheduler::Dispatch| (Some(dispatch.permit), dispatch.mode),
+        let (permit, intent) = permit.map_or(
+            (None, LibraryScanMode::Incremental.into()),
+            |dispatch: library_scheduler::Dispatch| (Some(dispatch.permit), dispatch.intent),
         );
         let result = if permit.is_some() {
             let state = worker_state.clone();
@@ -211,7 +221,7 @@ fn admit_scan(
                 if let Some(before_scan) = before_scan {
                     before_scan();
                 }
-                run_scan(&state, id, root_id, &worker_root, token, mode)
+                run_scan(&state, id, root_id, &worker_root, token, intent)
             })
             .await
             .unwrap_or_else(|error| {
@@ -247,7 +257,7 @@ fn admit_scan(
     }
     owned
         .library_scans
-        .enqueue(root, root_id, started.clone(), mode, send);
+        .enqueue(root, root_id, started.clone(), intent, send);
     library_scheduler::dispatch(owned);
     owned.changes.publish(&[Domain::Catalog]);
     Ok(started)
@@ -259,7 +269,7 @@ fn run_scan(
     root_id: i64,
     root: &LibraryScanRoot,
     token: AnalysisCancelToken,
-    mode: LibraryScanMode,
+    intent: ScanIntent,
 ) -> Result<(), AppError> {
     token.check()?;
     let owned = state.clone();
@@ -300,9 +310,15 @@ fn run_scan(
         .and_then(|root| crate::cue_sheet::CueTextEncoding::parse(&root.cue_encoding))
         .unwrap_or_default();
     match root {
-        LibraryScanRoot::Local { path } => {
-            library_worker::scan_local_library(state, id, root_id, path, token, mode, cue_encoding)
-        }
+        LibraryScanRoot::Local { path } => library_worker::scan_local_library(
+            state,
+            id,
+            root_id,
+            path,
+            token,
+            intent,
+            cue_encoding,
+        ),
         LibraryScanRoot::WebDav { path, source_key } => library_worker::scan_webdav_library(
             state, id, started_at, root_id, path, source_key, token,
         ),

@@ -1,6 +1,6 @@
 use super::kugou::kugou_quality_candidates;
 use super::qq::{parse_qq_stream, qq_quality_candidates};
-use super::url_policy::{secure_provider_url, StreamProvider};
+use super::url_policy::{StreamProvider, secure_provider_url};
 use crate::stream_quality::{QqQuality, QualityPreference, StreamQuality};
 use crate::track_metadata::{KugouQuality, KugouQualityHash};
 use serde_json::json;

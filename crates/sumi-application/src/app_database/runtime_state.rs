@@ -1,7 +1,7 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use super::{
-    bool_to_sqlite, now_epoch_secs_i64, AppDatabase, DbError, DbResult, QueueSnapshotRecord,
+    AppDatabase, DbError, DbResult, QueueSnapshotRecord, bool_to_sqlite, now_epoch_secs_i64,
 };
 
 fn queue_snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueSnapshotRecord> {

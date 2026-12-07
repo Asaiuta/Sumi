@@ -1,5 +1,5 @@
 //! Shazam request encoding and response interpretation; no account context.
-use crate::application::{providers::http, AppError};
+use crate::application::{AppError, providers::http};
 use base64::Engine;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -157,8 +157,8 @@ fn request_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::{parse_shazam_track, shazam_match_at, shazam_request_body};
-    use crate::application::test_support::serve_http_once;
     use crate::application::AppError;
+    use crate::application::test_support::serve_http_once;
     use serde_json::json;
 
     #[test]
@@ -232,15 +232,17 @@ mod tests {
     #[tokio::test]
     async fn no_match_and_malformed_track_have_distinct_results() {
         let (endpoint, server) = serve_http_once(200, "{\"track\":null}");
-        assert!(shazam_match_at(
-            &reqwest::Client::builder().no_proxy().build().unwrap(),
-            &endpoint,
-            &[1],
-            48_000
-        )
-        .await
-        .unwrap()
-        .is_none());
+        assert!(
+            shazam_match_at(
+                &reqwest::Client::builder().no_proxy().build().unwrap(),
+                &endpoint,
+                &[1],
+                48_000
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
         let _ = server.join().unwrap();
 
         let (endpoint, server) = serve_http_once(200, "{\"track\":{\"subtitle\":\"Artist\"}}");

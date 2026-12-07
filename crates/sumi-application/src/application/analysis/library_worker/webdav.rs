@@ -1,7 +1,7 @@
-use super::super::library::{finalize_scan, persist_library_scan_task};
 use super::super::AnalysisCancelToken;
+use super::super::library::{finalize_scan, persist_library_scan_task};
 use super::{LOCAL_SCAN_DB_BATCH_SIZE, LOCAL_SCAN_PROGRESS_INTERVAL};
-use crate::application::{state::AppState, AppError};
+use crate::application::{AppError, state::AppState};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,14 +71,16 @@ pub(in crate::application::analysis) fn scan_webdav_library(
         root_path,
         &cancel_token,
         WEBDAV_SCAN_LIMITS,
-        |path| {
+        |path, remaining_entries| {
             let browse_started_at = Instant::now();
-            let entries = webdav_cfg.list(path).map_err(|e| {
-                data.webdav.record_probe(browse_started_at.elapsed(), false);
-                AppError::Failed(format!("Failed to browse WebDAV path '{}': {}", path, e))
-            })?;
+            let listing = webdav_cfg
+                .list_for_scan(path, remaining_entries as usize)
+                .map_err(|e| {
+                    data.webdav.record_probe(browse_started_at.elapsed(), false);
+                    AppError::Failed(format!("Failed to browse WebDAV path '{}': {}", path, e))
+                })?;
             data.webdav.record_probe(browse_started_at.elapsed(), true);
-            Ok(entries)
+            Ok(listing)
         },
         |entry| {
             cancel_token.check()?;
@@ -168,6 +170,10 @@ pub(in crate::application::analysis) fn scan_webdav_library(
     Ok(())
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep scan items in one ordered batch with inline metadata and explicit byte accounting"
+)]
 enum WebDavScanItem {
     Pending(PendingWebDavMetadata),
     DecodeFailed {
@@ -406,7 +412,7 @@ fn traverse_webdav_tree<ListDirectory, VisitFile>(
     mut visit_file: VisitFile,
 ) -> Result<WebDavTraversalResult, AppError>
 where
-    ListDirectory: FnMut(&str) -> Result<Vec<crate::webdav::DavEntry>, AppError>,
+    ListDirectory: FnMut(&str, u64) -> Result<crate::webdav::WebDavListing, AppError>,
     VisitFile: FnMut(crate::webdav::DavEntry) -> Result<(), AppError>,
 {
     let started_at = Instant::now();
@@ -423,13 +429,17 @@ where
             break;
         }
 
-        let entries = list_directory(&path)?;
+        let remaining_entries = limits
+            .max_listed_entries
+            .saturating_sub(result.listed_entries);
+        let listing = list_directory(&path, remaining_entries)?;
+        let page_truncated = listing.truncated;
         if started_at.elapsed() >= limits.max_duration {
             result.partial_reason = Some(limits.time_limit_reason());
             break;
         }
 
-        for entry in entries {
+        for entry in listing.entries {
             cancel_token.check()?;
             if started_at.elapsed() >= limits.max_duration {
                 result.partial_reason = Some(limits.time_limit_reason());
@@ -477,6 +487,15 @@ where
                 result.partial_reason = Some(limits.time_limit_reason());
                 break 'walk;
             }
+        }
+        if page_truncated {
+            result.partial_reason.get_or_insert_with(|| {
+                format!(
+                    "WebDAV scan reached listing entry limit of {}",
+                    limits.max_listed_entries
+                )
+            });
+            break 'walk;
         }
     }
 
@@ -546,10 +565,10 @@ struct WebDavTraversalResult {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_webdav_visit_key, traverse_webdav_tree, AnalysisCancelToken,
-        WebDavTraversalLimits,
+        AnalysisCancelToken, WebDavTraversalLimits, normalize_webdav_visit_key,
+        traverse_webdav_tree,
     };
-    use crate::webdav::DavEntry;
+    use crate::webdav::{DavEntry, WebDavListing};
     use std::time::Duration;
 
     #[test]
@@ -563,18 +582,20 @@ mod tests {
                 max_listed_entries: 100,
                 max_duration: Duration::from_secs(60),
             },
-            |path| match normalize_webdav_visit_key(path).as_str() {
-                "/" => Ok(vec![dav_entry("/a", true)]),
-                "/a" => Ok(vec![dav_entry("/a/b", true)]),
+            |path, _remaining| match normalize_webdav_visit_key(path).as_str() {
+                "/" => Ok(listing(vec![dav_entry("/a", true)])),
+                "/a" => Ok(listing(vec![dav_entry("/a/b", true)])),
                 _ => panic!("depth-limited child must not be listed"),
             },
             |_| Ok(()),
         )
         .unwrap();
-        assert!(depth_result
-            .partial_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("maximum depth")));
+        assert!(
+            depth_result
+                .partial_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("maximum depth"))
+        );
 
         let mut visited_files = 0;
         let entry_result = traverse_webdav_tree(
@@ -585,12 +606,12 @@ mod tests {
                 max_listed_entries: 2,
                 max_duration: Duration::from_secs(60),
             },
-            |_| {
-                Ok(vec![
-                    dav_entry("/a.flac", false),
-                    dav_entry("/b.flac", false),
-                    dav_entry("/c.flac", false),
-                ])
+            |_, remaining| {
+                assert_eq!(remaining, 2);
+                Ok(WebDavListing {
+                    entries: vec![dav_entry("/a.flac", false), dav_entry("/b.flac", false)],
+                    truncated: true,
+                })
             },
             |_| {
                 visited_files += 1;
@@ -599,10 +620,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(visited_files, 2);
-        assert!(entry_result
-            .partial_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("entry limit")));
+        assert!(
+            entry_result
+                .partial_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("entry limit"))
+        );
 
         let time_result = traverse_webdav_tree(
             "/",
@@ -612,14 +635,16 @@ mod tests {
                 max_listed_entries: 100,
                 max_duration: Duration::ZERO,
             },
-            |_| panic!("expired traversal must not list a directory"),
+            |_, _remaining| panic!("expired traversal must not list a directory"),
             |_| Ok(()),
         )
         .unwrap();
-        assert!(time_result
-            .partial_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("time limit")));
+        assert!(
+            time_result
+                .partial_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("time limit"))
+        );
     }
 
     #[test]
@@ -635,17 +660,17 @@ mod tests {
             "/",
             &cancel_token,
             limits,
-            |path| {
+            |path, _remaining| {
                 listed_paths.push(path.to_string());
                 if normalize_webdav_visit_key(path) == "/" {
-                    Ok(vec![
+                    Ok(listing(vec![
                         dav_entry("/A/", true),
                         dav_entry("/%61", true),
                         dav_entry("/a", true),
                         dav_entry("https://nas.example.test/a/?token=1", true),
-                    ])
+                    ]))
                 } else {
-                    Ok(vec![dav_entry("/", true)])
+                    Ok(listing(vec![dav_entry("/", true)]))
                 }
             },
             |_| Ok(()),
@@ -654,10 +679,12 @@ mod tests {
 
         assert_eq!(listed_paths, vec!["/".to_string(), "/A/".to_string()]);
         assert_eq!(result.listed_entries, 5);
-        assert!(result
-            .partial_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("ASCII case")));
+        assert!(
+            result
+                .partial_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("ASCII case"))
+        );
     }
 
     #[test]
@@ -672,6 +699,13 @@ mod tests {
             assert_eq!(normalize_webdav_visit_key(href), expected);
         }
         assert_eq!(normalize_webdav_visit_key("/dav/%2e%2e/music"), "/music");
+    }
+
+    fn listing(entries: Vec<DavEntry>) -> WebDavListing {
+        WebDavListing {
+            entries,
+            truncated: false,
+        }
     }
 
     fn dav_entry(href: &str, is_dir: bool) -> DavEntry {

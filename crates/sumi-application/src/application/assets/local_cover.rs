@@ -204,8 +204,8 @@ pub(in crate::application) fn metadata_with_external_cover(
 #[cfg(test)]
 mod tests {
     use super::{
-        external_cover_for_media, metadata_with_external_cover, persist_local_scan_cover_art,
-        LOCAL_SCAN_EMBEDDED_COVER_FILE_CACHE_MIN_BYTES,
+        LOCAL_SCAN_EMBEDDED_COVER_FILE_CACHE_MIN_BYTES, external_cover_for_media,
+        metadata_with_external_cover, persist_local_scan_cover_art,
     };
     use std::fs;
 

@@ -1,9 +1,9 @@
 //! Queue service types and operations shared across queue workflows.
 use super::{
-    jobs::Ticket,
-    playback::{queue_order, source_access, PlaybackSnapshot},
-    state::AppState,
     AppError, AppServices,
+    jobs::Ticket,
+    playback::{PlaybackSnapshot, queue_order, source_access},
+    state::AppState,
 };
 #[cfg(test)]
 use crate::app_database::QueueEntryRecord;
@@ -147,7 +147,7 @@ mod tests {
     #[tokio::test]
     async fn play_source_now_moves_existing_track_and_keeps_the_rest_of_the_queue() {
         use crate::application::{
-            test_support::playback_test_state, test_support::write_wave, AppServices,
+            AppServices, test_support::playback_test_state, test_support::write_wave,
         };
         let (state, directory) = playback_test_state("single-track-playback");
         let sources: Vec<_> = ["a.wav", "b.wav", "c.wav"]
@@ -188,6 +188,60 @@ mod tests {
                 Some(before[2].entry_id)
             );
         }
+
+        drop((queue, services));
+        state.playback.jobs.drain().await.unwrap();
+        state.db_jobs.drain().await.unwrap();
+        state.control.drain().unwrap();
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn play_source_now_starts_the_entry_already_queued_next_without_moving_it() {
+        use crate::application::{
+            AppServices, test_support::playback_test_state, test_support::write_wave,
+        };
+        let (state, directory) = playback_test_state("already-next-playback");
+        let sources: Vec<_> = ["a.wav", "b.wav", "c.wav"]
+            .into_iter()
+            .map(|name| {
+                let path = directory.join(name);
+                write_wave(&path, 1);
+                QueueSource {
+                    path: path.to_string_lossy().into_owned(),
+                    source_key: None,
+                }
+            })
+            .collect();
+        let services = AppServices::from_state(&state);
+        let queue = services.queue();
+        queue
+            .replace_and_play(sources.clone(), 0)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        let before = state.app_db.list_queue_entries("active").unwrap();
+
+        queue
+            .play_source_now(sources[1].clone())
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        let after = state.app_db.list_queue_entries("active").unwrap();
+        assert_eq!(
+            after.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+            before
+                .iter()
+                .map(|entry| entry.entry_id)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            state.player_shared.current_queue_entry_id(),
+            Some(before[1].entry_id)
+        );
 
         drop((queue, services));
         state.playback.jobs.drain().await.unwrap();
@@ -297,10 +351,12 @@ mod tests {
 
         let rebalance_revision = rebalance_revision.expect("sparse gap should rebalance");
         assert!(incremental_delta_count > 1);
-        assert!(queue
-            .projection_delta(from_revision, rebalance_revision)
-            .unwrap()
-            .is_none());
+        assert!(
+            queue
+                .projection_delta(from_revision, rebalance_revision)
+                .unwrap()
+                .is_none()
+        );
         let entries = queue.entries().unwrap().result().await.unwrap();
         let shuffle_enabled = state
             .app_db
@@ -471,12 +527,14 @@ mod tests {
             .await;
 
         assert!(matches!(result, Err(AppError::Conflict(_))));
-        assert!(staged
-            .state
-            .app_db
-            .queue_entry_by_id("active", staged.entries[1].entry_id)
-            .unwrap()
-            .is_some());
+        assert!(
+            staged
+                .state
+                .app_db
+                .queue_entry_by_id("active", staged.entries[1].entry_id)
+                .unwrap()
+                .is_some()
+        );
         let current_remove = services
             .queue()
             .remove(staged.entries[0].entry_id)
@@ -484,19 +542,21 @@ mod tests {
             .result()
             .await;
         assert!(matches!(current_remove, Err(AppError::Conflict(_))));
-        assert!(staged
-            .state
-            .app_db
-            .queue_entry_by_id("active", staged.entries[0].entry_id)
-            .unwrap()
-            .is_some());
+        assert!(
+            staged
+                .state
+                .app_db
+                .queue_entry_by_id("active", staged.entries[0].entry_id)
+                .unwrap()
+                .is_some()
+        );
         drop(services);
         staged.close();
     }
 
     #[tokio::test]
     async fn removed_next_entry_is_not_swapped_in_at_the_track_boundary() {
-        use crate::application::test_support::{render_across_track_end, STAGED_NEXT_SAMPLE};
+        use crate::application::test_support::{STAGED_NEXT_SAMPLE, render_across_track_end};
         let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
         let services = crate::application::AppServices::from_state(&staged.state);
 

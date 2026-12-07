@@ -8,8 +8,8 @@ use audio_engine_core::{
     },
 };
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
     Arc,
+    atomic::{AtomicU32, Ordering},
 };
 
 pub const EQ_PREAMP_TRANSITION_FRAMES: usize = 1024;

@@ -1,8 +1,9 @@
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{
+    AppDatabase, DbError, DbResult, NcmAccountRecord, NcmAccountUpsert,
     credentials::{open_text, seal_text},
-    now_epoch_millis_i64, AppDatabase, DbError, DbResult, NcmAccountRecord, NcmAccountUpsert,
+    now_epoch_millis_i64,
 };
 
 #[derive(Debug, thiserror::Error)]

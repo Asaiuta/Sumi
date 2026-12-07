@@ -22,51 +22,63 @@ fn storms_coalesce_with_maximum_delay_and_overflow_promotes_every_root() {
         Ok(Event::new(EventKind::Access(AccessKind::Read)).add_path("/music/song.wav".into())),
         Path::new("/data")
     ));
-    assert!(!inbox.event(
-        Ok(Event::new(EventKind::Create(CreateKind::File))
-            .add_path("/music/.temporary.wav".into())),
-        Path::new("/data")
-    ));
+    assert!(
+        !inbox.event(
+            Ok(Event::new(EventKind::Create(CreateKind::File))
+                .add_path("/music/.temporary.wav".into())),
+            Path::new("/data")
+        )
+    );
     assert!(!inbox.event(
         Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path("/data/cache/song.wav".into())),
         Path::new("/data")
     ));
-    assert!(!inbox.event(
-        Ok(Event::new(EventKind::Modify(ModifyKind::Name(
-            notify::event::RenameMode::Both
-        )))
-        .add_path("/music/.tagging.wav".into())
-        .add_path("/music/song.tmp".into())),
-        Path::new("/data")
-    ));
-    assert!(inbox.event(
-        Ok(Event::new(EventKind::Modify(ModifyKind::Name(
-            notify::event::RenameMode::Both
-        )))
-        .add_path("/music/old.wav".into())
-        .add_path("/music/new.wav".into())),
-        Path::new("/data")
-    ));
+    assert!(
+        !inbox.event(
+            Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+                notify::event::RenameMode::Both
+            )))
+            .add_path("/music/.tagging.wav".into())
+            .add_path("/music/song.tmp".into())),
+            Path::new("/data")
+        )
+    );
+    assert!(
+        inbox.event(
+            Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+                notify::event::RenameMode::Both
+            )))
+            .add_path("/music/old.wav".into())
+            .add_path("/music/new.wav".into())),
+            Path::new("/data")
+        )
+    );
     assert!(!inbox.topology_changed);
     assert!(inbox.event(Err(notify::Error::generic("overflow")), Path::new("/data")));
     assert_eq!(inbox.dirty.len(), 2);
-    assert!(inbox
-        .dirty
-        .values()
-        .all(|d| d.mode == LibraryScanMode::Full));
-    assert!(inbox.event(
-        Ok(
-            Event::new(EventKind::Remove(notify::event::RemoveKind::Any))
-                .add_path("/music/album.v2".into())
-        ),
-        Path::new("/data")
-    ));
+    assert!(
+        inbox
+            .dirty
+            .values()
+            .all(|d| d.intent.mode == LibraryScanMode::Full)
+    );
+    assert!(
+        inbox.event(
+            Ok(
+                Event::new(EventKind::Remove(notify::event::RemoveKind::Any))
+                    .add_path("/music/album.v2".into())
+            ),
+            Path::new("/data")
+        )
+    );
     inbox.roots.push((3, PathBuf::from("/.workspace/music")));
-    assert!(inbox.event(
-        Ok(Event::new(EventKind::Create(CreateKind::File))
-            .add_path("/.workspace/music/song.wav".into())),
-        Path::new("/data")
-    ));
+    assert!(
+        inbox.event(
+            Ok(Event::new(EventKind::Create(CreateKind::File))
+                .add_path("/.workspace/music/song.wav".into())),
+            Path::new("/data")
+        )
+    );
     assert!(inbox.dirty.contains_key(&3));
 }
 
@@ -315,13 +327,68 @@ fn real_watcher_add_rename_remove_offline_recovery_shutdown_and_startup() {
         Err(AppError::NotFound(_))
     ));
     assert!(music.join("startup.wav").is_file());
-    assert!(app
-        .library()
-        .roots()
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .is_empty());
+    assert!(
+        app.library()
+            .roots()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .is_empty()
+    );
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn cue_and_cover_events_keep_incremental_intent_and_both_rename_parents() {
+    let mut inbox = Inbox {
+        roots: vec![(1, PathBuf::from("/music"))],
+        ..Default::default()
+    };
+    assert!(inbox.event(
+        Ok(Event::new(EventKind::Modify(ModifyKind::Any)).add_path("/music/album.cue".into())),
+        Path::new("/data")
+    ));
+    assert_eq!(inbox.dirty[&1].intent.mode, LibraryScanMode::Incremental);
+    assert!(
+        !inbox.dirty[&1]
+            .intent
+            .forces_cover(Path::new("/music/song.wav"))
+    );
+    assert!(
+        inbox.event(
+            Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+                notify::event::RenameMode::Both
+            )))
+            .add_path("/music/old/cover.jpg".into())
+            .add_path("/music/new/cover.jpg".into())),
+            Path::new("/data")
+        )
+    );
+    let intent = &inbox.dirty[&1].intent;
+    assert_eq!(intent.mode, LibraryScanMode::Incremental);
+    assert!(intent.forces_cover(Path::new("/music/old/song.wav")));
+    assert!(intent.forces_cover(Path::new("/music/new/song.wav")));
+    assert!(!intent.forces_cover(Path::new("/music/other/song.wav")));
+    inbox.event(
+        Ok(
+            Event::new(EventKind::Remove(notify::event::RemoveKind::Any))
+                .add_path("/music/removed/cover.png".into()),
+        ),
+        Path::new("/data"),
+    );
+    assert!(
+        inbox.dirty[&1]
+            .intent
+            .forces_cover(Path::new("/music/removed/song.wav"))
+    );
+    for index in 0..257 {
+        inbox.event(
+            Ok(Event::new(EventKind::Create(CreateKind::File))
+                .add_path(PathBuf::from(format!("/music/{index}/cover.jpg")))),
+            Path::new("/data"),
+        );
+    }
+    assert_eq!(inbox.dirty.len(), 1);
+    assert_eq!(inbox.dirty[&1].intent.mode, LibraryScanMode::Full);
 }

@@ -1,6 +1,6 @@
 use crate::app_database::{
-    media_id_for_path, AppDatabase, QueueEntryRecord, QueueEntrySource, QueueSourceAccess,
-    StoredWebDavSource,
+    AppDatabase, QueueEntryRecord, QueueEntrySource, QueueSourceAccess, StoredWebDavSource,
+    media_id_for_path,
 };
 use crate::application::AppError;
 use crate::player::MediaSourceAccess;
@@ -22,10 +22,10 @@ pub(crate) fn resolve_media_source(
     raw_path: &str,
     explicit_source_key: Option<&str>,
 ) -> Result<ResolvedMediaSource, AppError> {
-    if explicit_source_key.is_none() {
-        if let Some(cue) = resolve_cue_media_source(app_db, raw_path)? {
-            return Ok(cue);
-        }
+    if explicit_source_key.is_none()
+        && let Some(cue) = resolve_cue_media_source(app_db, raw_path)?
+    {
+        return Ok(cue);
     }
     if let Some(source_key) = explicit_source_key {
         let source_key = normalize_source_key(source_key).map_err(AppError::InvalidInput)?;
@@ -227,18 +227,22 @@ mod tests {
         assert_eq!(resolved.source_key.as_deref(), Some("nas"));
         assert!(resolved.access.has_credentials());
 
-        assert!(resolve_media_source(
-            &db,
-            "http://127.0.0.1:8123/dav/music-archive/song.flac",
-            Some("nas"),
-        )
-        .is_err());
-        assert!(resolve_media_source(
-            &db,
-            "http://127.0.0.1:8124/dav/music/song.flac",
-            Some("nas"),
-        )
-        .is_err());
+        assert!(
+            resolve_media_source(
+                &db,
+                "http://127.0.0.1:8123/dav/music-archive/song.flac",
+                Some("nas"),
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_media_source(
+                &db,
+                "http://127.0.0.1:8124/dav/music/song.flac",
+                Some("nas"),
+            )
+            .is_err()
+        );
     }
 
     #[test]

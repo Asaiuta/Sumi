@@ -1,8 +1,8 @@
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use super::{
-    cleanup_execute, media_id_for_path, now_epoch_secs_i64, DbError, DbResult,
-    LibraryCleanupReport, LibraryCleanupTarget,
+    DbError, DbResult, LibraryCleanupReport, LibraryCleanupTarget, cleanup_execute,
+    media_id_for_path, now_epoch_secs_i64,
 };
 
 pub(super) fn stage_cleanup_dependencies(
@@ -139,12 +139,12 @@ pub(super) fn stage_cleanup_dependencies(
                 "#,
             )
             .map_err(|error| DbError::sqlite("prepare removed session lookup", error))?;
-        let session_ids = statement
+
+        statement
             .query_map([], |row| row.get::<_, i64>(0))
             .map_err(|error| DbError::sqlite("query removed sessions", error))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| DbError::sqlite("decode removed sessions", error))?;
-        session_ids
+            .map_err(|error| DbError::sqlite("decode removed sessions", error))?
     };
     Ok(removed_session_ids)
 }

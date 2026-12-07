@@ -1,5 +1,5 @@
 use super::{
-    queue_order, resolve_inputs, AppError, PlaybackSnapshot, QueueService, QueueSource, Ticket,
+    AppError, PlaybackSnapshot, QueueService, QueueSource, Ticket, queue_order, resolve_inputs,
 };
 use crate::app_database::{QueueEntryInput, QueueSourceSelection};
 use crate::application::playback::load;
@@ -277,7 +277,7 @@ pub(crate) fn public_playlist_queue_entries(
 
 #[cfg(test)]
 mod tests {
-    use super::{media_queue_start_index, AppError};
+    use super::{AppError, media_queue_start_index};
 
     #[test]
     fn media_queue_start_index_defaults_to_first_track() {
@@ -335,8 +335,8 @@ mod tests {
 #[cfg(test)]
 mod ordering_tests {
     use super::*;
-    use crate::application::test_support::test_app_state_for_analysis;
     use crate::application::AppServices;
+    use crate::application::test_support::test_app_state_for_analysis;
     use std::time::Duration;
 
     #[tokio::test]
@@ -381,7 +381,7 @@ mod ordering_tests {
 mod source_identity_tests {
     use super::*;
     use crate::application::test_support::test_app_state_for_analysis;
-    use crate::application::{state::AppState, AppServices};
+    use crate::application::{AppServices, state::AppState};
     use crate::playlist;
     use crate::webdav::WebDavConfig;
     use std::time::{SystemTime, UNIX_EPOCH};

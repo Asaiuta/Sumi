@@ -1,6 +1,6 @@
 use super::LibraryService;
 use crate::app_database::{LibraryCleanupReport, LibraryRootRecord, LibraryRootSourceKind};
-use crate::application::{changes::Domain, jobs::Ticket, AppError};
+use crate::application::{AppError, changes::Domain, jobs::Ticket};
 use crate::source_policy::looks_like_http_url as is_http_url;
 use std::path::{Path, PathBuf};
 
@@ -202,14 +202,14 @@ fn is_windows_system_path(_path: &Path) -> bool {
 
 #[cfg(test)]
 use crate::application::{
-    analysis::library_root::{classify_library_scan_root, LibraryScanRoot},
+    analysis::library_root::{LibraryScanRoot, classify_library_scan_root},
     queue::library::media_ids_with_start,
 };
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_library_scan_root, media_ids_with_start, resolve_local_library_delete_target,
-        LibraryScanRoot,
+        LibraryScanRoot, classify_library_scan_root, media_ids_with_start,
+        resolve_local_library_delete_target,
     };
     use crate::app_database::{LibraryRootRecord, LibraryRootScanStatus, LibraryRootSourceKind};
     use std::fs;
@@ -318,13 +318,15 @@ mod tests {
             })
             .is_ok()
         );
-        assert!(classify_library_scan_root(
-            "https://example.test/music",
-            Some("archive"),
-            true,
-            |value| Ok(value.to_string()),
-        )
-        .is_err());
+        assert!(
+            classify_library_scan_root(
+                "https://example.test/music",
+                Some("archive"),
+                true,
+                |value| Ok(value.to_string()),
+            )
+            .is_err()
+        );
     }
 
     #[test]

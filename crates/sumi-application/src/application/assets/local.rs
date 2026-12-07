@@ -2,8 +2,11 @@ use crate::application::{
     assets::local_cover::metadata_with_external_cover, lyrics,
     playback::source_access::same_media_identity, state::AppState,
 };
-use encoding_rs::{GBK, UTF_16BE, UTF_16LE, UTF_8};
-use std::path::{Path, PathBuf};
+use encoding_rs::{GBK, UTF_8, UTF_16BE, UTF_16LE};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 pub(super) fn runtime_cover_art_for_media(
     data: &AppState,
     media_id: &str,
@@ -52,33 +55,60 @@ pub(super) fn resolve_local_cover_bytes(
     Some((mime, bytes, metadata, duration_secs))
 }
 
+/// None in runtime metadata is unknown until the tag owner has read it.
+pub(super) enum EmbeddedLyrics {
+    Unknown,
+    Prepared(Option<String>),
+}
+
+impl EmbeddedLyrics {
+    pub fn from_runtime(text: Option<String>) -> Self {
+        text.filter(|text| !text.trim().is_empty())
+            .map_or(Self::Unknown, |text| Self::Prepared(Some(text)))
+    }
+    fn prepare_with(
+        &mut self,
+        read: impl FnOnce() -> Result<Option<String>, crate::metadata::LoftyMetadataError>,
+    ) -> Result<(), crate::metadata::LoftyMetadataError> {
+        if matches!(self, Self::Unknown) {
+            *self = Self::Prepared(read()?);
+        }
+        Ok(())
+    }
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Prepared(text) => text.as_deref(),
+        }
+    }
+}
+
 pub(super) fn read_current_local_lyrics(
     path: &str,
-    runtime_lyrics: Option<&str>,
-) -> Result<Option<(Vec<lyrics::LyricLine>, String)>, String> {
-    if let Some((lyric_text, source)) = read_sidecar_lyrics(path)? {
-        let lyric_lines = parse_lyric_text_for_display(&lyric_text, &source)?;
-        if !lyric_lines.is_empty() {
-            return Ok(Some((lyric_lines, source)));
+    embedded: &mut EmbeddedLyrics,
+    cancel: &crate::application::jobs::Cancellation,
+) -> Result<Option<(Vec<lyrics::LyricLine>, String)>, crate::application::AppError> {
+    use crate::application::AppError;
+    cancel.check()?;
+    if let Some((lyric_text, source)) = read_sidecar_lyrics(path).map_err(AppError::Failed)? {
+        cancel.check()?;
+        let lines = parse_lyric_text_for_display(&lyric_text, &source).map_err(AppError::Failed)?;
+        if !lines.is_empty() {
+            return Ok(Some((lines, source)));
         }
     }
-
-    if let Some(lyric_lines) = runtime_lyrics.and_then(read_embedded_lyrics_if_present) {
-        return Ok(Some((lyric_lines, "embedded".to_string())));
+    cancel.check()?;
+    if let Err(error) = embedded.prepare_with(|| crate::metadata::read_local_lyrics(path)) {
+        log::debug!("Embedded lyric tag read failed for '{path}': {error}");
+        return Ok(None);
     }
-
-    match crate::metadata::read_local_metadata(path) {
-        Ok(local_metadata) => Ok(local_metadata
-            .metadata
-            .lyrics
-            .as_deref()
-            .and_then(read_embedded_lyrics_if_present)
-            .map(|lines| (lines, "embedded".to_string()))),
-        Err(e) => {
-            log::debug!("Embedded lyric metadata read failed for '{}': {}", path, e);
-            Ok(None)
-        }
-    }
+    cancel.check()?;
+    embedded
+        .text()
+        .map(read_embedded_lyrics_if_present)
+        .transpose()
+        .map(|lines| lines.flatten().map(|lines| (lines, "embedded".to_owned())))
+        .map_err(AppError::Failed)
 }
 
 fn parse_lyric_text_for_display(
@@ -87,14 +117,16 @@ fn parse_lyric_text_for_display(
 ) -> Result<Vec<lyrics::LyricLine>, String> {
     let mut lyric_lines = lyrics::read_lyric_lines_from_source(lyric_text, source)?;
     if lyric_lines.is_empty() && source != "ttml" {
-        lyric_lines = lyrics::read_embedded_lyric_lines(lyric_text);
+        lyric_lines = lyrics::read_lyric_lines_from_source(lyric_text, "embedded")?;
     }
     Ok(lyric_lines)
 }
 
-pub(super) fn read_embedded_lyrics_if_present(lyric_text: &str) -> Option<Vec<lyrics::LyricLine>> {
-    let lyric_lines = lyrics::read_embedded_lyric_lines(lyric_text);
-    (!lyric_lines.is_empty()).then_some(lyric_lines)
+pub(super) fn read_embedded_lyrics_if_present(
+    lyric_text: &str,
+) -> Result<Option<Vec<lyrics::LyricLine>>, String> {
+    let lyric_lines = lyrics::read_lyric_lines_from_source(lyric_text, "embedded")?;
+    Ok((!lyric_lines.is_empty()).then_some(lyric_lines))
 }
 
 fn read_sidecar_lyrics(path: &str) -> Result<Option<(String, String)>, String> {
@@ -108,69 +140,89 @@ fn read_sidecar_lyrics(path: &str) -> Result<Option<(String, String)>, String> {
         None => return Ok(None),
     };
 
-    for extension in [
+    const EXTENSIONS: [&str; 9] = [
         "ttml", "yrc", "lrc", "qrc", "lys", "eslrc", "srt", "ass", "ssa",
-    ] {
-        let Some(candidate) = find_sidecar_lyric_file(parent, stem, path, extension) else {
-            continue;
-        };
-
-        let content = read_lyric_file_lossy(&candidate).map_err(|error| {
+    ];
+    // Probe direct names before paying for any directory enumeration. Keep one
+    // result per format so a case variant of TTML still wins over a direct LRC.
+    let mut candidates: Vec<Option<PathBuf>> = EXTENSIONS
+        .iter()
+        .map(|extension| {
+            let same_stem = parent.join(format!("{stem}.{extension}"));
+            if same_stem.is_file() {
+                return Some(same_stem);
+            }
+            let suffixed = PathBuf::from(format!("{path}.{extension}"));
+            suffixed.is_file().then_some(suffixed)
+        })
+        .collect();
+    if let Some(candidate) = &candidates[0] {
+        let content = read_lyric_file_lossy(candidate).map_err(|error| {
             format!(
-                "Failed to read lyric file '{}': {}",
-                candidate.display(),
-                error
+                "Failed to read lyric file '{}': {error}",
+                candidate.display()
             )
         })?;
-
-        if content.trim().is_empty() {
-            continue;
+        if !content.trim().is_empty() {
+            return Ok(Some((content, EXTENSIONS[0].to_owned())));
         }
-
-        return Ok(Some((content, extension.to_string())));
     }
-
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.filter_map(Result::ok) {
+            let candidate = entry.path();
+            let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            for (position, extension) in EXTENSIONS.iter().enumerate() {
+                if candidates[position].is_none()
+                    && name.eq_ignore_ascii_case(&format!("{stem}.{extension}"))
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    candidates[position] = Some(candidate.clone());
+                }
+            }
+        }
+    }
+    for (extension, candidate) in EXTENSIONS.into_iter().zip(candidates) {
+        let Some(candidate) = candidate else { continue };
+        let content = read_lyric_file_lossy(&candidate).map_err(|error| {
+            format!(
+                "Failed to read lyric file '{}': {error}",
+                candidate.display()
+            )
+        })?;
+        if !content.trim().is_empty() {
+            return Ok(Some((content, extension.to_owned())));
+        }
+    }
     Ok(None)
 }
 
-fn find_sidecar_lyric_file(
-    parent: &Path,
-    stem: &str,
-    path: &str,
-    extension: &str,
-) -> Option<PathBuf> {
-    let expected_name = format!("{stem}.{extension}");
-    let expected_lower = expected_name.to_ascii_lowercase();
-
-    if let Ok(entries) = std::fs::read_dir(parent) {
-        if let Some(candidate) = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|candidate| {
-                candidate
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .map(|name| name.to_ascii_lowercase() == expected_lower)
-                    .unwrap_or(false)
-                    && candidate.is_file()
-            })
-        {
-            return Some(candidate);
-        }
+pub(super) fn read_lyric_file_lossy(path: &Path) -> Result<String, std::io::Error> {
+    const MAX_BYTES: u64 = lyrics::MAX_LYRIC_INPUT_BYTES as u64;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Lyric file exceeds 2 MiB",
+        ));
     }
-
-    let same_stem_candidate = parent.join(expected_name);
-    if same_stem_candidate.is_file() {
-        return Some(same_stem_candidate);
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Lyric file exceeds 2 MiB",
+        ));
     }
-
-    let suffixed_candidate = Path::new(&format!("{path}.{extension}")).to_path_buf();
-    suffixed_candidate.is_file().then_some(suffixed_candidate)
-}
-
-fn read_lyric_file_lossy(path: &Path) -> Result<String, std::io::Error> {
-    let bytes = std::fs::read(path)?;
-    Ok(decode_lyric_bytes(&bytes))
+    let decoded = decode_lyric_bytes(&bytes);
+    if decoded.len() > lyrics::MAX_LYRIC_INPUT_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Decoded lyric file exceeds 2 MiB",
+        ));
+    }
+    Ok(decoded)
 }
 
 pub(super) fn decode_lyric_bytes(bytes: &[u8]) -> String {
@@ -238,10 +290,62 @@ fn decode_utf16_without_bom(bytes: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_lyric_bytes, read_current_local_lyrics};
+    use super::{EmbeddedLyrics, decode_lyric_bytes, read_current_local_lyrics};
+    use crate::application::jobs::Cancellation;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn embedded_preparation_distinguishes_unknown_from_confirmed_missing_and_reuses_both_results() {
+        for text in [None, Some("[00:01]prepared".to_owned())] {
+            let mut state = EmbeddedLyrics::from_runtime(None);
+            assert!(matches!(state, EmbeddedLyrics::Unknown));
+            let reads = std::cell::Cell::new(0);
+            state
+                .prepare_with(|| {
+                    reads.set(reads.get() + 1);
+                    Ok(text.clone())
+                })
+                .unwrap();
+            state
+                .prepare_with(|| {
+                    reads.set(reads.get() + 1);
+                    panic!("confirmed tag result must not be probed twice")
+                })
+                .unwrap();
+            assert_eq!(reads.get(), 1);
+            assert_eq!(state.text(), text.as_deref());
+            assert!(matches!(state, EmbeddedLyrics::Prepared(_)));
+        }
+    }
+
+    #[test]
+    fn sidecar_discovery_preserves_format_priority_and_rejects_oversized_input() {
+        let directory = temp_lyric_dir("bounded_priority");
+        let track = directory.join("Song.flac");
+        fs::write(track.with_extension("lrc"), "[00:01]lower format").unwrap();
+        fs::write(
+            directory.join("song.TTML"),
+            "<tt><p begin='1s'>higher format</p></tt>",
+        )
+        .unwrap();
+        let result = read_current_local_lyrics(
+            track.to_str().unwrap(),
+            &mut EmbeddedLyrics::Prepared(None),
+            &Cancellation::default(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.1, "ttml");
+        assert_eq!(result.0[0].text, "higher format");
+        let oversized = directory.join("oversized.lrc");
+        let file = fs::File::create(&oversized).unwrap();
+        file.set_len(crate::application::lyrics::MAX_LYRIC_INPUT_BYTES as u64 + 1)
+            .unwrap();
+        assert!(super::read_lyric_file_lossy(&oversized).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     fn temp_lyric_dir(name: &str) -> PathBuf {
         let unique = SystemTime::now()
@@ -255,9 +359,12 @@ mod tests {
 
     #[test]
     fn read_current_local_lyrics_uses_runtime_embedded_when_present() {
-        let result =
-            read_current_local_lyrics("D:/music/example.flac", Some("[00:01.00]Hello world"))
-                .unwrap();
+        let result = read_current_local_lyrics(
+            "D:/music/example.flac",
+            &mut EmbeddedLyrics::Prepared(Some("[00:01.00]Hello world".into())),
+            &Cancellation::default(),
+        )
+        .unwrap();
 
         let Some((lines, source)) = result else {
             panic!("expected embedded lyrics");
@@ -276,7 +383,12 @@ mod tests {
         fs::write(&track_path, b"not-a-real-audio-file").unwrap();
         fs::write(&lyric_path, "[00:01.00]Case matched").unwrap();
 
-        let result = read_current_local_lyrics(track_path.to_str().unwrap(), None).unwrap();
+        let result = read_current_local_lyrics(
+            track_path.to_str().unwrap(),
+            &mut EmbeddedLyrics::Unknown,
+            &Cancellation::default(),
+        )
+        .unwrap();
 
         let Some((lines, source)) = result else {
             panic!("expected sidecar lyrics");
@@ -298,7 +410,12 @@ mod tests {
         fs::write(&track_path, b"not-a-real-audio-file").unwrap();
         fs::write(&lyric_path, "First line\n\n[by:tag]\nSecond line").unwrap();
 
-        let result = read_current_local_lyrics(track_path.to_str().unwrap(), None).unwrap();
+        let result = read_current_local_lyrics(
+            track_path.to_str().unwrap(),
+            &mut EmbeddedLyrics::Unknown,
+            &Cancellation::default(),
+        )
+        .unwrap();
 
         let Some((lines, source)) = result else {
             panic!("expected plain sidecar lyrics");

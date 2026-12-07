@@ -4,8 +4,8 @@ use crate::app_database::{
 };
 use crate::application::state::AppState;
 use crate::player::{PendingPromotionReadiness, SharedState};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub(crate) fn sync_queue_snapshot_from_shared(
     data: &Arc<AppState>,

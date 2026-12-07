@@ -1,15 +1,15 @@
 //! Owned analysis workers. A timed-out or dropped reply never detaches the
 //! blocking operation; cancellation and actual exit remain owned by this runtime.
 use super::{
-    jobs::{Cancellation, Jobs, Ticket},
     AppError,
+    jobs::{Cancellation, Jobs, Ticket},
 };
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };

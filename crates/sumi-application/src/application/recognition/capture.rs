@@ -1,10 +1,10 @@
-use super::{CaptureSource, CAPTURE_SECONDS, MAX_CAPTURE_SAMPLES, MIN_RECOGNITION_SAMPLES};
-use crate::application::{jobs::Cancellation, AppError};
+use super::{CAPTURE_SECONDS, CaptureSource, MAX_CAPTURE_SAMPLES, MIN_RECOGNITION_SAMPLES};
+use crate::application::{AppError, jobs::Cancellation};
 use std::{
     ptr, slice,
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Instant,
 };
@@ -17,24 +17,24 @@ pub(super) fn capture_pcm(
     shutdown: Cancellation,
 ) -> Result<Vec<i16>, AppError> {
     use windows::{
-        core::PCWSTR,
         Win32::{
             Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
             Media::Audio::{
-                eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient,
-                IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
-                AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-                AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+                AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+                WAVEFORMATEX, eCapture, eConsole, eRender,
             },
             System::{
                 Com::{
-                    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL,
-                    COINIT_MULTITHREADED,
+                    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                    CoUninitialize,
                 },
                 Threading::{CreateEventW, WaitForSingleObject},
             },
         },
+        core::PCWSTR,
     };
 
     struct ComApartment;

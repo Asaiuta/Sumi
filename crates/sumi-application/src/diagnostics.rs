@@ -2,8 +2,8 @@ use serde::Serialize;
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 pub use audio_engine_core::decode_budget::{
-    decode_memory_budget, DecodeMemoryBudget, DEFAULT_DECODE_MAX_MEMORY_MB,
-    ENV_DECODE_MAX_MEMORY_MB, MAX_DECODE_MAX_MEMORY_MB, MIN_DECODE_MAX_MEMORY_MB,
+    DEFAULT_DECODE_MAX_MEMORY_MB, DecodeMemoryBudget, ENV_DECODE_MAX_MEMORY_MB,
+    MAX_DECODE_MAX_MEMORY_MB, MIN_DECODE_MAX_MEMORY_MB, decode_memory_budget,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,6 +31,93 @@ pub fn process_cpu_snapshot() -> ProcessCpuSnapshot {
 
 pub fn process_memory_snapshot() -> ProcessMemorySnapshot {
     platform_process_memory_snapshot()
+}
+
+/// Private pages currently resident in the calling process's working set.
+#[cfg(windows)]
+pub fn process_private_working_set_bytes() -> Option<u64> {
+    use std::mem::size_of;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        PrivateWorkingSetSize: usize::MAX,
+        ..Default::default()
+    };
+    // SAFETY: The process pseudo-handle is valid and cb describes the entire
+    // writable buffer. GetProcessMemoryInfo accepts the extended layout by size.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX2).cast(),
+            counters.cb,
+        )
+    };
+    // Check that the OS populated the EX2 field as well as accepting the buffer.
+    if ok != 0 && counters.PrivateWorkingSetSize != usize::MAX {
+        return Some(counters.PrivateWorkingSetSize as u64);
+    }
+    query_private_working_set_bytes()
+}
+
+#[cfg(not(windows))]
+pub fn process_private_working_set_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(windows)]
+fn query_private_working_set_bytes() -> Option<u64> {
+    use std::mem::{MaybeUninit, size_of};
+    use windows_sys::Win32::Foundation::{
+        ERROR_BAD_LENGTH, ERROR_INSUFFICIENT_BUFFER, GetLastError,
+    };
+    use windows_sys::Win32::System::ProcessStatus::QueryWorkingSet;
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // Older supported Windows builds can enumerate the resident pages directly.
+    let mut info = MaybeUninit::<SYSTEM_INFO>::uninit();
+    // SAFETY: GetSystemInfo initializes the supplied SYSTEM_INFO.
+    let page_size = unsafe {
+        GetSystemInfo(info.as_mut_ptr());
+        u64::from(info.assume_init().dwPageSize)
+    };
+    let resident = process_memory_snapshot().working_set_bytes?;
+    let mut words = usize::try_from(resident.checked_div(page_size)?)
+        .ok()?
+        .checked_add(1024)?;
+    for _ in 0..3 {
+        let byte_count = u32::try_from(words.checked_mul(size_of::<usize>())?).ok()?;
+        let mut buffer = Vec::<usize>::new();
+        buffer.try_reserve_exact(words).ok()?;
+        buffer.resize(words, 0);
+        // SAFETY: The pointer and byte count describe the live buffer. Its first
+        // word receives NumberOfEntries and the remaining words are page flags.
+        if unsafe { QueryWorkingSet(GetCurrentProcess(), buffer.as_mut_ptr().cast(), byte_count) }
+            != 0
+        {
+            const SHAREABLE: usize = 1 << 8;
+            let (count, flags) = buffer.split_first()?;
+            let private_pages = flags
+                .get(..*count)?
+                .iter()
+                .filter(|flags| *flags & SHAREABLE == 0)
+                .count();
+            return (private_pages as u64).checked_mul(page_size);
+        }
+        // SAFETY: This reads the calling thread's error from QueryWorkingSet.
+        if !matches!(
+            unsafe { GetLastError() },
+            ERROR_BAD_LENGTH | ERROR_INSUFFICIENT_BUFFER
+        ) {
+            return None;
+        }
+        words = words.checked_mul(2)?;
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,14 +165,16 @@ fn resolve_process_tree_root() -> ProcessTreeRoot {
 
 #[cfg(windows)]
 fn platform_process_memory_snapshot() -> ProcessMemorySnapshot {
-    use std::mem::{size_of, zeroed};
+    use std::mem::size_of;
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
-    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
 
     // SAFETY: GetCurrentProcess returns a pseudo-handle for this process and
     // counters points to a properly initialized PROCESS_MEMORY_COUNTERS value
@@ -120,10 +209,10 @@ fn platform_process_memory_snapshot() -> ProcessMemorySnapshot {
 #[cfg(windows)]
 fn platform_process_tree_snapshot(root: ProcessTreeRoot) -> ProcessTreeSnapshot {
     use std::collections::HashMap;
-    use std::mem::{size_of, zeroed};
+    use std::mem::size_of;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
 
@@ -135,8 +224,10 @@ fn platform_process_tree_snapshot(root: ProcessTreeRoot) -> ProcessTreeSnapshot 
     }
 
     let mut entries = HashMap::new();
-    let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
-    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
 
     // SAFETY: snapshot is a valid ToolHelp snapshot handle, and entry points to
     // a PROCESSENTRY32W with dwSize initialized to the struct size.
@@ -287,7 +378,7 @@ fn process_name_from_entry(
 
 #[cfg(windows)]
 fn inspect_process_stats(pid: u32) -> ProcessStats {
-    use std::mem::{size_of, zeroed};
+    use std::mem::size_of;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -308,8 +399,10 @@ fn inspect_process_stats(pid: u32) -> ProcessStats {
     }
 
     let mut stats = ProcessStats::default();
-    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
-    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
 
     // SAFETY: handle is a live process handle and counters is initialized with
     // the documented cb size.

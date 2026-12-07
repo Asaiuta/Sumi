@@ -1,13 +1,13 @@
 //! Opt-in hardware regression for repeated exclusive stream lifecycles.
 #![cfg(windows)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use sumi_application::config::{PhaseResponse, ResampleQuality};
 use sumi_application::processor::AtomicNoiseShaperParams;
-use sumi_application::wasapi_output::{WasapiExclusivePlayer, WasapiState};
+use sumi_application::wasapi_output::{DspCallbackEvent, WasapiExclusivePlayer, WasapiState};
 
 #[test]
 #[ignore = "requires an idle default output device supporting 44.1/48/96 kHz stereo exclusive"]
@@ -22,6 +22,7 @@ fn repeated_exclusive_streams_deliver_at_device_rate() {
         for rate in [44_100, 48_000, 96_000] {
             let delivered = Arc::new(AtomicU64::new(0));
             let counter = Arc::clone(&delivered);
+            let mut submitted_frames = 0;
             let player = WasapiExclusivePlayer::new(
                 None,
                 rate,
@@ -29,9 +30,16 @@ fn repeated_exclusive_streams_deliver_at_device_rate() {
                 ResampleQuality::High,
                 PhaseResponse::Linear,
                 Arc::new(AtomicNoiseShaperParams::new()),
-                Box::new(move |samples, channels| {
-                    samples.fill(0.0);
-                    counter.fetch_add((samples.len() / channels) as u64, Ordering::Relaxed);
+                Box::new(move |event| {
+                    match event {
+                        DspCallbackEvent::Render(samples, _) => samples.fill(0.0),
+                        DspCallbackEvent::Finalize(samples, channels, ..) => {
+                            submitted_frames = (samples.len() / channels) as u64;
+                        }
+                        DspCallbackEvent::Commit => {
+                            counter.fetch_add(submitted_frames, Ordering::Relaxed);
+                        }
+                    }
                     false
                 }),
             )

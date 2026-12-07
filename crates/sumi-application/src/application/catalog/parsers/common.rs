@@ -1,8 +1,8 @@
 //! Shared normalization and identity helpers for provider catalog parsers.
 
 use super::super::{
-    types::MAX_NORMALIZED_PAGE_SIZE, CatalogEntry, CatalogError, CatalogId, CollectionId,
-    CollectionKind, CollectionReference, Provider,
+    CatalogEntry, CatalogError, CatalogId, CollectionId, CollectionKind, CollectionReference,
+    Provider, types::MAX_NORMALIZED_PAGE_SIZE,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -109,30 +109,28 @@ pub(in crate::application::catalog) fn normalize_provider_text(value: &str) -> S
     let mut output = String::with_capacity(value.len());
     let mut index = 0;
     while index < characters.len() {
-        if characters[index] == '<' {
-            if let Some(relative_end) = characters[index + 1..]
+        if characters[index] == '<'
+            && let Some(relative_end) = characters[index + 1..]
                 .iter()
                 .position(|character| *character == '>')
-            {
-                output.push(' ');
-                index += relative_end + 2;
-                continue;
-            }
+        {
+            output.push(' ');
+            index += relative_end + 2;
+            continue;
         }
-        if characters[index] == '&' {
-            if let Some(relative_end) = characters[index + 1..]
+        if characters[index] == '&'
+            && let Some(relative_end) = characters[index + 1..]
                 .iter()
                 .take(17)
                 .position(|character| *character == ';')
-            {
-                let entity = characters[index + 1..index + relative_end + 1]
-                    .iter()
-                    .collect::<String>();
-                if let Some(decoded) = decode_html_entity(&entity) {
-                    output.push(if decoded.is_control() { ' ' } else { decoded });
-                    index += relative_end + 2;
-                    continue;
-                }
+        {
+            let entity = characters[index + 1..index + relative_end + 1]
+                .iter()
+                .collect::<String>();
+            if let Some(decoded) = decode_html_entity(&entity) {
+                output.push(if decoded.is_control() { ' ' } else { decoded });
+                index += relative_end + 2;
+                continue;
             }
         }
         output.push(characters[index]);
@@ -205,6 +203,19 @@ pub(in crate::application::catalog) fn read_count(value: Option<&Value>) -> Opti
     })
 }
 
+pub(in crate::application::catalog) fn first_normalized_text(
+    value: &Value,
+    fields: &[&str],
+) -> Option<String> {
+    fields.iter().find_map(|field| {
+        value
+            .get(*field)
+            .and_then(Value::as_str)
+            .map(normalize_provider_text)
+            .filter(|text| !text.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,17 +281,4 @@ mod tests {
             )
         );
     }
-}
-
-pub(in crate::application::catalog) fn first_normalized_text(
-    value: &Value,
-    fields: &[&str],
-) -> Option<String> {
-    fields.iter().find_map(|field| {
-        value
-            .get(*field)
-            .and_then(Value::as_str)
-            .map(normalize_provider_text)
-            .filter(|text| !text.is_empty())
-    })
 }

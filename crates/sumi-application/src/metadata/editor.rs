@@ -128,7 +128,17 @@ impl Fields {
         ]
     }
     pub fn from_values(values: [String; 9]) -> Self {
-        let [title, artist, album, album_artist, genre, year, track, disc, lyrics] = values;
+        let [
+            title,
+            artist,
+            album,
+            album_artist,
+            genre,
+            year,
+            track,
+            disc,
+            lyrics,
+        ] = values;
         Self {
             title,
             artist,
@@ -263,14 +273,14 @@ fn file_identity(path: &Path) -> Result<(u64, u64), String> {
     {
         use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT,
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
         };
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .map_err(|e| e.to_string())?;
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: file owns the live handle; info is a writable API output.
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
             return Err(io::Error::last_os_error().to_string());
@@ -567,13 +577,13 @@ pub(crate) fn prepare(
     }
     match &patch.cover {
         CoverChange::Keep if actual.cover != prepared.original.cover => {
-            return Err("Container changed untouched artwork".into())
+            return Err("Container changed untouched artwork".into());
         }
         CoverChange::Remove if actual.cover.is_some() => {
-            return Err("Container did not remove artwork".into())
+            return Err("Container did not remove artwork".into());
         }
         CoverChange::Replace(bytes) if actual.cover.as_deref() != Some(bytes.as_ref()) => {
-            return Err("Container did not preserve replacement artwork".into())
+            return Err("Container did not preserve replacement artwork".into());
         }
         _ => {}
     }
@@ -653,7 +663,7 @@ impl Prepared {
                         std::thread::sleep(Duration::from_millis(20))
                     }
                     Err(error) => {
-                        return Err(format!("File is unavailable for replacement: {error}"))
+                        return Err(format!("File is unavailable for replacement: {error}"));
                     }
                 }
             }

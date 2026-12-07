@@ -1,10 +1,10 @@
-use super::tasks::{LoudnessResult, StartedTask, TaskKind, TaskOwner, TaskResult, TaskStatus};
 use super::AnalysisCancelToken;
-use crate::application::playback::source_access::{resolve_media_source, ResolvedMediaSource};
+use super::tasks::{LoudnessResult, StartedTask, TaskKind, TaskOwner, TaskResult, TaskStatus};
+use crate::application::playback::source_access::{ResolvedMediaSource, resolve_media_source};
 use crate::application::{
+    AppError, AppServices,
     jobs::{Cancellation, Ticket},
     queue::QueueSource,
-    AppError, AppServices,
 };
 use serde::Serialize;
 
@@ -146,12 +146,11 @@ async fn loudness_analysis(
         .runtime
         .run_with_token(token.clone(), move |cancel| {
             cancel.check()?;
-            if frame_range.is_none() {
-                if let Some(track) =
+            if frame_range.is_none()
+                && let Some(track) =
                     super::loudness::try_get_cached_loudness(&compute_state, &path, &access)
-                {
-                    return Ok((track, AnalysisSource::Cache));
-                }
+            {
+                return Ok((track, AnalysisSource::Cache));
             }
             let track =
                 super::loudness::analyze_track_loudness(path, access, frame_range, cancel.clone())?;

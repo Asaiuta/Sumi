@@ -2,10 +2,10 @@
 use super::LibraryService;
 use crate::{
     application::{
-        changes::Domain,
+        AppError,
+        changes::{Changes, Domain},
         jobs::{Cancellation, Ticket},
         playback::tag_edit,
-        AppError,
     },
     metadata::editor::{self, Patch, Snapshot, Version},
 };
@@ -32,6 +32,22 @@ pub struct SaveResult {
     pub playback_error: Option<String>,
 }
 
+fn publish_indexed_tags(changes: &Changes, transport_changed: bool) {
+    // History and listening rankings join the updated media metadata.
+    let mut domains = vec![
+        Domain::Catalog,
+        Domain::Queue,
+        Domain::Playlists,
+        Domain::Metadata,
+        Domain::History,
+        Domain::Listening,
+    ];
+    if transport_changed {
+        domains.push(Domain::Transport);
+    }
+    changes.publish(&domains);
+}
+
 impl LibraryService {
     /// Repair catalog data from the current file without writing the file again.
     pub fn refresh_tag_index(&self, id: String) -> Result<Ticket<()>, AppError> {
@@ -46,12 +62,7 @@ impl LibraryService {
                 .app_db
                 .repair_tag_edit(&snapshot, &snapshot.version, &index_metadata(&snapshot))
                 .map_err(AppError::from)?;
-            owned.changes.publish(&[
-                Domain::Catalog,
-                Domain::Queue,
-                Domain::Playlists,
-                Domain::Metadata,
-            ]);
+            publish_indexed_tags(&owned.changes, false);
             Ok(())
         })
     }
@@ -233,14 +244,12 @@ impl LibraryService {
                         .map(|e| e.to_string()),
                     None => None,
                 };
-                if !matches!(result, SaveState::Failed(_)) {
-                    owned.changes.publish(&[
-                        Domain::Catalog,
-                        Domain::Queue,
-                        Domain::Playlists,
-                        Domain::Transport,
-                        Domain::Metadata,
-                    ]);
+                match &result {
+                    SaveState::Saved => publish_indexed_tags(&owned.changes, true),
+                    SaveState::FileSavedIndexPending(_) => owned
+                        .changes
+                        .publish(&[Domain::Transport, Domain::Metadata]),
+                    SaveState::Failed(_) => {}
                 }
                 results.push(SaveResult {
                     media_id: id,

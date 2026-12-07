@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use encoding_rs::{Encoding, GB18030, SHIFT_JIS, UTF_16BE, UTF_16LE, UTF_8};
+use encoding_rs::{Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE};
 
 const MAX_CUE_BYTES: u64 = 1024 * 1024;
 const MAX_CUE_FILES: usize = 128;
@@ -494,7 +494,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{decode_text, decode_with, parse_file, parse_text, CueTextEncoding};
+    use super::{CueTextEncoding, decode_text, decode_with, parse_file, parse_text};
     use encoding_rs::{GB18030, SHIFT_JIS, UTF_8};
 
     #[test]

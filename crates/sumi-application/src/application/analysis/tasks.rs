@@ -2,11 +2,11 @@
 use super::{AnalysisCancelToken, AnalysisService};
 use crate::app_database::{AppDatabase, StoredAnalysisTask};
 use crate::application::{
+    AppError,
     changes::{Changes, Domain},
     jobs::Ticket,
     playback::now_epoch_secs,
     state::AppState,
-    AppError,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

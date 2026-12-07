@@ -1,27 +1,21 @@
 //! Select coherent storage reads, then apply the catalog domain's view rules after the lock is released.
 use super::LibraryCatalogRecord;
 use crate::app_database::{AppDatabase, DbResult};
-use crate::library_catalog::{
-    self,
-    summary::{folders_for_tracks, stats_for_tracks},
-    *,
-};
+use crate::library_catalog::{self, *};
 
 pub(crate) fn catalog_if_changed(
     database: &AppDatabase,
     known: Option<&str>,
 ) -> DbResult<Option<LibraryCatalogRecord>> {
-    let Some(snapshot) = database.library_catalog_snapshot_if_changed(known)? else {
+    let snapshot = database.library_catalog_projection()?;
+    if known == Some(snapshot.stats.revision.as_str()) {
         return Ok(None);
-    };
-    let tracks = project_tracks(snapshot.tracks);
-    let stats = stats_for_tracks(&tracks, snapshot.revision);
-    let folders = folders_for_tracks(&tracks);
+    }
     Ok(Some(LibraryCatalogRecord {
-        stats,
-        tracks,
-        folders,
-        roots: snapshot.roots,
+        stats: snapshot.stats.clone(),
+        tracks: snapshot.tracks.clone(),
+        folders: snapshot.folders.clone(),
+        roots: snapshot.roots.clone(),
     }))
 }
 
@@ -54,18 +48,22 @@ pub(crate) fn view(
             media_ids: None,
         });
     }
-    let (revision, tracks) = database.library_tracks_snapshot()?;
-    let tracks = project_tracks(tracks);
-    let stats = stats_for_tracks(&tracks, revision);
-    Ok(library_catalog::project_view(stats, tracks, query))
+    let catalog = database.library_catalog_projection()?;
+    Ok(library_catalog::project_view(
+        catalog.stats.clone(),
+        &catalog.tracks,
+        query,
+    ))
 }
 
 pub(crate) fn groups(
     database: &AppDatabase,
     query: LibraryTrackGroupsQuery,
 ) -> DbResult<LibraryTrackGroupsRecord> {
-    let (revision, tracks) = database.library_tracks_snapshot()?;
-    let tracks = project_tracks(tracks);
-    let stats = stats_for_tracks(&tracks, revision);
-    Ok(library_catalog::project_groups(stats, tracks, query))
+    let catalog = database.library_catalog_projection()?;
+    Ok(library_catalog::project_groups(
+        catalog.stats.clone(),
+        &catalog.tracks,
+        query,
+    ))
 }

@@ -1,5 +1,5 @@
 use super::{tasks::*, *};
-use crate::application::{jobs::Cancellation, queue::QueueSource, AppOptions, AppRuntime};
+use crate::application::{AppOptions, AppRuntime, jobs::Cancellation, queue::QueueSource};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -84,14 +84,16 @@ fn library_scan_publishes_typed_completion_without_subscribers_and_survives_rest
         panic!("untyped result")
     };
     assert_eq!(progress.removed_files, 1);
-    assert!(services
-        .library()
-        .catalog()
-        .unwrap()
-        .blocking_result()
-        .unwrap()
-        .tracks
-        .is_empty());
+    assert!(
+        services
+            .library()
+            .catalog()
+            .unwrap()
+            .blocking_result()
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
     owner.shutdown().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -299,10 +301,12 @@ fn terminal_persistence_failure_remains_visible_to_task_read_and_list() {
         .unwrap();
     let connection = rusqlite::Connection::open(&state.runtime_paths.app_db_path).unwrap();
     connection.execute_batch("CREATE TRIGGER fail_task_terminal BEFORE UPDATE ON analysis_tasks WHEN NEW.status = 'success' BEGIN SELECT RAISE(FAIL, 'fixture terminal failure'); END;").unwrap();
-    assert!(state
-        .analysis_tasks
-        .update(task.task_id, TaskStatus::Success, None, None)
-        .is_err());
+    assert!(
+        state
+            .analysis_tasks
+            .update(task.task_id, TaskStatus::Success, None, None)
+            .is_err()
+    );
     let observed = services
         .analysis()
         .task(task.task_id, TaskKind::ScanLoudness)

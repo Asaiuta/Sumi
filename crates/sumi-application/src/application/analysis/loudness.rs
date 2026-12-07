@@ -1,6 +1,6 @@
-use super::{decoder_error, AnalysisCancelToken};
-use crate::application::state::AppState;
+use super::{AnalysisCancelToken, decoder_error};
 use crate::application::AppError;
+use crate::application::state::AppState;
 
 pub(crate) fn try_get_cached_loudness(
     data: &AppState,
@@ -30,14 +30,14 @@ pub(crate) fn try_get_cached_loudness(
 }
 
 pub(crate) fn try_store_loudness(data: &AppState, track: &crate::loudness_db::TrackLoudness) {
-    if let Some(db) = data.analysis.loudness_db.as_ref() {
-        if let Err(e) = db.upsert(track) {
-            log::warn!(
-                "Failed to store loudness cache for '{}': {}",
-                track.source.display_label(),
-                e
-            );
-        }
+    if let Some(db) = data.analysis.loudness_db.as_ref()
+        && let Err(e) = db.upsert(track)
+    {
+        log::warn!(
+            "Failed to store loudness cache for '{}': {}",
+            track.source.display_label(),
+            e
+        );
     }
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn analyze_track_loudness(
 ) -> Result<crate::loudness_db::TrackLoudness, AppError> {
     use crate::analysis::LoudnessMeter;
     use crate::decoder::StreamingDecoder;
-    use crate::loudness_db::{TrackLoudness, DEFAULT_STREAMING_TARGET_LUFS};
+    use crate::loudness_db::{DEFAULT_STREAMING_TARGET_LUFS, TrackLoudness};
 
     cancel_token.check()?;
     let location = source_access

@@ -40,9 +40,11 @@ fn library_track_key_lookup_preserves_order_and_keeps_summaries_light() {
     );
 
     let folders = crate::library_catalog::summary::folders_for_tracks(&summaries);
-    assert!(folders
-        .iter()
-        .any(|folder| folder.path == "D:/music" && folder.count == 2));
+    assert!(
+        folders
+            .iter()
+            .any(|folder| folder.path == "D:/music" && folder.count == 2)
+    );
     let serialized = serde_json::to_value(&summaries[0]).unwrap();
     assert!(serialized.get("folder_path").is_none());
     assert!(serialized.get("media_id").is_some());
@@ -285,14 +287,16 @@ fn plain_library_page_reuses_revision_summary_and_preserves_path_semantics() {
         .unwrap();
     assert_eq!(unc_folder.label, "Album");
     assert_eq!(unc_folder.count, 2);
-    assert!(page
-        .folders
-        .iter()
-        .any(|folder| folder.path == "D:/music//nested//" && folder.label == "nested"));
-    assert!(page
-        .folders
-        .iter()
-        .any(|folder| folder.path.is_empty() && folder.label.is_empty()));
+    assert!(
+        page.folders
+            .iter()
+            .any(|folder| folder.path == "D:/music//nested//" && folder.label == "nested")
+    );
+    assert!(
+        page.folders
+            .iter()
+            .any(|folder| folder.path.is_empty() && folder.label.is_empty())
+    );
 
     let first_cached_summary = std::sync::Arc::clone(
         db.library_summary_cache
@@ -567,14 +571,18 @@ fn library_track_groups_split_artists_and_return_selected_rows() {
     .unwrap();
 
     assert_eq!(artists.total_count, 2);
-    assert!(artists
-        .groups
-        .iter()
-        .any(|group| group.key == "Ada" && group.count == 2));
-    assert!(artists
-        .groups
-        .iter()
-        .any(|group| group.key == "Bea" && group.count == 1));
+    assert!(
+        artists
+            .groups
+            .iter()
+            .any(|group| group.key == "Ada" && group.count == 2)
+    );
+    assert!(
+        artists
+            .groups
+            .iter()
+            .any(|group| group.key == "Bea" && group.count == 1)
+    );
     assert_eq!(artists.selected_group_key.as_deref(), Some("Bea"));
     assert_eq!(artists.rows.len(), 1);
     assert_eq!(artists.rows[0].media_id, media_a);
@@ -594,10 +602,12 @@ fn library_track_groups_split_artists_and_return_selected_rows() {
     )
     .unwrap();
 
-    assert!(albums
-        .groups
-        .iter()
-        .any(|group| group.key == "__unknown_album" && group.label.is_none()));
+    assert!(
+        albums
+            .groups
+            .iter()
+            .any(|group| group.key == "__unknown_album" && group.label.is_none())
+    );
     assert_eq!(
         albums.selected_group_key.as_deref(),
         Some("__unknown_album")
@@ -652,14 +662,16 @@ fn library_queries_are_empty_without_root_memberships() {
     assert!(empty_page.rows.is_empty());
     assert!(catalog::tracks(&db).unwrap().is_empty());
     assert!(db.library_track_detail(local_track_key).unwrap().is_none());
-    assert!(db
-        .media_id_for_track_key(local_track_key)
-        .unwrap()
-        .is_none());
-    assert!(db
-        .source_paths_for_media_ids(&[local_media, remote_media])
-        .unwrap()
-        .is_empty());
+    assert!(
+        db.media_id_for_track_key(local_track_key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.source_paths_for_media_ids(&[local_media, remote_media])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -881,10 +893,11 @@ fn deleting_overlapping_root_preserves_shared_media_and_cleans_orphans() {
             .as_deref(),
         Some("D:/Music/Album/shared.flac")
     );
-    assert!(db
-        .source_path_for_media_id(&orphaned_media)
-        .unwrap()
-        .is_none());
+    assert!(
+        db.source_path_for_media_id(&orphaned_media)
+            .unwrap()
+            .is_none()
+    );
     let remaining_parent_memberships = {
         let conn = db.conn.lock().unwrap();
         conn.query_row(
@@ -898,8 +911,9 @@ fn deleting_overlapping_root_preserves_shared_media_and_cleans_orphans() {
 
     let parent_delete = db.delete_library_root(parent_root).unwrap().unwrap();
     assert_eq!(parent_delete.cleanup.removed_media_count, 1);
-    assert!(db
-        .source_path_for_media_id(&shared_media)
-        .unwrap()
-        .is_none());
+    assert!(
+        db.source_path_for_media_id(&shared_media)
+            .unwrap()
+            .is_none()
+    );
 }

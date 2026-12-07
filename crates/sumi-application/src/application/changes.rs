@@ -86,7 +86,7 @@ impl Changes {
             Event::Position { .. } => &[Domain::Clock],
             Event::Seek { .. } => &[Domain::Transport, Domain::Clock],
             Event::QueueUpdated | Event::PreloadReset => &[Domain::Queue],
-            Event::HistoryUpdated(_) => &[Domain::History, Domain::Listening],
+            Event::HistoryUpdated(_) => &[Domain::History],
             Event::LikesUpdated => &[Domain::Likes],
             Event::SettingsChanged(_) => &[Domain::Settings],
         };

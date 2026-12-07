@@ -1,17 +1,26 @@
-use rusqlite::{params, params_from_iter, OptionalExtension};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 use std::{collections::HashMap, sync::Arc};
 
 use super::library_memberships::{
     cleanup_media_targets_tx, resolve_cleanup_targets_for_media_ids_tx,
 };
 use super::{
-    media_item_from_row, AppDatabase, DbError, DbResult, LibraryCatalogSnapshot,
-    LibraryOrderedPage, LibraryTrackDetailRecord, MediaItemRecord,
+    AppDatabase, DbError, DbResult, LibraryCatalogSnapshot, LibraryOrderedPage,
+    LibraryTrackDetailRecord, MediaItemRecord, media_item_from_row,
 };
 use crate::library_catalog::{
-    summary::{CatalogSummary, SummaryAccumulator},
-    LibrarySummaryStatsRecord, TrackFacts,
+    LibraryFolderSummaryRecord, LibrarySummaryStatsRecord, LibraryTrackSummaryRecord, TrackFacts,
+    summary::{CatalogSummary, SummaryAccumulator, folders_for_tracks, stats_for_tracks},
 };
+
+/// One retained revision, shared by catalog, filtered views and groups.
+pub(crate) struct LibraryCatalogCache {
+    projection_revision: i64,
+    pub stats: LibrarySummaryStatsRecord,
+    pub tracks: Vec<LibraryTrackSummaryRecord>,
+    pub folders: Vec<LibraryFolderSummaryRecord>,
+    pub roots: Vec<super::LibraryRootRecord>,
+}
 
 pub(super) struct LibraryPageSummaryCache {
     catalog_revision: i64,
@@ -175,10 +184,9 @@ impl AppDatabase {
         .map_err(|source| DbError::sqlite("read library summary stats", source))
     }
 
-    fn library_track_snapshot_on(
-        conn: &rusqlite::Connection,
-        known: Option<&str>,
-    ) -> DbResult<Option<(String, Vec<TrackFacts>)>> {
+    #[cfg(test)]
+    pub(crate) fn library_tracks_snapshot(&self) -> DbResult<(String, Vec<TrackFacts>)> {
+        let conn = self.read_snapshot("reading library track snapshot")?;
         let revision: i64 = conn
             .query_row(
                 "SELECT revision FROM catalog_revision WHERE id = 1",
@@ -186,36 +194,76 @@ impl AppDatabase {
                 |row| row.get(0),
             )
             .map_err(|source| DbError::sqlite("read library catalog revision", source))?;
-        let revision = revision.to_string();
-        if known == Some(revision.as_str()) {
-            return Ok(None);
-        }
-        let tracks = Self::library_tracks_on(conn, None)?;
-        Ok(Some((revision, tracks)))
-    }
-
-    pub(crate) fn library_tracks_snapshot(&self) -> DbResult<(String, Vec<TrackFacts>)> {
-        let snapshot = {
-            let conn = self.read_snapshot("reading library track snapshot")?;
-            Self::library_track_snapshot_on(&conn, None)?
-        };
-        snapshot.ok_or(DbError::Invariant("missing library catalog snapshot"))
+        let tracks = Self::library_tracks_on(&conn, None)?;
+        Ok((revision.to_string(), tracks))
     }
 
     pub(crate) fn library_catalog_snapshot_if_changed(
         &self,
-        known: Option<&str>,
-    ) -> DbResult<Option<LibraryCatalogSnapshot>> {
+        known: Option<(&str, i64)>,
+    ) -> DbResult<Option<(i64, LibraryCatalogSnapshot)>> {
         let conn = self.read_snapshot("reading library catalog")?;
-        let Some((revision, tracks)) = Self::library_track_snapshot_on(&conn, known)? else {
+        let (revision, projection_revision): (i64, i64) = conn
+            .query_row(
+                "SELECT revision, projection_revision FROM catalog_revision WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|source| DbError::sqlite("read library projection revision", source))?;
+        let revision = revision.to_string();
+        if known == Some((revision.as_str(), projection_revision)) {
             return Ok(None);
-        };
+        }
+        let tracks = Self::library_tracks_on(&conn, None)?;
         let roots = Self::library_roots_on(&conn)?;
-        Ok(Some(LibraryCatalogSnapshot {
-            revision,
+        Ok(Some((
+            projection_revision,
+            LibraryCatalogSnapshot {
+                revision,
+                tracks,
+                roots,
+            },
+        )))
+    }
+
+    pub(crate) fn library_catalog_projection(&self) -> DbResult<Arc<LibraryCatalogCache>> {
+        // Only this path takes the catalog cache mutex. Acquire it before the
+        // reader, never from a writer/summary-cache guard. Serialize misses so
+        // concurrent readers neither duplicate projection nor publish an older
+        // revision over a newer one. Hits read the public/private revision pair;
+        // the private token also covers timestamp and root-only display writes.
+        let mut cache = self
+            .library_catalog_cache
+            .lock()
+            .map_err(|_| DbError::LockPoisoned {
+                context: "reading library catalog cache",
+            })?;
+        let known = cache
+            .as_ref()
+            .map(|cached| (cached.stats.revision.as_str(), cached.projection_revision));
+        let Some((projection_revision, snapshot)) =
+            self.library_catalog_snapshot_if_changed(known)?
+        else {
+            return cache
+                .as_ref()
+                .map(Arc::clone)
+                .ok_or(DbError::Invariant("missing cached library catalog"));
+        };
+        // The snapshot helper has released the SQLite reader before projection.
+        let tracks = snapshot
+            .tracks
+            .into_iter()
+            .map(TrackFacts::into_summary)
+            .collect::<Vec<_>>();
+        let projection = Arc::new(LibraryCatalogCache {
+            projection_revision,
+            stats: stats_for_tracks(&tracks, snapshot.revision),
+            folders: folders_for_tracks(&tracks),
             tracks,
-            roots,
-        }))
+            roots: snapshot.roots,
+        });
+        *cache = Some(Arc::clone(&projection));
+        Ok(projection)
     }
 
     fn library_tracks_on(
@@ -419,6 +467,302 @@ mod revision_tests {
     use crate::application::library::catalog;
 
     #[test]
+    fn default_page_plan_uses_expression_index_and_detects_missing_index() {
+        let db = AppDatabase::in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let plan = |conn: &rusqlite::Connection, sql: &str| {
+            conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([2_i64, 1_i64], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let sql = library_track_rows_sql();
+        let indexed = plan(&conn, &sql);
+        assert!(
+            indexed
+                .iter()
+                .any(|row| row.contains("idx_media_items_library_order")),
+            "{indexed:#?}"
+        );
+        assert!(
+            !indexed.iter().any(|row| row.contains("TEMP B-TREE")),
+            "{indexed:#?}"
+        );
+        conn.execute_batch("DROP INDEX idx_media_items_library_order")
+            .unwrap();
+        let unindexed = plan(&conn, &format!("{sql} -- missing-index control"));
+        assert!(
+            unindexed.iter().any(|row| row.contains("TEMP B-TREE")),
+            "{unindexed:#?}"
+        );
+    }
+
+    #[test]
+    fn default_page_preserves_exact_empty_fallback_full_path_and_sqlite_lower() {
+        let db = AppDatabase::in_memory().unwrap();
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO library_roots(source_path, source_kind, display_name, updated_at)
+                VALUES ('D:/', 'local', 'Music', 1);
+             INSERT INTO media_items(media_id, source_path, source_kind, title, added_at, updated_at)
+                VALUES ('space', 'D:/z/space.flac', 'local', ' ', 1, 1),
+                       ('null', 'D:/a/Z.flac', 'local', NULL, 1, 1),
+                       ('empty', 'D:/b/A.flac', 'local', '', 1, 1),
+                       ('tie-b', 'D:/tie-b.flac', 'local', 'Same', 1, 1),
+                       ('tie-a', 'D:/tie-a.flac', 'local', 'same', 1, 1),
+                       ('upper', 'D:/upper.flac', 'local', 'Ä', 1, 1),
+                       ('lower', 'D:/lower.flac', 'local', 'ä', 1, 1);
+             INSERT INTO library_root_memberships(root_id, media_id, created_at, updated_at)
+                SELECT 1, media_id, 1, 1 FROM media_items;"
+        ).unwrap();
+        let expected = ["space", "null", "empty", "tie-a", "tie-b", "upper", "lower"];
+        let all = catalog::tracks(&db).unwrap();
+        assert_eq!(
+            all.iter()
+                .map(|row| row.media_id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for (offset, expected) in expected.iter().enumerate() {
+            let page = db.library_ordered_page(offset, offset + 1).unwrap();
+            assert_eq!(page.tracks.len(), 1);
+            assert_eq!(&page.tracks[0].media_id, expected);
+            assert_eq!(page.summary.stats.total_count, 7);
+        }
+    }
+
+    fn seed_catalog(db: &AppDatabase) {
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO library_roots(source_path, source_kind, display_name, updated_at)
+                VALUES ('D:/music', 'local', 'Music', 1);
+             INSERT INTO media_items(media_id, source_path, source_kind, title, artist, size_bytes, added_at, updated_at)
+                VALUES ('d:/music/disc.flac', 'D:/music/disc.flac', 'local', 'Disc', 'Other', 100, 1, 1),
+                       ('d:/music/disc.flac::cue::sheet:1', 'D:/music/disc.flac::cue::sheet:1', 'local', 'ΟΣ', 'One / Two', 0, 1, 1),
+                       ('d:/music/disc.flac::cue::sheet:2', 'D:/music/disc.flac::cue::sheet:2', 'local', 'ος encore', 'One / Two', 0, 1, 1);
+             INSERT INTO cue_sheets(cue_id, source_path, encoding, created_at, updated_at)
+                VALUES ('sheet', 'D:/music/disc.cue', 'utf-8', 1, 1);
+             INSERT INTO cue_tracks(media_id, cue_id, track_number, source_path, physical_media_id, start_tick, file_index)
+                VALUES ('d:/music/disc.flac::cue::sheet:1', 'sheet', 1, 'D:/music/disc.flac::cue::sheet:1', 'd:/music/disc.flac', 0, 0),
+                       ('d:/music/disc.flac::cue::sheet:2', 'sheet', 2, 'D:/music/disc.flac::cue::sheet:2', 'd:/music/disc.flac', 75, 0);
+             INSERT INTO library_root_memberships(root_id, media_id, created_at, updated_at)
+                SELECT 1, media_id, 1, 1 FROM media_items;"
+        ).unwrap();
+    }
+
+    #[test]
+    fn concurrent_catalog_reads_share_one_revision_and_invalidate_on_owned_changes() {
+        let db = Arc::new(AppDatabase::in_memory().unwrap());
+        seed_catalog(&db);
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let handles = (0..4)
+            .map(|_| {
+                let db = Arc::clone(&db);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    db.library_catalog_projection().unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        let snapshots = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            snapshots
+                .iter()
+                .all(|snapshot| Arc::ptr_eq(&snapshots[0], snapshot))
+        );
+        let mut previous = Arc::clone(&snapshots[0]);
+        assert_eq!(
+            (previous.stats.total_count, previous.stats.total_size_bytes),
+            (2, 100)
+        );
+        assert_eq!(previous.folders[0].count, 2);
+        for mutation in [
+            "UPDATE media_items SET title = 'changed' WHERE source_path = 'D:/music/disc.flac::cue::sheet:1'",
+            "UPDATE library_roots SET display_name = 'Renamed' WHERE root_id = 1",
+            "INSERT INTO cover_art_cache(cover_art_id, media_id, byte_len, created_at) VALUES ('art', 'd:/music/disc.flac::cue::sheet:2', 1, 1)",
+            "UPDATE cue_tracks SET start_tick = 150 WHERE track_number = 2",
+            "DELETE FROM library_root_memberships WHERE media_id = 'd:/music/disc.flac::cue::sheet:1'",
+        ] {
+            db.conn.lock().unwrap().execute_batch(mutation).unwrap();
+            let current = db.library_catalog_projection().unwrap();
+            assert!(
+                !Arc::ptr_eq(&previous, &current),
+                "mutation did not invalidate: {mutation}"
+            );
+            assert_ne!(previous.stats.revision, current.stats.revision);
+            assert!(Arc::ptr_eq(
+                &current,
+                &db.library_catalog_projection().unwrap()
+            ));
+            previous = current;
+        }
+        assert_eq!(previous.tracks.len(), 1);
+        assert!(previous.tracks[0].has_cover_art);
+        assert_eq!(previous.roots[0].display_name, "Renamed");
+        assert_eq!(snapshots[0].tracks.len(), 2);
+        assert_eq!(snapshots[0].roots[0].display_name, "Music");
+    }
+
+    #[test]
+    fn private_projection_revision_refreshes_fields_without_changing_public_revision() {
+        use crate::library_catalog::*;
+        let db = AppDatabase::in_memory().unwrap();
+        seed_catalog(&db);
+        let before = db.library_catalog_projection().unwrap();
+        let revision = before.stats.revision.clone();
+        let mut previous = Arc::clone(&before);
+        for mutation in [
+            "UPDATE media_items SET updated_at = 2 WHERE source_path = 'D:/music/disc.flac::cue::sheet:2'",
+            "UPDATE library_roots SET updated_at = 2 WHERE root_id = 1",
+            "UPDATE library_roots SET cue_encoding = 'shift-jis' WHERE root_id = 1",
+        ] {
+            db.conn.lock().unwrap().execute_batch(mutation).unwrap();
+            let current = db.library_catalog_projection().unwrap();
+            assert_eq!(current.stats.revision, revision);
+            assert!(current.projection_revision > previous.projection_revision);
+            assert!(!Arc::ptr_eq(&current, &previous));
+            assert!(Arc::ptr_eq(
+                &current,
+                &db.library_catalog_projection().unwrap()
+            ));
+            previous = current;
+        }
+        let snapshot = catalog::catalog_if_changed(&db, None).unwrap().unwrap();
+        assert_eq!(snapshot.roots[0].cue_encoding, "shift-jis");
+        assert_eq!(snapshot.roots[0].updated_at_epoch_secs, 2);
+        assert_eq!(
+            snapshot
+                .tracks
+                .iter()
+                .find(|row| row.media_id.ends_with(":2"))
+                .unwrap()
+                .updated_at_epoch_secs,
+            2
+        );
+        assert!(
+            catalog::catalog_if_changed(&db, Some(&revision))
+                .unwrap()
+                .is_none()
+        );
+        let sort = LibraryTrackViewSort {
+            field: LibraryTrackViewSortField::UpdatedTime,
+            order: LibraryTrackViewSortOrder::Desc,
+        };
+        let view = catalog::view(
+            &db,
+            LibraryTrackViewQuery {
+                queries: Vec::new(),
+                folder_path: None,
+                sort,
+                range: Some(LibraryTrackViewRange { start: 0, end: 1 }),
+                include_media_ids: false,
+            },
+        )
+        .unwrap();
+        assert!(view.rows[0].media_id.ends_with(":2"));
+        assert_eq!(view.rows[0].updated_at_epoch_secs, 2);
+        let groups = catalog::groups(
+            &db,
+            LibraryTrackGroupsQuery {
+                kind: LibraryTrackGroupKind::Artists,
+                queries: Vec::new(),
+                folder_path: None,
+                sort,
+                selected_group_key: Some("Two".into()),
+            },
+        )
+        .unwrap();
+        assert!(groups.rows[0].media_id.ends_with(":2"));
+        assert_eq!(groups.rows[0].updated_at_epoch_secs, 2);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE media_items SET updated_at = updated_at;
+             UPDATE library_roots SET updated_at = updated_at, cue_encoding = cue_encoding;",
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &previous,
+            &db.library_catalog_projection().unwrap()
+        ));
+        assert_eq!(before.roots[0].cue_encoding, "auto");
+        assert!(
+            before
+                .tracks
+                .iter()
+                .all(|row| row.updated_at_epoch_secs == 1)
+        );
+    }
+
+    #[test]
+    fn cached_production_views_preserve_unicode_folder_cue_and_groups() {
+        use crate::library_catalog::*;
+        let db = AppDatabase::in_memory().unwrap();
+        seed_catalog(&db);
+        let before = db.library_catalog_projection().unwrap();
+        let sort = LibraryTrackViewSort {
+            field: LibraryTrackViewSortField::Title,
+            order: LibraryTrackViewSortOrder::Asc,
+        };
+        let view = catalog::view(
+            &db,
+            LibraryTrackViewQuery {
+                queries: vec!["ΟΣ".into()],
+                folder_path: Some("D:/music".into()),
+                sort,
+                range: Some(LibraryTrackViewRange { start: 1, end: 2 }),
+                include_media_ids: true,
+            },
+        )
+        .unwrap();
+        assert_eq!((view.total_count, view.total_size_bytes), (2, 100));
+        assert_eq!(
+            (view.library_total_count, view.library_total_size_bytes),
+            (2, 100)
+        );
+        assert_eq!(view.rows[0].media_id, "d:/music/disc.flac::cue::sheet:2");
+        assert_eq!(
+            view.media_ids.unwrap(),
+            [
+                "d:/music/disc.flac::cue::sheet:1",
+                "d:/music/disc.flac::cue::sheet:2"
+            ]
+        );
+        let groups = catalog::groups(
+            &db,
+            LibraryTrackGroupsQuery {
+                kind: LibraryTrackGroupKind::Artists,
+                queries: vec!["ΟΣ".into()],
+                folder_path: Some("D:/music".into()),
+                sort,
+                selected_group_key: Some("Two".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!((groups.total_count, groups.total_size_bytes), (2, 100));
+        assert_eq!(groups.rows.len(), 2);
+        assert_eq!(groups.groups.len(), 2);
+        assert!(Arc::ptr_eq(
+            &before,
+            &db.library_catalog_projection().unwrap()
+        ));
+        assert!(
+            catalog::catalog_if_changed(&db, Some(&before.stats.revision))
+                .unwrap()
+                .is_none()
+        );
+        assert!(Arc::ptr_eq(
+            &before,
+            &db.library_catalog_projection().unwrap()
+        ));
+    }
+
+    #[test]
     fn library_query_preserves_sqlite_source_and_operation_context() {
         let db = AppDatabase::in_memory().unwrap();
         db.conn
@@ -569,15 +913,17 @@ mod library_query_baseline_tests {
 
     #[cfg(windows)]
     fn process_peak_working_set_bytes() -> Option<u64> {
-        use std::mem::{size_of, zeroed};
+        use std::mem::size_of;
         use windows_sys::Win32::System::ProcessStatus::{
             GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
         };
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
         // SAFETY: the counter buffer is zero-initialized and cb is set to its exact size.
-        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
-        counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
         // SAFETY: GetCurrentProcess returns this process's pseudo-handle and counters is writable.
         let succeeded = unsafe {
             GetProcessMemoryInfo(

@@ -1,12 +1,12 @@
 //! Application-owned AB supervision. Audio seeks still have one command-thread
 //! admission path; a lap never becomes a user transport intent or a history row.
 
-use super::{queue_preload, PlaybackService, PlaybackSnapshot};
-use crate::application::{changes::Domain, state::AppState, state_view, AppError, AppServices};
+use super::{PlaybackService, PlaybackSnapshot, queue_preload};
+use crate::application::{AppError, AppServices, changes::Domain, state::AppState, state_view};
 use crate::player::{AbLoopError, AudioPlayer, PlayerState};
 use parking_lot::Mutex;
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -224,10 +224,8 @@ fn supervise_tick(state: &Arc<AppState>, now: Instant, natural_end: bool) -> boo
                 return true;
             } else {
                 drop(pending);
-                if at_end {
-                    if let Err(error) = player.play() {
-                        fail_loop(state, &mut player, error);
-                    }
+                if at_end && let Err(error) = player.play() {
+                    fail_loop(state, &mut player, error);
                 }
                 let after = player.ab_loop_snapshot();
                 publish_state(state, &after);

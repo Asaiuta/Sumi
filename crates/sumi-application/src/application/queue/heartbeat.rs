@@ -1,10 +1,10 @@
 //! Account-owned heartbeat queue, independent of shuffle.
 use super::QueueService;
 use crate::application::{
+    AppError,
     changes::Domain,
     jobs::Ticket,
-    ncm::{heartbeat, queue_resolver, NcmRequestRunner},
-    AppError,
+    ncm::{NcmRequestRunner, heartbeat, queue_resolver},
 };
 use std::sync::atomic::Ordering;
 
@@ -102,7 +102,7 @@ mod tests {
     use crate::application::catalog::CatalogTrack;
     use crate::{
         app_database::NcmAccountUpsert,
-        application::{playback::queue_order, AppOptions, AppRuntime},
+        application::{AppOptions, AppRuntime, playback::queue_order},
     };
 
     #[test]
@@ -190,13 +190,14 @@ mod tests {
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert!(app
-            .queue()
-            .entries()
-            .unwrap()
-            .blocking_result()
-            .unwrap()
-            .is_empty());
+        assert!(
+            app.queue()
+                .entries()
+                .unwrap()
+                .blocking_result()
+                .unwrap()
+                .is_empty()
+        );
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

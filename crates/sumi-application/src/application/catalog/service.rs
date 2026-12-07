@@ -1,9 +1,10 @@
 use super::{
-    catalog_error, CatalogCollectionPage, CatalogError, CatalogKind, CatalogPage,
-    CatalogPageRequest, CatalogPosition, CatalogQuery, CollectionContinuation, CollectionQuery,
-    Continuation, Provider, ResolvedCatalogStream,
+    CatalogCollectionPage, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest,
+    CatalogPosition, CatalogQuery, CollectionContinuation, CollectionQuery, Continuation, Provider,
+    ResolvedCatalogStream, catalog_error,
 };
 use crate::application::{
+    AppError, AppServices,
     jobs::{Cancellation, Ticket},
     providers::{
         http,
@@ -13,7 +14,6 @@ use crate::application::{
         },
         qq,
     },
-    AppError, AppServices,
 };
 use crate::track_metadata::ProviderTrackMetadata;
 use reqwest::{Client, Method};
@@ -443,14 +443,18 @@ mod tests {
         let (headers, body) = request.split_once("\r\n\r\n").unwrap();
 
         assert!(page.entries.is_empty());
-        assert!(headers
-            .lines()
-            .next()
-            .unwrap()
-            .contains(&format!("sign={}", qq::sign(body.as_bytes()))));
-        assert!(headers
-            .to_ascii_lowercase()
-            .contains("cookie: tmelogintype=-1;"));
+        assert!(
+            headers
+                .lines()
+                .next()
+                .unwrap()
+                .contains(&format!("sign={}", qq::sign(body.as_bytes())))
+        );
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("cookie: tmelogintype=-1;")
+        );
         let payload: Value = serde_json::from_str(body).unwrap();
         assert_eq!(payload["comm"]["cv"], "1003006");
         assert_eq!(payload["comm"]["tmeAppID"], "qqmusiclight");

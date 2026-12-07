@@ -80,8 +80,8 @@ fn finish_library_folder_summaries(
     folders
 }
 
-pub(crate) fn folders_for_tracks(
-    tracks: &[LibraryTrackSummaryRecord],
+pub(crate) fn folders_for_tracks<'a>(
+    tracks: impl IntoIterator<Item = &'a LibraryTrackSummaryRecord>,
 ) -> Vec<LibraryFolderSummaryRecord> {
     let mut folders = HashMap::new();
     for track in tracks {
@@ -96,10 +96,12 @@ pub(crate) fn folders_for_tracks(
     finish_library_folder_summaries(folders)
 }
 
-pub(super) fn unique_media_size_bytes(tracks: &[LibraryTrackSummaryRecord]) -> u64 {
-    let mut assets = HashSet::with_capacity(tracks.len());
+pub(super) fn unique_media_size_bytes<'a>(
+    tracks: impl IntoIterator<Item = &'a LibraryTrackSummaryRecord>,
+) -> u64 {
+    let mut assets = HashSet::new();
     tracks
-        .iter()
+        .into_iter()
         .filter_map(|track| {
             // Stored media IDs already normalize path prefixes, separators and case.
             let asset_id = track

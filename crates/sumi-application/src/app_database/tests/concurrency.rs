@@ -65,11 +65,12 @@ fn wal_reader_keeps_snapshot_without_blocking_writer() {
         drop(writer);
         assert_eq!(completed.unwrap().unwrap().len(), 2);
     });
-    assert!(db
-        .read_snapshot("read only")
-        .unwrap()
-        .execute("DELETE FROM media_items", [])
-        .is_err());
+    assert!(
+        db.read_snapshot("read only")
+            .unwrap()
+            .execute("DELETE FROM media_items", [])
+            .is_err()
+    );
     drop(db);
     fs::remove_dir_all(root).unwrap();
 }
@@ -83,8 +84,9 @@ fn scan_filesystem_validation_leaves_database_available() {
         let db_ref = &db;
         let scan = scope.spawn(move || {
             let metadata = TrackMetadata::default();
-            db_ref.record_local_scan_metadata_batch_checked(
+            db_ref.record_local_scan_metadata_batch_checked_with_cover_cleanup(
                 &[input("scanned.wav", &metadata)],
+                &[],
                 || {
                     started.send(()).unwrap();
                     proceed.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -164,9 +166,11 @@ fn scan_cannot_publish_old_tags_after_file_saved_but_index_failed() {
         });
         start.recv_timeout(Duration::from_secs(3)).unwrap();
         let scan = scope.spawn(|| {
-            db.record_local_scan_metadata_batch_checked(&[input(&source, &metadata)], || {
-                original.version.verify(&path)
-            })
+            db.record_local_scan_metadata_batch_checked_with_cover_cleanup(
+                &[input(&source, &metadata)],
+                &[],
+                || original.version.verify(&path),
+            )
         });
         release.send(()).unwrap();
         assert!(

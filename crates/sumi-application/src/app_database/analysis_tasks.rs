@@ -1,7 +1,7 @@
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 use super::{
-    bool_to_sqlite, AppDatabase, DbError, DbResult, LibraryRootScanStatus, StoredAnalysisTask,
+    AppDatabase, DbError, DbResult, LibraryRootScanStatus, StoredAnalysisTask, bool_to_sqlite,
 };
 
 fn analysis_task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAnalysisTask> {
@@ -140,20 +140,18 @@ impl AppDatabase {
             let mut stmt = conn.prepare(query_filtered).map_err(|source| {
                 DbError::sqlite("prepare filtered analysis tasks query", source)
             })?;
-            let rows = stmt
-                .query_map(params![task_type, limit as i64], analysis_task_from_row)
+
+            stmt.query_map(params![task_type, limit as i64], analysis_task_from_row)
                 .map_err(|source| DbError::sqlite("query filtered analysis tasks", source))?
-                .collect::<Result<Vec<_>, _>>();
-            rows
+                .collect::<Result<Vec<_>, _>>()
         } else {
             let mut stmt = conn
                 .prepare(query_all)
                 .map_err(|source| DbError::sqlite("prepare analysis tasks query", source))?;
-            let rows = stmt
-                .query_map(params![limit as i64], analysis_task_from_row)
+
+            stmt.query_map(params![limit as i64], analysis_task_from_row)
                 .map_err(|source| DbError::sqlite("query analysis tasks", source))?
-                .collect::<Result<Vec<_>, _>>();
-            rows
+                .collect::<Result<Vec<_>, _>>()
         };
 
         rows.map_err(|source| DbError::sqlite("decode analysis tasks", source))

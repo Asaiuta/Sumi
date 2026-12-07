@@ -1,5 +1,5 @@
-use crate::application::transfer_client::{host as normalized_host, https as secure_https};
 use crate::application::AppError;
+use crate::application::transfer_client::{host as normalized_host, https as secure_https};
 use reqwest::Url;
 
 #[derive(Clone, Copy)]

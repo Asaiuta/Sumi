@@ -95,7 +95,8 @@ impl From<sumi_ncm_api::NcmApiError> for AppError {
             } => Self::Upstream(format!(
                 "NCM request rejected (HTTP {http_status}, code {api_code:?}): {message}"
             )),
-            NcmApiError::Transport(_)
+            NcmApiError::ResponseTooLarge { .. }
+            | NcmApiError::Transport(_)
             | NcmApiError::Decode(_)
             | NcmApiError::ResponseDecode { .. }
             | NcmApiError::Crypto(_)

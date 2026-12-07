@@ -1,4 +1,4 @@
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 
 use super::library_memberships::{
@@ -7,8 +7,8 @@ use super::library_memberships::{
 use super::media_items::{
     ensure_media_identity_in_conn, record_media_metadata_with_scan_info_in_conn,
 };
-use super::{media_id_for_path, now_epoch_secs_i64, AppDatabase, DbError, MediaMetadataScanInput};
-use crate::cue_sheet::{virtual_source_path, CueSheet};
+use super::{AppDatabase, DbError, MediaMetadataScanInput, media_id_for_path, now_epoch_secs_i64};
+use crate::cue_sheet::{CueSheet, virtual_source_path};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CueSheetError {

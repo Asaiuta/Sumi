@@ -1,6 +1,6 @@
 use super::{
-    types::MAX_NORMALIZED_PAGE_SIZE, CatalogCollection, CatalogEntry, CatalogError, CatalogId,
-    CatalogKind, CollectionId, CollectionKind,
+    CatalogCollection, CatalogEntry, CatalogError, CatalogId, CatalogKind, CollectionId,
+    CollectionKind, types::MAX_NORMALIZED_PAGE_SIZE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

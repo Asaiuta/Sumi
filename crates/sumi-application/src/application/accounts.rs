@@ -1,15 +1,15 @@
 //! Ordered account identity and bounded provider enrichment.
 pub mod login;
 
-use super::{changes::Domain, jobs::Ticket, state::AppState, AppError, AppServices};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket, state::AppState};
 use crate::app_database::{NcmAccountError, NcmAccountRecord, NcmAccountUpsert};
 use serde::Serialize;
 use std::{
     future::Future,
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
-use sumi_ncm_api::{merge_login_cookie, NcmApiClient, NcmQuery};
+use sumi_ncm_api::{NcmApiClient, NcmQuery, merge_login_cookie};
 
 // Credentials remain internal even for clients which never serialize the DTO.
 #[derive(Clone, Debug, Serialize)]
@@ -282,11 +282,10 @@ impl AccountService {
                         profile.vip_type, profile.level,
                     ).map_err(AppError::from)?.is_some();
                 }
-                if update.signed_in {
-                    if let Some(user_id) = account_id {
+                if update.signed_in
+                    && let Some(user_id) = account_id {
                         changed |= commit.app_db.mark_ncm_account_signed_in(user_id).map_err(AppError::from)?.is_some();
                     }
-                }
                 if changed { commit.changes.publish(&[Domain::Accounts]); }
                 snapshot(&commit)
             }).await?.result().await
@@ -429,10 +428,9 @@ async fn request_update(
                 });
             };
             if profile.user_id != account.user_id {
-                return Ok(RemoteUpdate {
-                    expired: true,
-                    ..Default::default()
-                });
+                return Err(AppError::Conflict(
+                    "NCM profile belongs to another account".into(),
+                ));
             }
             let renewal_attempted = matches!(action, RemoteAction::Refresh { renew: true });
             let cookie = if renewal_attempted {
@@ -595,13 +593,15 @@ mod tests {
                 .len(),
             1
         );
-        assert!(state
-            .app_db
-            .get_queue_snapshot()
-            .unwrap()
-            .unwrap()
-            .current_entry_id
-            .is_none());
+        assert!(
+            state
+                .app_db
+                .get_queue_snapshot()
+                .unwrap()
+                .unwrap()
+                .current_entry_id
+                .is_none()
+        );
         drop(state);
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
@@ -652,9 +652,11 @@ mod tests {
         let snapshot = accounts.snapshot().unwrap().blocking_result().unwrap();
         assert_eq!(snapshot.active_user_id, Some(42));
         assert!(snapshot.accounts[0].nickname.is_none());
-        assert!(!serde_json::to_string(&snapshot)
-            .unwrap()
-            .contains("local-fixture"));
+        assert!(
+            !serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("local-fixture")
+        );
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }

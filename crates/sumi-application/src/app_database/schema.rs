@@ -1,7 +1,8 @@
-use super::{credentials, DbError, DbResult};
+use super::{DbError, DbResult, credentials};
 use rusqlite::Connection;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub(super) const V5_SCHEMA_VERSION: i64 = 5;
 pub(super) const V4_SCHEMA_VERSION: i64 = 4;
 const V3_SCHEMA_VERSION: i64 = 3;
 const CURRENT_SCHEMA_SQL: &str = include_str!("schema.sql");
@@ -75,16 +76,19 @@ pub(super) fn initialize(connection: &Connection) -> DbResult<()> {
         V3_SCHEMA_VERSION => {
             migrate_v3_to_v4(connection)?;
         }
-        V4_SCHEMA_VERSION | 0 => {}
+        V4_SCHEMA_VERSION | V5_SCHEMA_VERSION | 0 => {}
         _ => {
             return Err(DbError::Invariant(
                 "unsupported app database schema version",
-            ))
+            ));
         }
     }
     if version != 0 {
-        credentials::migrate_v4(connection)?;
-        return credentials::finish_migration(connection);
+        if version < V5_SCHEMA_VERSION {
+            credentials::migrate_v4(connection)?;
+        }
+        credentials::finish_migration(connection)?;
+        return migrate_v5_to_v6(connection);
     }
 
     let has_existing_objects = connection
@@ -116,6 +120,42 @@ pub(super) fn initialize(connection: &Connection) -> DbResult<()> {
 
     Ok(())
 }
+const LIBRARY_ORDER_V6_SQL: &str = "CREATE INDEX idx_media_items_library_order
+    ON media_items(lower(COALESCE(NULLIF(title, ''), source_path)), media_id);";
+
+const CATALOG_PROJECTION_TRIGGERS_V6_SQL: &str = r#"CREATE TRIGGER catalog_projection_media_timestamp AFTER UPDATE OF updated_at ON media_items
+WHEN OLD.updated_at IS NOT NEW.updated_at
+BEGIN
+    UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER catalog_projection_root_fields AFTER UPDATE OF updated_at, cue_encoding ON library_roots
+WHEN OLD.updated_at IS NOT NEW.updated_at OR OLD.cue_encoding IS NOT NEW.cue_encoding
+BEGIN
+    UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
+END;"#;
+
+fn migrate_v5_to_v6(connection: &Connection) -> DbResult<()> {
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| DbError::sqlite("begin app database v5-to-v6 migration", error))?;
+    transaction
+        .execute_batch("ALTER TABLE catalog_revision ADD COLUMN projection_revision INTEGER NOT NULL DEFAULT 0")
+        .map_err(|error| DbError::sqlite("add private catalog projection revision", error))?;
+    transaction
+        .execute_batch(CATALOG_PROJECTION_TRIGGERS_V6_SQL)
+        .map_err(|error| DbError::sqlite("install private catalog projection triggers", error))?;
+    transaction
+        .execute_batch(LIBRARY_ORDER_V6_SQL)
+        .map_err(|error| DbError::sqlite("create library default order index", error))?;
+    transaction
+        .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
+        .map_err(|error| DbError::sqlite("update app database schema version", error))?;
+    transaction
+        .commit()
+        .map_err(|error| DbError::sqlite("commit app database v5-to-v6 migration", error))
+}
+
 fn migrate_v2_to_v3(connection: &Connection) -> DbResult<()> {
     let transaction = connection
         .unchecked_transaction()
@@ -159,9 +199,17 @@ fn migrate_v3_to_v4(connection: &Connection) -> DbResult<()> {
         .map_err(|error| DbError::sqlite("commit app database v3-to-v4 migration", error))
 }
 
+pub(super) fn register_collation(connection: &Connection) -> DbResult<()> {
+    connection
+        .create_collation("MEDIA_PATH", |left, right| {
+            super::media_id_for_path(left).cmp(&super::media_id_for_path(right))
+        })
+        .map_err(|error| DbError::sqlite("register media path collation", error))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{initialize, CURRENT_SCHEMA_VERSION};
+    use super::{CURRENT_SCHEMA_VERSION, initialize};
     use crate::app_database::DbError;
     use rusqlite::Connection;
 
@@ -176,7 +224,10 @@ mod tests {
                 "password_ciphertext BLOB CHECK (password_ciphertext IS NULL OR typeof(password_ciphertext) = 'blob')",
                 "password TEXT",
             )
-            .replace("PRAGMA user_version = 5", "PRAGMA user_version = 4");
+            .replace(super::LIBRARY_ORDER_V6_SQL, "")
+            .replace(super::CATALOG_PROJECTION_TRIGGERS_V6_SQL, "")
+            .replace(", projection_revision INTEGER NOT NULL DEFAULT 0", "")
+            .replace("PRAGMA user_version = 6", "PRAGMA user_version = 4");
         connection.execute_batch(&schema).unwrap();
     }
 
@@ -192,6 +243,7 @@ mod tests {
             .unwrap();
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
         for (table, column) in [
+            ("catalog_revision", "projection_revision"),
             ("library_roots", "source_key"),
             ("library_roots", "cue_encoding"),
             ("playback_queue_entries", "source_identity"),
@@ -229,6 +281,9 @@ mod tests {
             ("trigger", "catalog_cue_tracks_delete", true),
             ("trigger", "catalog_cue_tracks_insert", true),
             ("trigger", "catalog_cue_tracks_update", true),
+            ("trigger", "catalog_projection_media_timestamp", true),
+            ("trigger", "catalog_projection_root_fields", true),
+            ("index", "idx_media_items_library_order", true),
             ("index", "idx_playback_queue_entries_queue_shuffle", true),
             ("index", "idx_playback_queue_entries_queue_media", true),
             ("index", "idx_playback_queue_entries_queue_track", true),
@@ -462,6 +517,12 @@ mod tests {
 
         // Simulate interruption after the schema transaction and before cleanup.
         super::credentials::migrate_v4(&connection).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
         drop(connection);
         let database = AppDatabase::open(&path).unwrap();
         assert_eq!(
@@ -471,6 +532,15 @@ mod tests {
         let source = database.load_primary_webdav_source().unwrap().unwrap();
         assert_eq!(source.password.as_deref(), Some(PASSWORD));
         let raw = Connection::open(&path).unwrap();
+        assert_eq!(
+            raw.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+        let index_exists: bool = raw.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_media_items_library_order')", [], |row| row.get(0),
+        ).unwrap();
+        assert!(index_exists);
         let protected: (Vec<u8>, Vec<u8>) = raw
             .query_row(
                 "SELECT cookie_ciphertext, password_ciphertext FROM ncm_accounts, webdav_sources",
@@ -503,6 +573,114 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v5_library_order_index_without_changing_data_or_revision() {
+        let connection = Connection::open_in_memory().unwrap();
+        initialize(&connection).unwrap();
+        connection.execute_batch(
+            "DROP TRIGGER catalog_projection_media_timestamp;
+             DROP TRIGGER catalog_projection_root_fields;
+             ALTER TABLE catalog_revision DROP COLUMN projection_revision;
+             DROP INDEX idx_media_items_library_order;
+             INSERT INTO media_items(media_id, source_path, source_kind, title, added_at, updated_at)
+                 VALUES ('kept', 'D:/Music/Ä.flac', 'local', '', 1, 1);
+             UPDATE catalog_revision SET revision = 77 WHERE id = 1;
+             PRAGMA user_version = 5;"
+        ).unwrap();
+        initialize(&connection).unwrap();
+        initialize(&connection).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+        let stored: (String, String, i64) = connection
+            .query_row(
+                "SELECT source_path, title, (SELECT revision FROM catalog_revision WHERE id = 1)
+             FROM media_items WHERE media_id = 'kept'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("D:/Music/Ä.flac".into(), "".into(), 77));
+        let upgraded_index: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'idx_media_items_library_order'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let fresh = Connection::open_in_memory().unwrap();
+        initialize(&fresh).unwrap();
+        let fresh_index: String = fresh
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'idx_media_items_library_order'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(upgraded_index, fresh_index);
+        let projection_schema = |conn: &Connection| {
+            conn.prepare("SELECT name, sql FROM sqlite_master WHERE name IN ('catalog_revision', 'catalog_projection_media_timestamp', 'catalog_projection_root_fields') ORDER BY name")
+                .unwrap().query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(projection_schema(&connection), projection_schema(&fresh));
+        let private_revision: i64 = connection
+            .query_row(
+                "SELECT projection_revision FROM catalog_revision WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(private_revision, 0);
+    }
+
+    #[test]
+    fn failed_v6_index_migration_keeps_v5_and_can_retry() {
+        let connection = Connection::open_in_memory().unwrap();
+        initialize(&connection).unwrap();
+        connection
+            .execute_batch(
+                "DROP TRIGGER catalog_projection_media_timestamp;
+             DROP TRIGGER catalog_projection_root_fields;
+             ALTER TABLE catalog_revision DROP COLUMN projection_revision;
+             DROP INDEX idx_media_items_library_order;
+             CREATE TABLE idx_media_items_library_order(blocker INTEGER);
+             PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        assert!(initialize(&connection).is_err());
+        let private_column_exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('catalog_revision') WHERE name = 'projection_revision')", [], |row| row.get(0),
+        ).unwrap();
+        assert!(
+            !private_column_exists,
+            "failed v6 migration must roll back its column and triggers"
+        );
+        let private_trigger_exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'catalog_projection_media_timestamp')", [], |row| row.get(0),
+        ).unwrap();
+        assert!(!private_trigger_exists);
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
+        connection
+            .execute_batch("DROP TABLE idx_media_items_library_order")
+            .unwrap();
+        initialize(&connection).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+    }
+
+    #[test]
     fn rejects_an_existing_unversioned_database() {
         let connection = Connection::open_in_memory().unwrap();
         connection
@@ -531,12 +709,4 @@ mod tests {
             DbError::Invariant("unsupported app database schema version")
         ));
     }
-}
-
-pub(super) fn register_collation(connection: &Connection) -> DbResult<()> {
-    connection
-        .create_collation("MEDIA_PATH", |left, right| {
-            super::media_id_for_path(left).cmp(&super::media_id_for_path(right))
-        })
-        .map_err(|error| DbError::sqlite("register media path collation", error))
 }

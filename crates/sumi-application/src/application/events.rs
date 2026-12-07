@@ -1,7 +1,7 @@
 //! Sole engine-event reader and playback side effects, independent of subscribers.
 use super::state_view::{capture_player_state, enrich_player_state};
+use super::{AppError, state::AppState};
 use super::{changes::Domain, messages::Event};
-use super::{state::AppState, AppError};
 use crate::player::{
     EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_OUTPUT_CHANGED,
     EVENT_PLAYBACK_ENDED, EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED,
@@ -9,7 +9,7 @@ use crate::player::{
     EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
 };
 use std::{
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use tokio::time::interval;
@@ -443,9 +443,11 @@ mod tests {
                 .is_err()
         );
         assert!(shared.gapless_swap_pending());
-        assert!(shared
-            .begin_preload("following.wav".into(), Some(8))
-            .is_err());
+        assert!(
+            shared
+                .begin_preload("following.wav".into(), Some(8))
+                .is_err()
+        );
         // A replacement load invalidates the queued completion before control resumes.
         shared
             .loading
@@ -469,7 +471,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_after_callback_swap_still_publishes_the_promoted_track() {
         use crate::application::test_support::{
-            render_across_track_end, stage_ready_gapless_preload, STAGED_NEXT_SAMPLE,
+            STAGED_NEXT_SAMPLE, render_across_track_end, stage_ready_gapless_preload,
         };
         let root =
             std::env::temp_dir().join(format!("sumi-gapless-cancel-{}", rand::random::<u64>()));
@@ -512,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn track_change_without_a_swap_leaves_the_staged_preload_swappable() {
         use crate::application::test_support::{
-            render_across_track_end, stage_ready_gapless_preload, STAGED_NEXT_SAMPLE,
+            STAGED_NEXT_SAMPLE, render_across_track_end, stage_ready_gapless_preload,
         };
         let root =
             std::env::temp_dir().join(format!("sumi-gapless-no-swap-{}", rand::random::<u64>()));
@@ -594,9 +596,11 @@ mod tests {
                 .current_entry_id,
             Some(entries[1].entry_id)
         );
-        assert!(shared
-            .begin_preload("following.wav".into(), Some(8))
-            .is_ok());
+        assert!(
+            shared
+                .begin_preload("following.wav".into(), Some(8))
+                .is_ok()
+        );
         drop(state);
         std::fs::remove_dir_all(root).unwrap();
     }

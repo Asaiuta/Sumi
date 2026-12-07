@@ -2,11 +2,11 @@
 use super::common::first_normalized_text as first_resource_text;
 
 use super::super::{
+    CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest, CollectionId,
+    CollectionKind, CollectionReference, Provider,
     kugou_variants::{KugouVariant, KugouVariants},
     pagination::ParsedCatalogPage,
     types::{CatalogCollection, CatalogTrack},
-    CatalogEntry, CatalogError, CatalogKind, CatalogPage, CatalogPageRequest, CollectionId,
-    CollectionKind, CollectionReference, Provider,
 };
 use super::common::{
     charge_candidate, ensure_raw_page_budget, first_count, first_native_id, first_number,
@@ -15,8 +15,8 @@ use super::common::{
     split_artist_text,
 };
 use crate::{
-    track_metadata::{KugouQuality, ProviderTrackMetadata},
     TrackId,
+    track_metadata::{KugouQuality, ProviderTrackMetadata},
 };
 use serde_json::Value;
 use std::collections::HashSet;

@@ -1,23 +1,23 @@
+use super::PlaybackSnapshot;
 use super::lifecycle::append_playback_history_and_emit;
 use super::ncm_scrobble::begin_ncm_scrobble_session;
 use super::queue_order::{emit_queue_updated_from_shared, sync_queue_snapshot_from_shared};
 use super::queue_source::schedule_online_entry;
 use super::source_access::{
-    resolve_cue_media_source, resolve_media_source, resolve_public_media_source,
-    resolve_queue_media_source, ResolvedMediaSource,
+    ResolvedMediaSource, resolve_cue_media_source, resolve_media_source,
+    resolve_public_media_source, resolve_queue_media_source,
 };
-use super::PlaybackSnapshot;
 use crate::app_database::{QueueEntryRecord, QueueEntryStatus};
 use crate::application::state_view::{
-    capture_player_state, enrich_player_state, playback_runtime_snapshot, RawPlaybackSnapshot,
+    RawPlaybackSnapshot, capture_player_state, enrich_player_state, playback_runtime_snapshot,
 };
-use crate::application::{state::AppState, AppError};
+use crate::application::{AppError, state::AppState};
 use crate::player::{
-    pending_promotion_readiness, PendingPromotionReadiness, PlayerState, SharedState,
-    OUTCOME_ABANDONED, OUTCOME_ACTIVATED,
+    OUTCOME_ABANDONED, OUTCOME_ACTIVATED, PendingPromotionReadiness, PlayerState, SharedState,
+    pending_promotion_readiness,
 };
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// Upper bound on waiting for a preload before falling back to a cold load.
@@ -229,7 +229,12 @@ pub(crate) async fn wait_for_manual_promote(
         receipt,
     } = request;
     let deadline = async {
-        tokio::time::sleep(MANUAL_NEXT_PROMOTE_WAIT).await;
+        let fade_grace = if shared.fade.enabled() && shared.state.load() == PlayerState::Playing {
+            Duration::from_millis(u64::from(shared.fade.duration_ms()))
+        } else {
+            Duration::ZERO
+        };
+        tokio::time::sleep(MANUAL_NEXT_PROMOTE_WAIT + fade_grace).await;
         let owned = data.clone();
         let shared = shared.clone();
         data.control
@@ -369,18 +374,17 @@ pub(crate) fn publish_gapless_swap_for_playback(
     let manual = publication.manual;
 
     let mut status_error = None;
-    if let Some(entry_id) = previous_entry_id {
-        if let Err(error) =
+    if let Some(entry_id) = previous_entry_id
+        && let Err(error) =
             data.app_db
                 .mark_queue_entry_status("active", entry_id, QueueEntryStatus::Played)
-        {
-            status_error = Some(error);
-        }
+    {
+        status_error = Some(error);
     }
-    if let Some(entry_id) = next_entry_id {
-        if let Err(error) = data.app_db.mark_queue_entry_playing("active", entry_id) {
-            status_error.get_or_insert(error);
-        }
+    if let Some(entry_id) = next_entry_id
+        && let Err(error) = data.app_db.mark_queue_entry_playing("active", entry_id)
+    {
+        status_error.get_or_insert(error);
     }
     sync_queue_snapshot_from_shared(data, shared);
     publication.complete();
@@ -389,12 +393,11 @@ pub(crate) fn publish_gapless_swap_for_playback(
         return Err(AppError::Database(error));
     }
     drop(publication);
-    if manual {
-        if let Some(entry_id) = next_entry_id {
-            if let Some(entry) = data.app_db.queue_entry_by_id("active", entry_id)? {
-                finish_promoted_queue_entry_for_playback(data, entry)?;
-            }
-        }
+    if manual
+        && let Some(entry_id) = next_entry_id
+        && let Some(entry) = data.app_db.queue_entry_by_id("active", entry_id)?
+    {
+        finish_promoted_queue_entry_for_playback(data, entry)?;
     }
     Ok(GaplessPublication::Committed)
 }
@@ -449,31 +452,30 @@ pub(crate) fn commit_manual_next_for_playback(
         .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
 
     let (_, phase) = shared.preload_claim_snapshot();
-    if promote_outcome == ManualPromoteOutcome::Activated
+    if (promote_outcome == ManualPromoteOutcome::Activated
         || matches!(
             phase,
             crate::player::PreloadClaimPhase::InstalledNatural
                 | crate::player::PreloadClaimPhase::InstalledManual
-        )
+        ))
+        && let Some(phase_generation) = shared.gapless_swap_generation()
     {
-        if let Some(phase_generation) = shared.gapless_swap_generation() {
-            match publish_gapless_swap_for_playback(
-                data,
-                shared,
-                load_generation,
-                phase_generation,
-                Some((
-                    current.source.require_path().map_err(AppError::Failed)?,
-                    current.entry_id,
-                )),
-            )? {
-                GaplessPublication::Committed | GaplessPublication::AlreadyCommitted => {
-                    let raw = capture_player_state(&data.player.lock());
-                    let snapshot = enrich_player_state(data, raw);
-                    return Ok(ManualNextCommit::Preloaded(snapshot));
-                }
-                GaplessPublication::NotReady => {}
+        match publish_gapless_swap_for_playback(
+            data,
+            shared,
+            load_generation,
+            phase_generation,
+            Some((
+                current.source.require_path().map_err(AppError::Failed)?,
+                current.entry_id,
+            )),
+        )? {
+            GaplessPublication::Committed | GaplessPublication::AlreadyCommitted => {
+                let raw = capture_player_state(&data.player.lock());
+                let snapshot = enrich_player_state(data, raw);
+                return Ok(ManualNextCommit::Preloaded(snapshot));
             }
+            GaplessPublication::NotReady => {}
         }
     }
 

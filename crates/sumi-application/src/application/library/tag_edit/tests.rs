@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     app_database::{LibraryRootScanStatus, LibraryRootSourceKind},
-    application::{playback::LoadTrack, AppOptions, AppRuntime, AppServices},
+    application::{AppOptions, AppRuntime, AppServices, playback::LoadTrack},
     decoder::TrackMetadata,
 };
 use std::{
@@ -168,19 +168,23 @@ fn batch_preserves_identity_rejects_conflict_and_authoritatively_clears_database
         .unwrap()
         .blocking_result()
         .unwrap();
-    assert!(media
-        .iter()
-        .find(|m| m.media_id == fixture.ids[0])
-        .unwrap()
-        .title
-        .is_none());
-    assert!(fixture
-        .app
-        .library()
-        .read_tags("unknown".into())
-        .unwrap()
-        .blocking_result()
-        .is_err());
+    assert!(
+        media
+            .iter()
+            .find(|m| m.media_id == fixture.ids[0])
+            .unwrap()
+            .title
+            .is_none()
+    );
+    assert!(
+        fixture
+            .app
+            .library()
+            .read_tags("unknown".into())
+            .unwrap()
+            .blocking_result()
+            .is_err()
+    );
     assert_eq!(
         fs::read_dir(fixture.files[0].parent().unwrap())
             .unwrap()
@@ -194,11 +198,13 @@ fn duplicate_and_cancelled_batches_never_touch_files() {
     let fixture = Fixture::new();
     let edit = fixture.edit(0, "new");
     let before = fs::read(&fixture.files[0]).unwrap();
-    assert!(fixture
-        .app
-        .library()
-        .save_tags(vec![edit.clone(), edit.clone()], Cancellation::default())
-        .is_err());
+    assert!(
+        fixture
+            .app
+            .library()
+            .save_tags(vec![edit.clone(), edit.clone()], Cancellation::default())
+            .is_err()
+    );
     let cancel = Cancellation::default();
     cancel.cancel();
     let results = fixture
@@ -239,13 +245,15 @@ fn canonical_paths_work_but_revoked_and_outside_roots_never_write() {
             [fixture.dir.join("data").to_string_lossy()],
         )
         .unwrap();
-    assert!(fixture
-        .app
-        .library()
-        .read_tags(fixture.ids[0].clone())
-        .unwrap()
-        .blocking_result()
-        .is_err());
+    assert!(
+        fixture
+            .app
+            .library()
+            .read_tags(fixture.ids[0].clone())
+            .unwrap()
+            .blocking_result()
+            .is_err()
+    );
     connection
         .execute("DELETE FROM library_root_memberships", [])
         .unwrap();
@@ -264,6 +272,8 @@ fn canonical_paths_work_but_revoked_and_outside_roots_never_write() {
 fn file_saved_index_failure_is_explicit_and_repair_never_rewrites_audio() {
     let fixture = Fixture::new();
     let state = fixture.app.state().unwrap();
+    let revisions = || fixture.app.subscribe().unwrap().initial;
+    let before_edit = revisions();
     let connection = rusqlite::Connection::open(&state.runtime_paths.app_db_path).unwrap();
     connection.execute_batch("CREATE TRIGGER fail_tag_index BEFORE UPDATE ON media_items BEGIN SELECT RAISE(FAIL, 'injected index failure'); END;").unwrap();
     let results = fixture
@@ -281,6 +291,9 @@ fn file_saved_index_failure_is_explicit_and_repair_never_rewrites_audio() {
         "{:?}",
         results[0]
     );
+    let pending = revisions();
+    assert_eq!(pending.history, before_edit.history);
+    assert_eq!(pending.listening, before_edit.listening);
     let snapshot = fixture
         .app
         .library()
@@ -301,6 +314,9 @@ fn file_saved_index_failure_is_explicit_and_repair_never_rewrites_audio() {
         .unwrap()
         .blocking_result()
         .unwrap();
+    let repaired = revisions();
+    assert!(repaired.history > pending.history);
+    assert!(repaired.listening > pending.listening);
     assert_eq!(fs::read(&fixture.files[0]).unwrap(), before);
     assert_eq!(Version::read(&fixture.files[0]).unwrap(), version);
     assert_eq!(

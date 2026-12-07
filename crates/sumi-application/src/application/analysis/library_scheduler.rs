@@ -7,16 +7,79 @@ use super::{
 };
 use crate::{
     app_database::LibraryRootScanStatus,
-    application::{changes::Domain, playback::now_epoch_secs, state::AppState, AppError},
+    application::{AppError, changes::Domain, playback::now_epoch_secs, state::AppState},
 };
 use parking_lot::Mutex;
 use std::{collections::VecDeque, sync::Arc};
-use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) const MAX_PENDING_SCANS: usize = 32;
+
+/// Scheduler-owned refresh intent; public Full/Incremental retain their meaning.
+#[derive(Clone, Debug)]
+pub(crate) struct ScanIntent {
+    pub(crate) mode: LibraryScanMode,
+    force_cover_dirs: std::collections::BTreeSet<String>,
+}
+
+impl From<LibraryScanMode> for ScanIntent {
+    fn from(mode: LibraryScanMode) -> Self {
+        Self {
+            mode,
+            force_cover_dirs: Default::default(),
+        }
+    }
+}
+
+impl ScanIntent {
+    pub(crate) fn force_cover_dir(&mut self, directory: &std::path::Path) {
+        if self.mode == LibraryScanMode::Full {
+            return;
+        }
+        self.force_cover_dirs.insert(Self::directory_key(directory));
+        // Both event storms and same-root reruns retain bounded intent data.
+        if self.force_cover_dirs.len() > 256
+            || self.force_cover_dirs.iter().map(String::len).sum::<usize>() > 64 * 1024
+        {
+            self.mode = LibraryScanMode::Full;
+            self.force_cover_dirs.clear();
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        if self.mode == LibraryScanMode::Full || other.mode == LibraryScanMode::Full {
+            self.mode = LibraryScanMode::Full;
+            self.force_cover_dirs.clear();
+            return;
+        }
+        for directory in other.force_cover_dirs {
+            self.force_cover_dir(std::path::Path::new(&directory));
+        }
+    }
+
+    pub(crate) fn forces_cover(&self, media: &std::path::Path) -> bool {
+        media.parent().is_some_and(|directory| {
+            self.force_cover_dirs
+                .contains(&Self::directory_key(directory))
+        })
+    }
+
+    fn directory_key(directory: &std::path::Path) -> String {
+        let path = directory.to_string_lossy();
+        let normalized = crate::library_catalog::path::normalize_media_path_for_id(&path)
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
+        if cfg!(windows) {
+            normalized.to_lowercase()
+        } else {
+            normalized
+        }
+    }
+}
 
 /// Owns scan admission, queued/running roots, supervisor lifetime and worker limits.
 pub(crate) struct LibraryScans {
@@ -56,10 +119,10 @@ impl LibraryScans {
     pub(super) fn coalesce_or_check_capacity(
         &self,
         root: &LibraryScanRoot,
-        mode: LibraryScanMode,
+        intent: ScanIntent,
     ) -> Result<Option<StartedTask>, AppError> {
         let mut scheduler = self.scheduler.lock();
-        if let Some(started) = scheduler.coalesce(root, mode) {
+        if let Some(started) = scheduler.coalesce(root, intent) {
             return Ok(Some(started));
         }
         scheduler.check_capacity()?;
@@ -75,12 +138,12 @@ impl LibraryScans {
         root: LibraryScanRoot,
         root_id: i64,
         started: StartedTask,
-        mode: LibraryScanMode,
+        intent: ScanIntent,
         dispatch: oneshot::Sender<Dispatch>,
     ) {
         self.scheduler
             .lock()
-            .push(root, root_id, started, mode, dispatch);
+            .push(root, root_id, started, intent, dispatch);
     }
 
     pub(super) fn supervise(
@@ -88,6 +151,11 @@ impl LibraryScans {
         operation: impl std::future::Future<Output = Result<(), AppError>> + Send + 'static,
     ) -> Result<crate::application::jobs::Ticket<()>, AppError> {
         self.jobs.spawn_drain(operation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_next_for_test(&self, before: impl FnOnce() + Send + 'static) {
+        self.scheduler.lock().before_scan = Some(Box::new(before));
     }
 
     #[cfg(test)]
@@ -144,7 +212,7 @@ impl LibraryScans {
                 .dispatch
                 .send(Dispatch {
                     permit,
-                    mode: scan.mode,
+                    intent: scan.intent,
                 })
                 .is_ok()
             {
@@ -158,13 +226,13 @@ struct PendingScan {
     root: LibraryScanRoot,
     root_id: i64,
     started: StartedTask,
-    mode: LibraryScanMode,
+    intent: ScanIntent,
     dispatch: oneshot::Sender<Dispatch>,
 }
 
 pub(super) struct Dispatch {
     pub permit: OwnedSemaphorePermit,
-    pub mode: LibraryScanMode,
+    pub intent: ScanIntent,
 }
 
 #[derive(Default)]
@@ -179,13 +247,13 @@ impl LibraryScanScheduler {
     pub(super) fn coalesce(
         &mut self,
         root: &LibraryScanRoot,
-        mode: LibraryScanMode,
+        intent: ScanIntent,
     ) -> Option<StartedTask> {
         self.pending
             .iter_mut()
             .find(|scan| scan.root == *root)
             .map(|scan| {
-                scan.mode = scan.mode.max(mode);
+                scan.intent.merge(intent);
                 scan.started.clone()
             })
     }
@@ -211,14 +279,14 @@ impl LibraryScanScheduler {
         root: LibraryScanRoot,
         root_id: i64,
         started: StartedTask,
-        mode: LibraryScanMode,
+        intent: ScanIntent,
         dispatch: oneshot::Sender<Dispatch>,
     ) {
         self.pending.push_back(PendingScan {
             root,
             root_id,
             started,
-            mode,
+            intent,
             dispatch,
         });
     }

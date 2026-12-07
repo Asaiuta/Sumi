@@ -4,14 +4,14 @@
 //! Handlers should capture raw player state with [`capture_player_state`] while the
 //! player mutex is held, then call [`enrich_player_state`] after that lock drops.
 
-use std::sync::atomic::Ordering;
 #[cfg(test)]
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 #[cfg(test)]
 use std::time::Duration;
 
 use crate::app_database::{AppDatabase, PlaybackRuntimeSnapshot};
-use crate::config::{normalization_mode_to_string, NormalizationMode};
+use crate::config::{NormalizationMode, normalization_mode_to_string};
 use crate::player::{
     AudioPlayer, OutputInfo, PlayerState, PreloadClaimPhase, RepeatMode, SharedState, ShuffleMode,
 };
@@ -495,10 +495,10 @@ fn enrich_state_from_media_database(app_db: &AppDatabase, state: &mut PlaybackSn
     {
         state.album = item.album;
     }
-    if state.duration <= 0.0 {
-        if let Some(duration) = item.duration_secs {
-            state.duration = duration;
-        }
+    if state.duration <= 0.0
+        && let Some(duration) = item.duration_secs
+    {
+        state.duration = duration;
     }
     state.has_cover_art = state.has_cover_art || item.has_cover_art;
     if state.external_artwork_url.is_none() {
