@@ -2,7 +2,7 @@
 
 ## Temporary Sumi mark
 
-icons/sumi.svg is based on the user-provided square SVG. Its background card and border are removed, and the foreground bars use currentColor so the native views can apply the active accent color.
+icons/sumi.svg is based on the user-provided square SVG. Its background card and border are removed, and the foreground bars use currentColor so the native views can apply the active accent color. The center bar uses the same 65% opacity as the inner bars to balance the mark with the Poppins Medium wordmark.
 
 ## Current visual baseline: SPlayer-Next 1.2.0
 
@@ -17,6 +17,9 @@ not screenshots of the reference UI.
 the native view embeds the split `brand-disc.svg` and `brand-note.svg` so their
 colors and rotation can be controlled independently. The upstream application is AGPL-3.0;
 Lucide's ISC license and applicable notices are included in `licenses/`.
+
+`icons/next/loading.svg` uses the ring and arc from `src/components/ui/SLoading.vue`
+at SPlayer-Next revision `a8716df8`. The shared GPUI spinner provides the rotation.
 
 `icons/next/list-minus.svg` and `square-pen.svg` were added for row menus on
 2026-11-28 from the Lucide bodies in the reference checkout's
@@ -42,6 +45,9 @@ Their viewBox, paths and stroke attributes are preserved under the same license.
 `icons/next/type-off.svg` preserves the geometry of `src/assets/icons/type-off.svg`
 at SPlayer-Next revision `a8716df8` for the sidebar group-name disabled state.
 It uses the upstream application license listed above.
+
+`ncm-vip.png` is the NetEase VIP badge from SPlayer-Next revision `a8716df8`,
+`src/assets/images/vip.png`. It uses the upstream application license listed above.
 
 `icons/next/clock.svg` uses the geometry in installed 1.2.0 renderer module
 `clock-_4eD7DPU.js` for the statistics duration card. The historical filenames

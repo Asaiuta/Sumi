@@ -47,7 +47,7 @@ Prior-session verification on the then-complete change set (retained results,
 not rerun Rust suites during the 2026-11-17 collector resumption):
 
 - `cargo fmt --all -- --check` and `git diff --check`: pass.
-- `cargo clippy -p lyne-app -p lyne-desktop-gpui --release --locked --all-targets --all-features -- -D warnings`: pass.
+- `cargo clippy -p sumi-application -p sumi-desktop-gpui --release --locked --all-targets --all-features -- -D warnings`: pass.
 - Full engine release/all-feature library suite: **633 passed, 1 pre-existing ignored**.
 - Full desktop release/all-feature suite: **134 passed, 1 device integration test ignored by default**.
 - Explicit `integration::embedded_scan_queue_play_pause_seek_and_lyrics` with

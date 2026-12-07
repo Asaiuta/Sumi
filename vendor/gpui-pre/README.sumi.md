@@ -33,9 +33,29 @@ when they return or unwind. The Apple and Linux crate snapshots are vendored
 in this tree so all supported native dispatchers share the same task poll
 accounting.
 
+`Window::with_element_transform` applies a positive uniform scale around an
+element's layout center during prepaint and paint. It leaves layout and text
+measurement unchanged. Scene primitives, clips, hit testing, pointer and
+gesture coordinates, accessibility bounds, deferred drawing, cached views and
+native text-input geometry use the same transform. Input points are mapped back
+to element coordinates before dispatch, including IME character-index queries.
+Internal drag previews retain a window-space cursor offset while drag render
+callbacks receive the element-local offset. `Hitbox::is_hovered_at` takes a
+window-space point; `is_hovered_at_untransformed_position` maps a logical
+window point before the paint transform. The point keeps the window origin and
+uses the same coordinate system as untransformed layout bounds.
+Inspector picking highlights use the transformed window bounds. Invalid or
+non-positive factors resolve to identity. `PaintTransform` exposes the affine
+point and bounds mapping used by the wrapper.
+
 These guards restore turn depth and task accounting; they do not roll back
 `WindowProfiler` activity stacks or a partially mutated `Window` after a caught
 panic.
+
+Cached paint replays native window-control hitboxes alongside its mouse
+listeners. A pointer press invalidates its owning view. Explicit window
+refresh still invalidates all paint caches. Entity-backed leaves that opt into
+`independently_cached` can replay unchanged paint after an ancestor rebuild.
 
 The application uses the library, so the upstream example targets and their
 assets are omitted. The EXIF JPEG under `examples/image` remains because the

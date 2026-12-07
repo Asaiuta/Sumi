@@ -9,7 +9,7 @@ Date: 2026-06-05
 
 Latest seek/resume-phase retest: 2026-06-06
 
-This page records local real-file playback benchmarks used to compare Lyne's
+This page records local real-file playback benchmarks used to compare Sumi's
 native audio engine with a plain Electron/WebAudio baseline. These numbers are
 evidence for the machine, files, and settings below; they are not a universal
 claim about every device, driver, cache state, or Electron player.
@@ -46,16 +46,16 @@ Common settings:
 
 ## A. Bare Transport
 
-Lyne used the `bare` playback profile: EQ, loudness, ReplayGain, dither,
+Sumi used the `bare` playback profile: EQ, loudness, ReplayGain, dither,
 crossfeed, saturation, and dynamic loudness disabled. The source file is 96 kHz
-and the active output was 48 kHz, so Lyne still exercised the native streaming
+and the active output was 48 kHz, so Sumi still exercised the native streaming
 path and callback resampler.
 
 Electron used `--no-webaudio`, which means plain `HTMLMediaElement` playback.
 Chromium's internal decode/resample/output path is not directly configurable or
 reported by this benchmark.
 
-| Metric, p50 unless noted | Lyne bare | Electron bare |
+| Metric, p50 unless noted | Sumi bare | Electron bare |
 | --- | ---: | ---: |
 | load-to-progress | 1.3 ms | 96.5 ms |
 | resume-to-progress | 34.7 ms | 0.4 ms |
@@ -65,7 +65,7 @@ reported by this benchmark.
 | in-window seek combined | 16.4 ms | 87.0 ms |
 | Peak working set | 72.8 MB | 439.1 MB process tree |
 
-Lyne diagnostics in this A run: `recovery=0`, operation-local underruns were
+Sumi diagnostics in this A run: `recovery=0`, operation-local underruns were
 zero, and the full run recorded `underrun=1 / 170 frames` plus
 `streaming_output_shortfall=60`. The shortfalls were mostly seek-window
 diagnostics, not sustained playback instability.
@@ -77,14 +77,14 @@ Result files:
 
 ## B. Light DSP And Control
 
-Lyne used `light-dsp`: native 10-band EQ enabled, volume `0.78`, while loudness,
+Sumi used `light-dsp`: native 10-band EQ enabled, volume `0.78`, while loudness,
 ReplayGain, dither, crossfeed, saturation, and dynamic loudness remained
 disabled for a focused DSP-control comparison.
 
 WebAudio used a 10-filter graph plus gain and analyser. The compressor was
 disabled with `--no-compressor`.
 
-| Metric, p50 unless noted | Lyne light-dsp | WebAudio light-dsp |
+| Metric, p50 unless noted | Sumi light-dsp | WebAudio light-dsp |
 | --- | ---: | ---: |
 | load-to-progress | 1.2 ms | 30.4 ms |
 | resume-to-progress | 34.6 ms | 32.6 ms |
@@ -97,13 +97,13 @@ disabled with `--no-compressor`.
 | 30 s stability | pass | pass |
 | Peak working set | 105.6 MB | 426.7 MB process tree |
 
-The control numbers are intentionally not identical layers: Lyne measures
+The control numbers are intentionally not identical layers: Sumi measures
 HTTP/server/native DSP control latency, while WebAudio measures JavaScript
 parameter update latency inside the renderer.
 
-Lyne 30-second stability window: `recovery=0`, `underrun=0`,
+Sumi 30-second stability window: `recovery=0`, `underrun=0`,
 `streaming_output_shortfall=0`, `load_error=0`, `playback_false_samples=0`.
-Across the whole extended latency run, Lyne still recorded one global underrun
+Across the whole extended latency run, Sumi still recorded one global underrun
 outside the stability window (`390` frames) and `61` streaming shortfalls during
 stress operations. Keep both facts visible: the steady-state sample was clean,
 but stress-path diagnostics still exist.
@@ -115,11 +115,11 @@ Result files:
 
 ## Current Takeaway
 
-Lyne has strong evidence for fast first-buffer playback, low-memory native
+Sumi has strong evidence for fast first-buffer playback, low-memory native
 streaming, fast retained-window backward seek, and very fast queue next-track
 promotion. WebAudio still has an edge on resume and regular seek convergence in
 the primary 96 kHz FLAC run. The native callback/DSP/resampler microbenchmarks
-below also show that Lyne's realtime processing budget is small relative to a
+below also show that Sumi's realtime processing budget is small relative to a
 typical audio callback buffer, but those microbenchmarks do not measure final
 analog output quality.
 
@@ -131,7 +131,7 @@ FLAC with streaming first-buffer enabled, preemptive resampling disabled,
 now records both the historical `/state current_time > 0.02s` progress proxy
 and player-side first-position phase timestamps from `/diagnostics/runtime`.
 
-| Metric, p50 unless noted | Current Lyne release smoke |
+| Metric, p50 unless noted | Current Sumi release smoke |
 | --- | ---: |
 | load-to-progress proxy | 1.4 ms |
 | load first-position advance | 12 ms |
@@ -204,20 +204,20 @@ coverage evidence rather than the headline benchmark.
 
 | Format sample | Engine | load p50 | resume p50 | seek combined p50 | in-window combined p50 | Stability |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| 44.1 kHz FLAC, stereo | Lyne | 1.2 ms | 34.5 ms | 30.1 ms | 33.4 ms | 0 recovery / 0 underrun / 0 shortfall |
+| 44.1 kHz FLAC, stereo | Sumi | 1.2 ms | 34.5 ms | 30.1 ms | 33.4 ms | 0 recovery / 0 underrun / 0 shortfall |
 | 44.1 kHz FLAC, stereo | WebAudio | 30.9 ms | 22.7 ms | 32.9 ms | 33.1 ms | pass |
-| 44.1 kHz MP3, stereo | Lyne | 1.5 ms | 33.5 ms | 26.5 ms | 36.4 ms | 0 recovery / 0 underrun / 0 shortfall |
+| 44.1 kHz MP3, stereo | Sumi | 1.5 ms | 33.5 ms | 26.5 ms | 36.4 ms | 0 recovery / 0 underrun / 0 shortfall |
 | 44.1 kHz MP3, stereo | WebAudio | 38.4 ms | 21.8 ms | 32.6 ms | 31.4 ms | pass |
 
 Interpretation:
 
-- Lyne's first-buffer load advantage persists across the tested FLAC and MP3
+- Sumi's first-buffer load advantage persists across the tested FLAC and MP3
   samples.
-- Lyne's regular seek convergence is much faster on these 44.1 kHz samples than
+- Sumi's regular seek convergence is much faster on these 44.1 kHz samples than
   on the original 96 kHz FLAC, which suggests the 96 kHz to 48 kHz streaming
   path was part of the earlier seek cost.
 - WebAudio remains faster on resume.
-- The additional Lyne runs used small-file full-buffer mode. Their
+- The additional Sumi runs used small-file full-buffer mode. Their
   `streaming_queue_dropped_count` counters are expected startup-queue drops
   after the full-buffer fallback is available, not playback underruns; underrun
   and streaming shortfall counters stayed at zero.
@@ -232,7 +232,7 @@ Result files:
 ## Large FLAC Memory-Bounded Sample
 
 The large-file probe used a 120,132,699-byte FLAC from the real local library.
-Lyne was run with streaming first-buffer enabled, preemptive resampling disabled,
+Sumi was run with streaming first-buffer enabled, preemptive resampling disabled,
 and `AUDIO_STREAMING_FULL_BUFFER_LIMIT_MIB=256` to exercise the bounded
 streaming path. WebAudio used the same 10-filter light-DSP graph as section B,
 with the compressor disabled.
@@ -240,7 +240,7 @@ with the compressor disabled.
 These runs used `8` trials and a `10 s` stability window, so they are coverage
 evidence rather than the headline result.
 
-| Metric, p50 unless noted | Lyne light-dsp | WebAudio light-dsp |
+| Metric, p50 unless noted | Sumi light-dsp | WebAudio light-dsp |
 | --- | ---: | ---: |
 | load-to-progress | 1.3 ms | 31.4 ms |
 | resume-to-progress | 34.1 ms | 31.9 ms |
@@ -253,7 +253,7 @@ evidence rather than the headline result.
 | 10 s stability | 0 recovery / 0 underrun / 0 shortfall | pass |
 | Peak working set | 53.5 MB | 111.1 MB process tree |
 
-Lyne diagnostics across the full large-FLAC stress run recorded
+Sumi diagnostics across the full large-FLAC stress run recorded
 `recovery=0`, `underrun=0`, `streaming_queue_dropped=0`, and
 `streaming_output_shortfall=15 / 7200 frames` during seek operations. The
 stability window itself stayed clean: `recovery=0`, `underrun=0`,
@@ -268,7 +268,7 @@ Result files:
 ## Native Processing Budget Evidence
 
 The end-to-end benchmarks above prove user-visible response for real files. The
-following checks cover a different question: whether Lyne's native
+following checks cover a different question: whether Sumi's native
 callback/DSP/resampler building blocks have a realtime-friendly budget and test
 coverage.
 
@@ -293,11 +293,18 @@ Quick runtime budget benches:
 > `--enforce` threshold option and does not use `bench_gate`.
 >
 > Artifact identity (2026-08, PERF-005): every report JSON embeds a versioned
-> `provenance` block (schemaVersion 1) with git HEAD, dirty-tree fingerprint,
-> branch, build profile/toolchain, host, and fixture hashes. Two artifacts are
-> comparable only when `gitHead` AND `dirtyFingerprint` match — same commit on
-> a dirty tree is NOT comparable evidence. Dirty fingerprint is a SHA-256 of
-> the normalized `git status --porcelain` output; no paths leak into artifacts.
+> `provenance` block using schemaVersion 2 and the shared `sumi-dirty-v2`
+> content fingerprint. It hashes NUL-safe Git status, index modes/blob IDs and
+> eligible worktree/untracked content digests with explicit rename, deletion and
+> type markers. Git-excluded files, `target`/`node_modules` trees and common
+> credential paths are not read as untracked content. Failed or unsupported
+> identity collection stays unavailable. Legacy schema v1 status-only artifacts
+> require recollection. Comparison requires complete matching source, executable,
+> CPU, OS/architecture, profile, toolchain and sorted fixture-name/digest sets.
+> Supply an explicit empty fixture array for a workload without fixtures.
+> Missing or malformed fixture arrays make the reports incomparable.
+> A matching current checkout does not establish the source identity of an
+> existing executable.
 >
 > Source-seek caveat (2026-08, PERF-002): `source_seek_perf` measures LOCAL
 > open/seek/probe latency on a deterministic generated WAV. It is NOT remote
@@ -314,7 +321,13 @@ Quick runtime budget benches:
 | `audio_callback_output_path_perf --quick --check` | full output path | median 18.4 ns/output sample, 18.8 us/buffer | callback state, disabled loudness gain, empty DSP chain, resampler, final shaper, spectrum pack | decoder, CPAL device write |
 | `audio_callback_chain_perf --quick --check` | active DSP without convolver | 20.9 ns/sample, 21.4 us/buffer | EQ, saturation, crossfeed, limiter, volume, dynamic loudness, noise shaper | decoder, resampler, spectrum, CPAL device write |
 | `audio_callback_chain_perf --quick --check` | active DSP with convolver | 45.1 ns/sample, 46.2 us/buffer | same chain plus convolver | decoder, resampler, spectrum, CPAL device write |
-| `audio_resampler_streaming_perf --quick --check` | 44.1 kHz to 48 kHz streaming resampler | 9.4 ns/input sample, 9.6 us/input buffer | streaming resampler only | decoder, callback DSP chain, CPAL device write |
+| `audio_resampler_streaming_perf --quick --check` | 44.1 kHz to 48 kHz streaming resampler | complete 512-frame stereo input-buffer unit; no task-6 measurement recorded | streaming resampler only | decoder, callback DSP chain, CPAL device write |
+
+The earlier `9.4 ns/input sample` and `9.6 us/input buffer` values were
+historical sample/buffer presentation; task-6 changed the gate to measure the
+complete buffer directly. No task-6 benchmark artifact records a replacement
+numeric value, so this table does not present a converted number as a new
+measurement.
 
 Bench logs:
 
@@ -324,7 +337,7 @@ Bench logs:
 
 Interpretation:
 
-- Lyne now has good engineering evidence that its native DSP and resampler paths
+- Sumi now has good engineering evidence that its native DSP and resampler paths
   are controllable and realtime-budgeted.
 - This still does not prove perceptual sound quality by itself. The next section
   adds offline objective measurements for resampler THD+N, frequency response,
@@ -334,7 +347,7 @@ Interpretation:
 ## Objective Offline Audio-Quality Measurements
 
 `audio_quality_measurements` generates synthetic f64 signals, runs them through
-Lyne's Rust processor modules, and analyzes the rendered buffers numerically. It
+Sumi's Rust processor modules, and analyzes the rendered buffers numerically. It
 does not use CPAL/WASAPI, OS mixers, DAC/ADC loopback, speakers, or microphones.
 Treat these numbers as native-rendered-buffer evidence, not analog output
 capture.
@@ -369,7 +382,7 @@ Conditions:
 | Stopband | 96 kHz -> 48 kHz, above-output-Nyquist tones folded into output band |
 | Limiter | `PeakLimiter` sample-peak ceiling and below-threshold transparency |
 | Noise shaping | 16-bit `NoiseShaper` error signal FFT with Hann window; equal-width 2-6/6-10/14-18 kHz RMS bands |
-| Loudness reference | Lyne `LoudnessMeter` wrapper compared with direct `ebur128` over deterministic f64 fixtures |
+| Loudness reference | Sumi `LoudnessMeter` wrapper compared with direct `ebur128` over deterministic f64 fixtures |
 | Public loudness corpus | Direct `ebur128` expected-value checks against the EBU Tech 3341/3342 corpus in `libebur128/test` |
 | Full output true peak | source f64 -> `PeakLimiter` -> optional `StreamingResampler` -> 24-bit final `NoiseShaper` -> f32 output -> true-peak meter |
 
@@ -427,7 +440,7 @@ Interpretation:
   compliance.
 - The public EBU Tech 3341/3342 corpus now adds expected-value checks for
   integrated loudness, LRA, max momentary, max short-term, and true peak. These
-  are direct `ebur128` corpus checks with explicit channel mapping; the Lyne
+  are direct `ebur128` corpus checks with explicit channel mapping; the Sumi
   wrapper parity evidence remains the deterministic stereo fixture section
   above.
 - The full output-chain true-peak probe is intentionally report-only for the
@@ -441,7 +454,7 @@ Interpretation:
 
 ## Five-Minute Native Stability Sample
 
-A separate 5-minute Lyne native playback stability run was executed on the
+A separate 5-minute Sumi native playback stability run was executed on the
 original 96 kHz FLAC with the heavier DSP stress profile from
 `sumi-playback-stability-benchmark.cjs` (retired).
 
@@ -499,7 +512,7 @@ not a complete "better audio experience" proof. Remaining evidence gaps:
 - More format coverage: AAC/M4A samples, long files, and more high-resolution
   files beyond the single large-FLAC sample above.
 - Additional audio-quality measurements: analog/device loopback captures and a
-  true-peak-limiting improvement if Lyne wants to guarantee a post-chain
+  true-peak-limiting improvement if Sumi wants to guarantee a post-chain
   intersample ceiling such as `-1 dBTP`.
 - UI/runtime evidence: renderer FPS, lyrics scrolling, visualizer cost, and
   settings interaction while audio is active.

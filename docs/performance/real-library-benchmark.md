@@ -7,7 +7,7 @@
 
 Date: 2026-06-01
 
-This page records one reproducible real-library benchmark used to check Lyne's
+This page records one reproducible real-library benchmark used to check Sumi's
 local scan speed and resource profile. It is evidence for this corpus, not a
 blanket claim for every disk, cache state, tag shape, or remote source.
 
@@ -23,7 +23,7 @@ Only aggregate metrics are recorded here.
 | FLAC files | 548 |
 | MP3 files | 46 |
 
-## Lyne Worker Matrix
+## Sumi Worker Matrix
 
 Command shape:
 
@@ -70,7 +70,7 @@ into a benchmark-side SQLite database. It is not full SPlayer UI automation.
 
 ## Current Takeaway
 
-On this warm-cache corpus, Lyne's default 2-worker scan indexed more files than
+On this warm-cache corpus, Sumi's default 2-worker scan indexed more files than
 the SPlayer native scanner baseline while finishing faster and using less memory
 and CPU. The result is promising, but still scoped: it does not prove cold-cache
 behavior, WebDAV scans, every malformed-tag corpus, or human-verified cover and

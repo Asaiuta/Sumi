@@ -44,7 +44,7 @@ Use `Get-FileHash -Algorithm SHA256 <path>` to verify it. No installer is needed
 ETW requires an administrator token or suitable Performance Log Users rights.
 If unavailable, the collector records the error and all other collectors still
 run. It never elevates itself, changes group membership, or stops a global ETW
-session. Every trace has its own `LynePerf-<uuid>` name. The suite preserves the
+session. Every trace has its own `SumiPerf-<uuid>` name. The suite preserves the
 help output, exact command, log and exit status. Supported CSV semantics follow
 the [versioned upstream schema](https://github.com/GameTechDev/PresentMon/blob/v2.6.0/README-ConsoleApplication.md#csv-columns).
 
@@ -291,6 +291,37 @@ the owned native-probe command channel and a no-activate window. Unsupported
 reference scenes remain visible in the manifest without fabricated screenshots.
 Captured images document the current GPUI state and do not by themselves establish
 visual parity.
+
+For transition middle frames, run the dedicated capture with
+an already-built `native-probe` executable:
+
+```powershell
+python tools/performance/native/transition_capture.py capture `
+  --binary target/release/sumi-desktop-gpui.exe `
+  --out .tmp/shared-cover-transition-001
+```
+
+It uses the local artist-albums and album-detail fixtures in both directions and
+the Classic/Apple full-player open/close surfaces. The default twelve-scenario
+matrix covers seamless+zoom, zoom-only, reduced motion and disabled transitions
+on those three surfaces. Route frames sample the 260 ms shared-cover interval
+at 0/35/70/105/140/175/210/245/290 ms after each action acknowledgement.
+Player captures continue at 360/420/500/550 ms to cover the full-player surface.
+Pass `--scenarios route-shared-zoom` for the focused route sequence or select any
+scenario IDs shown by `capture --help`.
+The manifest retains actual capture offsets, sampled GPUI animation elapsed time,
+route inspections, binary/source and fixture hashes, viewport, process tree and
+exit status. Frame capture and route inspection perturb this short animation.
+Route zoom checks use each frame's GPUI elapsed time and leaving/entering phase.
+Shared-cover sampling continues through target wait and animation completion,
+within the one-second target deadline. Action acknowledgement offsets describe
+capture timing and do not define the animation start. Full-player Presence
+samples retain their observed phase, progress and elapsed time, so each player
+phase verifies its 500 ms entry or exit reaches the expected terminal state.
+When the shell clears a completed shared-cover overlay before Inspect, the
+collector derives elapsed motion from the route or Presence clock and the
+recorded target-wait interval, and stores that derived value on the frame.
+Output must be a new directory under `.tmp`.
 
 ## SPlayer-Next visual matrix
 

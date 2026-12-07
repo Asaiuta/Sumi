@@ -6,9 +6,21 @@
 
 ## Overview
 
-The root is a virtual Cargo workspace with Rust 1.99.1, one lockfile and shared
+The root is a virtual Cargo workspace with Rust 1.99.1, one workspace lockfile and shared
 release settings (thin LTO, 16 codegen units, unwind). The default member is the
-single-process GPUI desktop. Core remains a separate pinned Git dependency.
+single-process GPUI desktop. The product is an end-user player client, not a
+general HTTP/WebSocket audio server. The retired API host, raw proxy and its
+exclusive build/measurement entrypoints are removed. Tool or smoke references
+do not establish a separate product requirement. See the root README for the
+current product boundary. Core remains a separate pinned Git dependency.
+
+Shared direct dependency versions and default-feature policy live in the root
+`[workspace.dependencies]`; members select their own features. All seven first-party
+workspace members use edition 2024, declared in each crate's manifest.
+GPUI patches retain stable source paths for offline builds;
+their provenance, omitted publication files and verification command are owned
+by [vendor/README.md](../../../vendor/README.md). The separate `gpui-base` lockfile
+only supports its documented standalone regressions, not workspace resolution.
 
 ## Directory Layout
 
@@ -16,15 +28,13 @@ single-process GPUI desktop. Core remains a separate pinned Git dependency.
 Cargo.toml / Cargo.lock / rust-toolchain.toml
 apps/
   desktop-gpui/src/       # GPUI views, typed projection, owned desktop runtime
-  api-server/src/        # Authenticated Actix HTTP/WS control API host
-    main.rs              # Server entrypoint
-    server/              # Routes, HTTP DTOs/responses, auth, WS serialization
 crates/
   sumi-application/
     src/application/     # Typed application services, jobs, events, lifecycle
     src/player/          # AudioPlayer, callback, decoder/output worker ownership
     src/app_database/    # SQLite application state
-    src/audio_settings/  # Single-writer settings coordinator
+    src/audio_settings.rs # Single-writer settings coordinator
+    src/download/        # Download models shared by services and persistence
     src/app_database/schema.sql # Canonical current SQLite schema
   sumi-bench/            # Rust benchmark targets and shared reporting support
   sumi-mcp/              # Streamable HTTP adapter over AppServices
@@ -39,19 +49,17 @@ domains. Startup cleanup lives in `app_database/maintenance.rs`. WebDAV
 source CRUD stays in `application/webdav.rs`; remote browse orchestration and
 path validation live in `application/webdav/browse.rs`.
 
-GPUI and the API server both depend on `sumi-application`. It provides shared
-application services, persistence and playback runtime, rather than the
-standalone desktop executable or generic DSP primitives. Server process input
-parsing lives in `apps/api-server`; embedded desktop startup passes explicit
-options. Raw NCM provider passthrough is behind the application's
-`api-adapter` feature. The desktop owns its native runtime and may enable the
-loopback MCP adapter; `sumi-api-server` owns the authenticated Actix HTTP/WS API.
+The GPUI desktop depends on `sumi-application`, which provides typed application
+services, persistence and playback runtime rather than the desktop executable
+or generic DSP primitives. The desktop owns the process runtime and passes
+explicit options to `AppRuntime`. The optional MCP adapter exposes only its
+declared tool surface; it is not a general HTTP/WS application API.
 
 `audio-engine-core` is not in this tree. It is pinned in `[dependencies]`:
 
 ```toml
-audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "be7dad209be6dde2b73c210fdcd89950eb647192" }
-audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "be7dad209be6dde2b73c210fdcd89950eb647192" }
+audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442" }
+audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442" }
 ```
 
 A local checkout may exist for reading. Do not replace the pinned Git dependency
@@ -72,11 +80,12 @@ propose that boundary and get the user's approval before changing the workspace.
 - **Conditional compilation**: `wasapi_output.rs` uses `#[cfg(windows)]`
 - **Workflow submodules**: keep stable domain entry points in `application/diagnostics.rs` and `application/ncm/resolution.rs`; place substantial playback projections, phase timing, or resolution stages in private child modules. Database cleanup orchestration belongs under `app_database/library_memberships/cleanup/`, where its staged SQL remains inside the caller's transaction.
 - **Application workflows**: `application/bootstrap.rs` assembles runtime state; `application/restoration.rs` restores persisted domain state into that runtime. Provider payload mapping belongs under `application/catalog/parsers/`, with `common.rs` limited to parsing behavior shared across providers. `application/queue.rs` owns shared queue service types and coordination; `queue/persistence.rs` owns durable queue reads and edits, while `queue/playback.rs` owns play/previous/next and preload promotion.
+- **Player preload**: `player/preload.rs` owns player-side gapless setup, cancellation and readiness; `application/playback/queue_preload.rs` owns persistent queue selection, source resolution, row status and retry policy. Configuration application remains in `player/playback_config.rs`.
 
 ### Core dependency boundary
 
 - **Core crate**: App-agnostic decoder, DSP, resampler, loudness, pipeline, and audio-thread helpers belong in the `audio-engine-core` repository, behind its pinned revision. Changing them is a separate task in that repository followed by a deliberate revision bump here.
-- **Application crate**: Keep playback, database, provider policy, settings and runtime ownership in `crates/sumi-application`. HTTP/WS envelopes belong in `apps/api-server`; native views belong in `apps/desktop-gpui`.
+- **Application crate**: Keep playback, database, provider policy, settings and runtime ownership in `crates/sumi-application`. Native views belong in `apps/desktop-gpui`; protocol-specific behavior belongs to an explicitly supported adapter such as `crates/sumi-mcp`.
 - **Adapters**: Application code adapts to the core's current API. Do not add a local shim that re-creates a removed core API; migrate the call sites instead.
 - **Re-exports**: The app library, config, diagnostics and runtime modules re-export core types to preserve the app-facing API. Do not add new compatibility layers unless a current compile boundary requires them.
 - **Canonical owners (core 2.1)**: Analysis types live in `analysis`, loudness persistence in `loudness_db`, block views in `audio_block`, scalar DSP helpers in `dsp`, and decode diagnostics in `decode_budget`. AutoMix lives in the separate `audio-automix` package at the same revision.
@@ -160,19 +169,9 @@ Each processor in the core repository's `src/processor/` follows this pattern:
 3. A corresponding lock-free params struct in `lockfree_params.rs` (e.g., `AtomicSaturationParams`)
 4. A `StreamingProcessor` adapter in `adapters.rs` (e.g., `SaturationProcessor`). Stages valid for fixed in-place 1:1 execution also implement `FixedInPlaceProcessor`, which `DspChain::add` requires.
 
-### Server Handler Structure
-
-Each handler group in `apps/api-server/src/server/` follows:
-1. `define_http_routes!` declares method/path pairs and generates both `configure_routes()` and the route inventory
-2. Route declarations name the module that owns each handler
-3. Handlers use `web::Data<AppServices>` when they call application services
-4. Wire-specific request DTOs live in the API adapter; NCM routes map them to application inputs
-5. Response envelopes and application-error mapping stay in `http_responses.rs`
-
 ---
 
 ## Examples
 
 - **Well-organized processor**: the core repository's `src/processor/saturation.rs` (core logic) + `lockfree_params.rs` (atomic params) + `adapters.rs` (trait impl)
-- **Well-organized server group**: `apps/api-server/src/server/playback.rs` composes the playback route and handler modules; `playback/routes.rs` names each handler's owning module
 - **Clean module re-exports**: the core repository's `src/processor/mod.rs` (core processor types) and `crates/sumi-application/src/lib.rs` (root app-facing API)

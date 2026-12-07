@@ -2,9 +2,9 @@
 
 ## 1. Scope / Trigger
 
-Applies to `crates/sumi-application/src/application`, GPUI startup/projection and the
-HTTP API adapter in `apps/api-server`. Read this before adding application operations or changing
-worker lifetime, publication, admission or persistence.
+Applies to `crates/sumi-application/src/application` and GPUI startup/projection.
+Read this before adding application operations or changing worker lifetime,
+publication, admission or persistence.
 
 ## 2. Signatures
 
@@ -27,24 +27,23 @@ worker lifetime, publication, admission or persistence.
 It directly uses pinned Core audio/DSP APIs. `AppServices` holds weak state:
 retained UI handles cannot keep the audio runtime or data-directory lease alive.
 `AppState` is crate-private. Adapters never lock the player or write databases.
-The optional `PlaybackMonitor` gives immutable telemetry without exposing a player.
-`read(true)` returns a shared `SpectrumFrame` whose output sample rate and 256
-normalized bins are published as one `Arc`; consumers must not pair them with
-separately sampled state. The monitor holds only a weak runtime reference. Read
+The optional `PlaybackMonitor::read` gives immutable telemetry without exposing a
+player. Runtime diagnostics describe embedded application work; transport-specific
+WebSocket cadence and delivery counters are removed with the retired API host.
+`read(true)` returns one shared `Arc<SpectrumFrame>` with the output sample rate
+and both channel spectra from the same window. See [native spectrum](../frontend/native-spectrum.md)
+for channel and window semantics. The monitor holds only a weak runtime reference. Read
 spectrum only for a visible, playing consumer; requests refresh a one-second worker
 demand lease, cleared on the next audio batch after expiry. Paused playback produces
 no batches, so the demand bit may remain set until resume, but the callback does no
 spectrum work while paused.
 
-The standalone API server loads dotenv once, captures one immutable `ProcessEnvironment`,
-and derives paths, engine bootstrap defaults and application limits from that snapshot.
-HTTP origins, port and bearer token belong to `sumi-api-server::ServerOptions`,
-outside `AppOptions`. `environment` owns process input parsing;
+`Runtime::launch` captures process inputs once and passes explicit values to
+`AppRuntime`. `environment` owns process input parsing;
 `application::RuntimeLimits` owns explicit application limits, and WebDAV fallback
-is a separate `AppOptions` input. Embedded `AppOptions` receives explicit values
-and does not inspect process environment. Existing settings JSON wins over those
-bootstrap defaults; environment-derived engine values seed missing or corrupt-file
-recovery only.
+is a separate `AppOptions` input. Existing settings JSON wins over bootstrap
+defaults; environment-derived engine values seed missing or corrupt-file recovery
+only.
 
 `AppState` retains the player's `Arc<SharedState>` separately from
 `Mutex<AudioPlayer>`. Read shared telemetry and atomic controls through that stable
@@ -56,16 +55,23 @@ durations from the immutable sample without `AppState`, database or runtime acce
 Audio settings commits are serialized on the ordered control lane. Their synchronous JSON persistence runs without holding either `Mutex<AudioPlayer>` or the coordinator snapshot mutex; after the save, the lane reacquires the player for runtime apply and publishes effective receipts. This lets snapshots take the state mutex while storage is slow and avoids parking the player mutex on file I/O. Preview/expiry/cancel still update preview overlays and runtime actuators synchronously on that lane. The audio callback never takes either control-plane mutex.
 
 Queue mutation receipts are lightweight: replace/enqueue/remove/clear and library
-enqueue return `Ticket<()>`; NCM enqueue returns its resolved track. Native views
-reload from committed domain revisions, never both a command completion and an
-event. HTTP mutation handlers return a success receipt after the mutation ticket
-commits. The GET queue endpoint owns the full queue projection. Do not read and
-serialize the entire queue after a mutation. Mutation errors remain errors and
-must never be replaced by a later successful read. All append paths use the
-single `queue_order_changed` invalidation/intent entry.
+enqueue return `Ticket<()>`. `QueueService::queue_tracks` is the online queue
+entry point; the obsolete NCM direct enqueue/play paths are removed. NCM services
+and account-owned mode workflows share the existing internal request runner,
+account/context capture, deadlines and checked ordered commits. They do not expose
+`AppServices` by deref. Queue insertion, invalidation, prepared replacement and
+selected-occurrence loading have one queue owner. FM pool/lifecycle belongs to
+`PlaybackDomainState`; heartbeat orchestration belongs to `QueueService`. Provider
+modules fetch and parse recommendations without calling queue/playback owners.
+Native views reload from committed domain revisions, never both a command
+completion and an event. Application commands return receipts after their
+mutation tickets commit. The queue service owns its full projection; do not read
+the entire queue after a mutation. Mutation errors remain errors and must never
+be replaced by a later successful read. All append paths use the single
+`queue_order_changed` invalidation/intent entry.
 `PlaybackSnapshot.current_queue_entry_id` identifies the current occurrence of a
-source; queue-load finalization sets it in the response after installing the
-shared cursor. Path/media identity cannot distinguish duplicate queue entries.
+source; queue-load finalization publishes it with the shared cursor. Path/media
+identity cannot distinguish duplicate queue entries.
 
 Ordered transport/settings use bounded admission. Slow database, provider,
 artwork, scan and manual-next completions use separate bounded work. Accepted
@@ -73,10 +79,149 @@ operations reach terminal completion; full queues return `Busy`. Cancellation
 checks and generation guards reject stale publication; they do not pretend an
 already committed mutation was undone. Publish domain revisions after commit.
 
-The application event bridge runs without UI/WS subscribers. It owns end/preload,
-queue/listening effects and position publication. WS only projects events for
-optional clients. Durable `PlaybackSnapshot::seek_revision` recovers small seeks
-after lag; an old event must not reset a newer clock.
+`Jobs::spawn_prepared` reserves supervisor capacity before submitting synchronous
+preparation to the ordered control lane. Preparation is enqueued before the service
+method returns, retaining FIFO with later user commands. A full supervisor admits
+no preparation; a rejected control submission resolves the supervisor's ticket
+with that error and releases its capacity. Accepted supervisors drain on shutdown.
+The caller still owns remote work, deadlines, cancellation and checked commit via
+`submit_wait`; there is no extra oneshot relay or generic business transaction.
+
+The application event bridge owns end/preload, queue/listening effects and
+position publication. `Changes` owns both domain revisions and typed event
+broadcasts; playback producers do not call back into the bridge. A queue delta
+publishes its revision once before `notify_queue_updated` sends the typed event,
+so notifying subscribers cannot erase the delta or advance its revision twice.
+Typed subscribers are optional. Durable
+`PlaybackSnapshot::seek_revision` recovers small seeks after delayed event
+delivery; an old event must not reset a newer clock.
+
+Anonymous QQ/Kugou search and collection completion stay on the online job lane.
+`run_catalog_fetch` checks shutdown, caller cancellation and the whole-operation
+deadline both while waiting and before returning. It does not submit an empty
+control job. Account snapshots and NCM revision checks retain their ordered owner;
+local library reads run on `db_jobs` and use database read snapshots.
+
+### Account-bound provider services
+
+`AppServices` exposes account, NCM, NCM catalog/playlist/cloud, and provider-neutral
+catalog services. Provider calls return bounded `Ticket<T>` work and normalized
+application DTOs; views do not parse upstream response JSON or own provider
+credentials. `AccountSummary` omits cookies and exposes only `has_cookie`.
+
+The account service verifies all NetEase sign-in inputs against the authenticated
+profile. Startup and active-window checks use the same service as explicit
+refresh. A confirmed guest or expired session clears the matching credential
+and active pointer in one transaction. Transport errors, incomplete identity
+responses and mismatched account IDs preserve the stored credential. Display
+fields such as nickname are optional when the identity is verified. A valid
+renewal replaces the captured credential while retaining
+the account identity. Logout clears local credentials before attempting the
+upstream logout. Late session results must still match the captured account and
+credential before they may change either.
+
+NetEase account summaries take VIP status from the authenticated profile and
+user level from the user-level endpoint. Account album counts enumerate the same
+subscription pages as Favorites. Online likes use the red-heart ID set for
+membership and the owner's liked playlist detail for default track order.
+Detail batches and likes mutations retain the selected account revision.
+
+NCM work captures the active account, cookie, and account revision on the control
+lane. The shared request runner applies the request deadline and rechecks the
+captured revision before committing results or publishing mutations. A switch
+away and back does not make an old response current. Account identity changes
+advance the revision, retire account-bound playback state, reconcile online queue
+ownership, and publish account/transport invalidation. Account-owned recommendation
+playback and provider mutations follow their dedicated contracts in
+[home recommendations](./home-recommendations.md),
+[recommendation playback](./recommendation-playback.md), and
+[cloud matching](./cloud-match.md).
+
+`NcmCatalogService` and `NcmPlaylistService` return typed track, playlist and
+page models. `NcmService::home_feed` returns only the home sections and retains
+successful sections alongside explicit per-section errors. Discover operations
+validate their paging/category inputs and return normalized cards or tracks.
+`CatalogService` owns provider-neutral search, collection-page, stream and lyric
+entry points. It delegates NCM search to the account-bound catalog service and
+rejects NCM collection, stream and lyric requests that must use dedicated NCM
+operations. A continuation is bound to its complete query identity; reject
+stale continuations before network work. The internal `sumi-ncm-api` crate owns
+NetEase HTTP transport, request encryption, cookie handling, XEAPI session state,
+and shared typed endpoint envelopes.
+`sumi-application` owns account selection and revision checks, business
+workflows, and conversion into application DTOs.
+Workflows with endpoint-specific operations not covered by a typed method use
+the same client's raw request entry point; they do not duplicate transport or
+cryptographic behavior.
+
+NCM track resolution uses the selected quality and configured fallback/trial
+policy, then records resolved display metadata and provider identity through
+application-owned database operations. These persistence writes are best effort
+and do not discard a successfully resolved stream when storage fails.
+Queue and playback workflows commit with captured account revision and playback
+intent through their respective owners. Supplement and lyric requests
+return typed models, retain per-source errors where applicable, and support
+cancellation; they do not expose raw provider envelopes.
+
+### Media identity and queue navigation
+
+`media_id_for_path` is the canonical identity for a local media path. It
+normalizes the path, uses forward slashes and case-folds it. Provider identity
+uses `TrackId` and persisted online-source mappings. Neither media nor provider
+identity identifies one queue occurrence: `entry_id` is the occurrence identity
+for cursor state, navigation, status updates, and preload ownership. Duplicate
+paths or stream URLs are valid separate queue entries. When both an entry ID and
+path are supplied, require them to identify the same persisted occurrence.
+
+The queue service owns previous/next selection and transport commands. Adjacent
+availability is derived from the current occurrence and effective queue order,
+including shuffle order; without a current occurrence both neighbors are empty.
+Previous/next controls request that projection rather than computing neighbors
+from a rendered list. Previous may select an already played row. Persistent-queue
+next selects the effective successor and enters the existing resolution/load
+path; radio mode routes next through FM. Queue mutations pass through the single
+order-change invalidation point so an obsolete preload cannot be promoted after
+its successor changes. Persistent key allocation, rebalance and transactional
+guarantees are specified in
+[database guidelines](./database-guidelines.md#persistent-queue-ordering-contract).
+
+### Playback history publication and NCM scrobbling
+
+After `append_playback_history` succeeds, the playback lifecycle raises the
+history invalidation flag; the application event bridge publishes typed
+`HistoryUpdated`, and history views refresh through `LibraryService`. A failed
+insert publishes no history invalidation. Generic play/pause/track events do not
+substitute for this history signal. History row identity, ordering, and query
+projection remain database responsibilities.
+
+NCM scrobbling defaults off and is owned by playback lifecycle. It binds an audible listening
+session to the persisted NCM source identity, accumulates only active playback
+segments across pause/resume, and submits only after at least 30 seconds. It
+respects the scrobble setting, active account cookie and session generation;
+successful provider submission marks the source as scrobbled. Views do not run a
+wall-clock timer or call the provider directly.
+
+### Local library catalog projection
+
+`LibraryService` owns catalog snapshots, changed-snapshot reads, filtered views,
+groups and track details. `application/library/catalog.rs` chooses the ordered
+database page or coherent snapshot; `library_catalog` owns Unicode matching,
+sorting, grouping, folder projection and physical-asset aggregation without a
+database or runtime dependency. Projection work over a full snapshot runs after
+the database lock is released. Root membership and CUE visibility, revision
+cache coherence, and query-plan invariants remain in
+[database guidelines](./database-guidelines.md#local-library-lightweight-index-contract).
+
+After committed library cleanup, the application reconciles the returned paths
+and session IDs with playback state: cancel matching preloads, detach removed
+queue occurrences, remove matching active/scrobble sessions, persist the queue
+snapshot and publish invalidations. A loaded source may finish from its existing
+buffer. Database cleanup does not delete audio files.
+
+`player/preload.rs` owns player-side gapless preload setup, cancellation and
+promotion readiness. `application/playback/queue_preload.rs` owns persistent
+queue selection, source resolution, row status and retry policy. Player settings
+application remains in `player/playback_config.rs`.
 
 ### Sparse queue projection after key rebalance
 
@@ -118,12 +263,13 @@ track is already playing. The two-subscriber combined-flags regression covers
 each final state without timing sleeps.
 
 Desktop selects `SUMI_DATA_DIR` or the standard local native data directory.
+On Windows, the default directory is `%LOCALAPPDATA%/Sumi`.
 Explicit `RuntimePaths` isolate instances; shared data directories fail lease
 acquisition, while distinct directories are independent. Never temporarily edit
 process environment to configure an embedded runtime.
 
-Fresh application runtimes use `EngineSettings::application_defaults()`, matching
-the former server's fresh-install saturation/dynamic-loudness defaults. The
+Fresh application runtimes use `EngineSettings::application_defaults()`, which
+sets the fresh-install saturation/dynamic-loudness defaults. The
 lower-level `EngineSettings::default()` is not the application startup policy.
 The environment adapter shares those fallback booleans; saved disabled choices
 remain disabled on reopen. Compare actual DSP settings before accepting resource
@@ -154,7 +300,6 @@ concurrency, worker limits and supervisors, including close/drain.
 playlist import supervisors belong to playback. WebDAV owns its default source
 and probe metrics. Startup timing and the runtime cache budget are runtime-wide
 AppState values; diagnostics project owner snapshots without mutating them.
-
 `application::providers::{qq, kugou}` owns shared signing algorithms and protocol
 constants. `providers::kugou::gateway::GatewayRequest` owns the anonymous client
 identity/time, Android defaults/headers, exact-body signing, bounded response
@@ -169,12 +314,20 @@ playlist and resource shapes. Wire adapters extract quality/hash/size facts. A
 valid hash remains a playback candidate without a reported size; a display badge
 requires a positive finite size as well.
 
+`library_catalog` owns the shared local-track search fields and artist-name
+separators used by application queries and GPUI. Consumers retain their own query
+operators, sorting and route-specific filtering; GPUI owns cancellable background
+matching and presentation indexes.
+
 `ncm::song::SongFacts` owns song field aliases, validity and advertised quality
 evidence for browse, summary and detail projections. Lists require positive ID
 and nonempty title; metadata-only detail may omit them. Advertised quality needs
 positive bitrate, level or privilege evidence; an empty quality object is not
 evidence. Use the shared `Lossless` label. Download authorization remains a
 separate rule. Collection parsing does not pass through song facts.
+Native NetEase song rows use the base audio formats for list badges and
+`alia` / `alias` for the visible subtitle. Provider quality evidence and
+metadata aliases remain available in their other projections.
 
 `catalog::CatalogTrack` and `CatalogCollection` are the shared song and collection
 models. NCM wire parsing produces them directly; mixed search/suggestions use
@@ -219,8 +372,12 @@ Provider metadata matching is a pure function under `providers::metadata_match`.
    clears temporary seen sets even after worker panic. SQLite roots are unique
    by `(source_kind, COALESCE(source_key, ''), source_path)`. Normalize local
    paths and WebDAV collection paths before lookup; never rebind another source.
-   Pending Full requests upgrade Incremental and cannot be downgraded. Full
-   bypasses metadata fast paths without rebuilding media IDs or memberships.
+   Public `LibraryScanMode` and request shapes stay unchanged. Private
+   `ScanIntent` carries the mode and bounded forced-cover directories through
+   pending merges and same-root reruns. Full cannot be downgraded; more than
+   256 directory keys or 64 KiB of keys promotes the intent to Full and clears
+   the narrower set. Full bypasses metadata fast paths without rebuilding media
+   IDs or memberships.
 5. **Good / base / bad:** good: B can use a free slot while A's rerun waits for
    A's worker; base: one local scan completes; bad: returning Busy solely
    because all worker slots are occupied, spawning blocked threads for every
@@ -250,13 +407,22 @@ returns progress or cleanup facts. Runtime queue reconciliation and final scan
 publication remain in the coordinator. These stages are direct calls with typed
 results, not a configurable pipeline framework.
 
+Byte permits follow retained scan payloads from producer through the 64-slot
+queue to writer batches: 64 MiB aggregate and 8 MiB per item. This accounts for
+retained payload estimates, not a hard RSS ceiling. Cache-success embedded covers
+clear their byte buffers before enqueue; oversized fallback/lyric items fail
+explicitly at admission. Dropping work, cancellation and errors return permits;
+lyrics are stripped before persistence.
+
 ### Automatic local scans
 
 `LibraryScanSettings { scan_on_startup, watch_folders }` defaults both fields to
 true and persists independently of engine settings in `library-scan.json`.
 The runtime owns one OS watcher and a sleeping supervisor. Keep one dirty entry
 per root, debounce 600 ms with a 3 s maximum postponement, and promote overflow
-to Full. Ignore Access and app-data writes. WebDAV is never filesystem-polled.
+to Full. Image/CUE events retain Incremental mode and force cover/metadata probes
+for affected directories; merges preserve that intent, including both rename
+parents. Ignore Access and app-data writes. WebDAV is never filesystem-polled.
 Automatic scans call `rescan_library(root_id, mode)` on the same control lane:
 late events for deleted IDs must return NotFound, never recreate roots by path.
 Rescan uses the persisted kind/key/path identity, including older DAV path
@@ -343,7 +509,7 @@ is separate from deterministic tests.
 5. **Good / base / bad:** good: isolated actual output, source adoption evidence,
    normal owner join and raw diagnostics; base: ordinary shared pause/resume;
    bad: accepting a pre-shutdown measurement after killing its hung owner.
-   Silent PCM does not certify FLAC/HTTP or audible quality.
+   Silent PCM does not certify compressed-stream decoding or audible quality.
 6. **Tests required:** `test_shared_resume.py` starts actual owned child processes
    to prove startup/measurement/shutdown deadlines reap them and ordinary exit is
    preserved. Device cases independently check exact cycles, positive progress,
@@ -357,8 +523,8 @@ is separate from deterministic tests.
 
 Good: a held next-track resolution does not delay pause; closing joins both lanes.
 Base: a typed play ticket completes and a snapshot observes actual state.
-Bad: recreating HTTP routes in a JSON dispatcher or exposing mutable `AppState`
-to a view merely to avoid calling an existing service.
+Bad: recreating an application operation in a UI dispatcher or exposing mutable
+`AppState` to a view merely to avoid calling an existing service.
 
 ## 6. Tests Required
 
@@ -368,15 +534,16 @@ the explicit real-output integration:
 Cover bounded admission, held/stale work, independent zero-subscriber effects,
 snapshot recovery, startup/normal/repeated close, directory conflicts/reopening
 and persistence failures. Use completion barriers for ordering assertions.
-HTTP envelope/auth tests belong to `sumi-api-server`; domain tests to `sumi-application`.
+Application behavior belongs in `sumi-application` tests; native projection
+behavior belongs in the desktop integration tests.
 
 ## Current-track lyric identity and cancellation (2026-11-11)
 
 ### 1. Scope / Trigger
 
 Applies to `assets::AssetService::current_lyrics`, its cache/provider pipeline and
-native metadata projection. HTTP URLs and local audio-cache paths can represent
-one NCM song. Display metadata is not a stable provider identity.
+native metadata projection. Provider stream URLs and local audio-cache paths can
+represent one NCM song. Display metadata is not a stable provider identity.
 
 ### 2. Signatures
 
@@ -392,22 +559,31 @@ one NCM song. Display metadata is not a stable provider identity.
 Capture playback path/generation on control. Infer NCM song ID
 from `online_track_sources` for that path off-thread, not from a newer UI snapshot.
 A conflicting explicit/stored ID fails closed. Overrides precede sidecar/embedded
-lyrics, which precede cache/provider. Runtime embedded lyrics are valid for HTTP
-tracks without filesystem probing. Known IDs use `online-lyrics/ncm-{id}.json`;
-unknown local tracks retain normalized metadata hash names. Unknown HTTP media
+lyrics, which precede cache/provider. Runtime embedded lyrics are valid for
+online tracks without filesystem probing. Known IDs use
+`online-lyrics/ncm-{id}.json`; unknown local tracks retain normalized metadata
+hash names. Unknown online media
 must not initiate speculative metadata search. Empty lyrics are not cached.
 
-Cache reads admit at most 2 MiB per entry. Writes reuse the existing atomic file
-writer. Optional write/admission failure cannot discard successfully resolved
+Cache reads admit at most 2 MiB per entry. NetEase lookups reuse a cached selection
+only when its effective format order matches the current request. Legacy arrays
+are accepted for the historical default order. Provider lookups with a fixed
+format can reuse their cache across order changes. Writes reuse the existing
+atomic file writer. Optional write/admission failure cannot discard successfully resolved
 lyrics. The entire result, including errors, crosses the final control-lane
 track check and actual source-dependency check. Work never occupies GPUI or an audio callback.
-`LyricsRequestControl` binds an NCM account revision only when preparation needs
-an NCM online fetch, including local metadata search. Local, embedded, cached and
-QQ/Kugou results are account-independent. Retain this control with published
-lyrics so later account notifications invalidate only an obsolete NCM dependency.
-Each control belongs to one request and its result; submitting a clone again is
+`LyricsRequestControl` is the single request owner for baseline, optional upgrade,
+completion and cancellation notifications. It uses one ticket: publish a local
+or provider baseline first, then allow a strictly higher-format exact-ID upgrade
+through the same control while retaining the final ticket. Baseline-local
+dependencies remain account-independent; only the optional fetch records its
+actual NCM account dependency, so account changes cancel that fetch without
+discarding the local baseline. Observers wait on `wait_update(after_version)` and
+wake on publication, completion, error, cancellation or supervisor exit. Each
+control belongs to one request and its result; submitting a clone again is
 `InvalidInput`. A retry creates a new control and native lyric revision rather
-than resetting the dependency of an earlier request.
+than resetting the dependency of an earlier request. Highest-priority baselines
+do not admit impossible provider upgrades.
 
 Native metadata owns a track generation and a separate lyric revision/cancellation
 token. Track/tag replacement invalidates both assets. Account replacement
@@ -423,9 +599,9 @@ uncancelled request after shutdown. Dropping a `Ticket` alone is not cancellatio
 
 | Condition | Required result |
 |---|---|
-| First uncached HTTP play with persisted NCM ID | Exact-ID lookup; not terminal empty and not title search |
+| First uncached online play with persisted NCM ID | Exact-ID lookup; not terminal empty and not title search |
 | URL renewal or local audio-cache replay | Same ID cache; no wrong same-name song |
-| Local sidecar / HTTP embedded lyrics | Local content precedes provider/cache |
+| Local sidecar / embedded lyrics | Local content precedes provider/cache |
 | Invalid explicit ID / mismatched persisted ID | InvalidInput / Conflict |
 | Provider failure while identity remains current | Preserve typed error; do not cache |
 | Track replaced, or a bound NCM account replaced, during success or failure | Conflict; no stale publication |
@@ -462,7 +638,7 @@ single service-owned typed lookup; both views consume the guarded projection.
 ### 1. Scope / Trigger
 
 Applies to repository configuration, local lyric matching and TTML parsing shared
-by native and HTTP clients. Rich background/ruby/duet rendering is separate.
+by native consumers. Rich background/ruby/duet rendering is separate.
 
 ### 2. Signatures
 
@@ -477,15 +653,32 @@ The existing request has `song_id` and `lyric_dirs`; the result has `lyrics` and
 ### 3. Contracts
 
 `AssetService::refresh_local_lyrics()` invalidates the application-owned index in
-constant time. `CurrentLyricsRequest.lyric_dirs` remains the shared native/HTTP
-input; empty directories disable overrides. Index access runs only on blocking
-jobs, uses cancellable serialized admission, and checks application shutdown.
+constant time. `CurrentLyricsRequest.lyric_dirs` is the shared service input;
+empty directories disable overrides. `LocalLyricLibrary` owns one committed
+`Arc` snapshot plus desired roots and an epoch. A single cancellable refresh task
+runs through `db_jobs`; readers use the committed snapshot without taking the
+scan lock, and shutdown is drained by the existing `Jobs` owner. During the
+first scan for an epoch, the request may publish available sidecar or embedded
+lyrics. Repository matches and the final source choice use the current epoch.
+A newer epoch cancels the old scan and wakes obsolete waiters with `Conflict`.
+Warm lookups use the committed snapshot and validate directories at most once per
+second. Root canonicalization runs on the blocking refresh worker. Reuse the
+prepared result when validation keeps the same index.
 
 Limits: 16 roots, 1024 directories, 65,536 directory entries, 8 MiB conservative
 retained path/key allocation budget, 2 MiB per file, and 128 MiB decoded content
 per scan. No lyric bodies are retained. Rejected configurations retain a small
 failure record until Refresh/configuration changes; native InvalidInput failures
 wait for user action rather than retrying on the worker timer.
+
+All LRC/YRC/QRC/LYS/ESLRC/SRT/ASS/TTML and embedded parser paths share one
+request parser budget: 2 MiB input, 20,000 output lines, 8 MiB cumulative text
+copying and 100,000 words across auxiliary, candidate, translation and
+romanization tracks. LRC timestamp fan-out is checked with bounded multiplication
+before copying. Cache deserialization and bounded sidecar/index reads apply the
+same input/output limits. Budget errors propagate through the service and the
+embedded helper's `Result<Option<_>, String>`; normalized Vec output is restored
+only after the bounded parse succeeds.
 
 Exact NCM filename suffix or TTML metadata ID wins. Conflicting IDs reject the
 candidate; known provider tracks never fall through to title matching. Local
@@ -494,14 +687,23 @@ normalized artist set (separators `/ ; , 、 &`). Missing artist information can
 establish a local match. TTML precedes LRC across roots; root order then applies.
 Multiple candidates of equal format/root priority are an ambiguous miss.
 
+Sidecar discovery performs at most one directory enumeration after ordered direct
+candidates. Embedded preparation distinguishes `Unknown` from
+`Prepared(None)`/`Prepared(Some(_))`; runtime nonempty lyrics are reusable, while
+empty or absent runtime lyrics remain `Unknown`. A request reuses the tag-only
+preparation result if an index completion causes a second lookup; it does not
+probe tags again. Tag preparation uses bounded Lofty metadata reads without
+properties or cover art, and cancellation is checked around sidecar, tag and
+final-publication stages.
+
 At startup, decoder title/artist may be absent while the local catalog already
 contains them. For local unknown-ID repository matching, fill missing or blank
 decoder fields from `AppDatabase::media_metadata_for_path`, the same persisted
 metadata used by playback projection. Keep this lookup on the existing blocking
 job; do not reopen audio or force a second UI refresh to obtain identity.
 
-Each lookup validates recorded nested directory timestamps, and rereads the
-selected bounded file. In-place identity edits are revalidated before publishing;
+Refresh checks recorded nested directory timestamps. Lookup rereads the selected
+bounded file. In-place identity edits are revalidated before publishing;
 Refresh discovers changed metadata keys even if directory timestamps did not
 change. There is no idle filesystem watcher/poll or per-track recursive walk.
 Symbolic links are skipped. Missing/invalid/empty candidates fall through to the
@@ -538,7 +740,10 @@ Required regressions: filename/metadata IDs, title+artist/ambiguity, directory
 order and nested changes, selected-file replacement, explicit refresh, oversized
 files/index rejection, catalog matching before decoder tags arrive,
 cancellation before/during scan and while waiting, legacy
-TTML plus nested background isolation, and native stale-result/artwork retention.
+TTML plus nested background isolation, parser input/line/word/text budgets,
+Unknown versus Prepared embedded results, single-enumeration sidecar discovery,
+same-ticket baseline-before-upgrade publication, cancellation wake-up, account
+change preserving an independent baseline, and native stale-result/artwork retention.
 Runtime fixtures use owned silent audio, real folder selection, paused refresh,
 persistence/restart, both themes and clean joined shutdown; never upstream probes.
 
@@ -552,13 +757,13 @@ metadata within the first blocking lookup.
 
 ## 7. Wrong vs Correct
 
-Wrong: call synchronous `AppRuntime::start` inside an Actix/Tokio test; its
+Wrong: call synchronous `AppRuntime::start` inside an async-executor test; its
 `blocking_recv` panics inside the executor.
 Correct: call `launch`, await readiness, then join via `spawn_blocking` at close.
 
-Wrong: frontend subscribes to engine events and becomes the only owner of
-natural-end/preload effects. Correct: application bridge executes effects even
-when every frontend/WS subscriber is absent.
+Wrong: a native view subscribes to engine events and becomes the only owner of
+natural-end/preload effects. Correct: the application bridge executes effects
+even when no native subscriber is mounted.
 
 
 ## Scenario: negotiated output readback (2026-11-15)

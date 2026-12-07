@@ -5,7 +5,7 @@
 Apply when changing desktop external control, local catalog projection, MCP
 authentication or client configuration. `sumi-mcp` owns the Streamable HTTP
 protocol adapter over `AppServices`; GPUI owns user settings and joined listener
-lifecycle. MCP remains independent of the audio-server process and VCP.
+lifecycle. MCP remains independent of VCP.
 
 ## 2. Signatures
 
@@ -39,6 +39,10 @@ Stop closes connections and drains owned jobs before dropping the runtime.
 Tools: `get_playback_status`, `get_now_playing`, `play`, `pause`, `stop`,
 `next_track`, `previous_track`, `seek {positionMs}`, `search_library {query,limit}`,
 `play_track {id}`. All arguments reject unknown fields. Times are milliseconds.
+Each tool's input schema is generated from the same Serde parameter type used
+to deserialize calls. Schema bounds describe the client contract; the server
+still validates bounds and numeric finiteness before invoking application
+services.
 `play_track` replaces the queue with the selected local catalog item and requests
 playback; `isLoading` is a pending engine state, not decode success. Poll state
 when completion matters. `next_track`/`previous_track` reuse existing queue rules.

@@ -1,6 +1,6 @@
 # Shared-output pause/resume probe
 
-`crates/lyne-app/examples/shared_resume_probe.rs` exercises the real embedded
+`crates/sumi-application/examples/shared_resume_probe.rs` exercises the real embedded
 application and default shared output without starting a GUI, HTTP listener or
 changing the user's profile. It is an explicit device acceptance tool, not a
 unit test or callback performance benchmark. It does not close the entire engine
@@ -9,8 +9,8 @@ reliability task.
 ## Build and runtime closure
 
 ```powershell
-cargo clippy -p lyne-app --example shared_resume_probe --locked -- -D warnings
-cargo build -p lyne-app --example shared_resume_probe --release --locked
+cargo clippy -p sumi-application --example shared_resume_probe --locked -- -D warnings
+cargo build -p sumi-application --example shared_resume_probe --release --locked
 pwsh -NoProfile -File scripts/stage-windows-runtime.ps1 `
   -Root target/release/examples/shared_resume_probe.exe -Profile release
 ```

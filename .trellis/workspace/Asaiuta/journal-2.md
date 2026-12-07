@@ -1139,7 +1139,7 @@ Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality
 
 ### Summary
 
-用户确认独立构建目录应在测试或验收完成后清理。已将规则写入 [AGENTS.md](../../../AGENTS.md#development-tools-and-rust-build-cache)，测试运行说明链接到该唯一规则。本轮使用共享 target，没有创建独立构建目录；本轮临时源码副本将在测试收尾时清理。
+用户确认独立构建目录应在测试或验收完成后清理。规则当时写入 `AGENTS.md`，现可见[仓库构建缓存约定](../../spec/backend/quality-guidelines.md#project-filesystem-boundary)。本轮使用共享 target，没有创建独立构建目录；本轮临时源码副本将在测试收尾时清理。
 Topics: [docs/testing.md](../../../docs/testing.md)
 
 ### Git Commits

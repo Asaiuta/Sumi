@@ -18,7 +18,7 @@
 | 窗口/显示器 | `\\.\DISPLAY5`，2560x1440，标称 165 Hz（`EnumDisplaySettings` 整型模式，非实测 VRR） |
 | DPI | 96，客户端 1280x800 逻辑像素 |
 | 桌面二进制 SHA-256 | `03f3ea2d3bc83b20689f3d39b2a1e6c85f67394f561d87f2ab441881fbf99fd3` |
-| 二进制构建 | `cargo build -p lyne-desktop-gpui --release --locked --features native-probe` |
+| 二进制构建 | `cargo build -p sumi-desktop-gpui --release --locked --features native-probe` |
 | 服务二进制 | `target/release/audio_server.exe`（2026-11-11 23:01） |
 | PresentMon | 2.6.0 x64，SHA-256 `b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af` |
 | 曲库 | `D:\移动云盘挂载\15869685321\Music` |
@@ -57,7 +57,7 @@
 
 两条路径 `underrun`、`shortfall`、`monotonic reset` 均为 0，`pass=true`。
 差距来自整轨 f64 解码 vs 有界 PCM 窗口，与
-`crates/lyne-app/src/settings.rs` 中该开关的注释一致：关掉它会把与时长无关的
+`crates/sumi-application/src/settings.rs` 中该开关的注释一致：关掉它会把与时长无关的
 ~4 MiB 窗口变成整轨解码。
 
 复现：
@@ -99,7 +99,7 @@ npm --prefix tools/performance run perf:sumi-playback-stability -- `
 
 ```powershell
 python tools\performance\native\run.py --architecture embedded --mode audio `
-  --binary target\release\lyne-desktop-gpui.exe `
+  --binary target\release\sumi-desktop-gpui.exe `
   --presentmon C:\Tools\PresentMon-2.6.0-x64.exe `
   --out tools\performance\output\native-base-20261112-c `
   --scenarios playing-normal-full playing-timed-full paused-full `

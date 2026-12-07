@@ -1,14 +1,41 @@
 # Remote Fetch Boundaries
 
+## Application transport policies
+
+- Fixed QQ/Kugou/Shazam endpoints share the bounded provider client: 5-second
+  connect timeout, 8-second total timeout (Shazam overrides to 10), no system
+  proxy, at most five public-only redirects. The resolver rejects an entire DNS
+  answer if any address is non-public. Initial arbitrary URLs require explicit
+  admission because literal IPs bypass reqwest DNS resolution.
+- Artwork uses the same public admission/resolver with no proxy or redirects and
+  a 12-second total ceiling. Its caller's shorter cancellation/body budget still applies.
+- Audio caching and durable downloads share the HTTPS CDN allowlist and at most
+  five validated redirects. Cache admission upgrades HTTP CDN URLs to HTTPS,
+  preserving path/query, and keeps the 12-second whole-request deadline. Durable
+  downloads retain their long-transfer/stall limits. These allowlisted transfers
+  retain proxy support; destination DNS filtering cannot validate proxy resolution.
+- Upload purpose allowlists and no-redirect handling remain below. Configured
+  WebDAV PROPFIND keeps private NAS access, no proxy, a 12-second timeout and
+  same-origin credentialed redirects. Decoder private-address restrictions remain
+  separate, as documented in the source contract below.
+- NCM API responses, including public-key handshakes, have a 32 MiB body cap:
+  precheck available `Content-Length` and count actual chunks delivered after
+  reqwest decoding. XEAPI plaintext/gzip JSON output is capped at 64 MiB;
+  decompression reads at most limit + 1 before rejecting overflow. Handshake
+  base64 key input and AES-decrypted key plaintext each have a 1 MiB cap.
+  Exceeding an NCM cap returns `NcmApiError::ResponseTooLarge`, mapped to
+  `AppError::Upstream`, without retry.
+- Network regressions use explicit loopback fixture clients or a pinned first-hop
+  fixture; production clients are never weakened for tests.
+
 ## 1. Scope / Trigger
 
-Use this contract whenever server input can select a remote media URL, a
+Use this contract whenever application input can select a remote media URL, a
 configured WebDAV source, or a WebDAV library traversal path. These inputs have
 different trust models and must not share an untyped string fallback.
 
-This document owns source classification and traversal behavior. NCM raw
-override behavior remains owned by [NCM Proxy Contract](./ncm-proxy-contract.md),
-and library membership finalization remains owned by
+This document owns source classification and traversal behavior. Library
+membership finalization remains owned by
 [Database Guidelines](./database-guidelines.md#local-library-root-membership-and-cleanup-contract).
 
 ## 2. Signatures
@@ -47,7 +74,18 @@ pub(in crate::application::analysis) fn scan_webdav_library(
 ```
 
 Production WebDAV traversal limits are depth 64, 100,000 listed entries, and
-one hour elapsed time.
+one hour elapsed time. Each PROPFIND body has an 8 MiB cap: precheck available
+`Content-Length` and read at most limit + 1 bytes before rejecting overflow as
+`WebDavError::Http`. A public browse admits at most 10,000 entries; exceeding
+that entry limit is `WebDavError::Xml`. Scans pass the remaining global entry
+budget into the parser. It validates the closing tags and single multistatus
+root before returning. Malformed or incomplete XML fails the listing and
+preserves existing memberships. A complete XML document that exceeds the
+entry budget returns an explicitly truncated listing, so the scan is partial
+and preserves unvisited memberships. XML field text is capped at 8 KiB
+per field and 2 MiB total; exceeding either is `WebDavError::Xml`. Budget
+failures do not retry. These bounds retain the existing 5-second connect,
+12-second total timeout and same-origin credentialed redirect policy.
 
 ## 3. Contracts
 
@@ -56,26 +94,28 @@ one hour elapsed time.
 | Request-supplied HTTP(S) media URL | Validate through `validate_path` before queue persistence or playback. M3U/PLS entries use the same boundary as direct loads. |
 | Public/NCM/playlist media | Construct `MediaSourceAccess::public_only()` and persist `source_identity = 'public'`; never infer WebDAV authority from a matching URL. Playlist append/replace maps every validated entry through `QueueEntryInput::path(path, QueueSourceSelection::Public)` and uses the source-aware queue APIs. |
 | Playlist WebDAV URL | Reject `webdav://` and `webdavs://`; a playlist has no configured source identity with which to bind credentials. |
-| Configured WebDAV source | Require a persisted `source_key`, normalize the media URL against that source's origin and collection path, then construct one `MediaSourceAccess` binding credentials to that source. `trusted_origin` validates that the configured origin is an HTTP(S) URL with a host; it no longer grants a private-address allowance, because the core removed every destination-policy opt-in. A source configured on a LAN/private address can therefore no longer be opened by the decoder. |
+| Configured WebDAV source | Require a persisted `source_key`, normalize the media URL against that source's origin and collection path, then construct one `MediaSourceAccess` binding credentials to that source. `trusted_origin` validates that the configured origin is an HTTP(S) URL with a host. Decoder metadata probes and playback use Core's destination policy, which rejects private/LAN addresses on direct connections. |
 | Source key omitted for indexed media | Infer from durable `library_root_memberships`; exactly one WebDAV owner grants configured access, no owner stays public-only, and multiple owners fail closed. |
 | Persistent queue replay/preload | Consume `QueueEntryRecord.source`: `OnlinePending` requires provider resolution; `Path` carries `QueueSourceAccess::{Public, InferWebDav, WebDav, MissingWebDav}`. Storage decodes identity strings and provider metadata once; playback does not infer state from an empty path or choose credentials from process-global defaults. |
 | Duplicate queue URLs | Treat `entry_id` as the cursor and preserve the typed source access; path equality alone cannot identify an entry or authorize credentials. |
 | Library scan root without `source_key` | Treat as local only after local path validation. Reject HTTP(S), and reject leading `/` on Windows; on non-Windows, leading `/` remains a local absolute path. |
 | WebDAV response href | Resolve with `Url`, reject userinfo/query/fragment, require normalized scheme/host/effective-port equality, and require collection-path containment before returning a media URL. |
-| Credentialed redirect | The pinned core validates every destination unconditionally: a custom DNS resolver rejects loopback/private/link-local/CGNAT/reserved addresses, and `redirect::Policy::custom` re-resolves and re-validates every hop, erroring instead of following a rejected one. A rejected hop sends no second request. WebDAV PROPFIND additionally rejects cross-origin redirects before another authenticated request. |
+| Credentialed redirect | Core's direct-connection resolver rejects loopback/private/link-local/CGNAT/reserved addresses. Its redirect policy also resolves and validates each target through local DNS before following it. A rejected hop sends no second request. Proxy-side target resolution remains outside those local checks. The separate WebDAV PROPFIND client allows private hosts and rejects cross-origin redirects before another authenticated request. |
 | WebDAV traversal identity | Normalize absolute href paths, query/fragment suffixes, percent encoding, separators, dot segments, trailing slashes, and ASCII case for cycle detection. |
 | Traversal bound or ASCII-case collision | Finish as partial, preserve unseen memberships, expose `scan_status = "partial"` and `partial_reason`, and keep the outer task terminal status as `success`. |
 | Cancellation, browse failure, or indexing write failure | Finish as an error and retain the last committed membership set. |
 
 DNS resolution and redirect-hop validation run in the HTTP client that actually
-opens the media. The app must not add a blocking Actix DNS preflight and claim
-rebinding protection. `audio-engine-core` revision
-`af5899886939add755217cc72865ed8426e3d9cc` (1.0.1) owns the destination policy
-for decoder and AutoMix traffic. That policy is unconditional — there is no
-policy value to pass — so application code must not reimplement, relax, or claim
-to override it. What the application still owns is which configured source may
-attach credentials: `validate_path` for request-supplied URLs, source resolution,
-and `MediaSourceAccess` as the only producer of credentials.
+opens the media. The app must not add a blocking DNS preflight in the request
+handling layer and claim rebinding protection. `audio-engine-core` revision
+`dbe2ed9d676f3220a5d7743dbd151ca46b552442` (2.1.0) owns the destination policy
+for decoder and AutoMix traffic. `MediaSourceAccess` exposes no destination-policy
+override. Core's resolver checks direct connections, and its redirect policy
+checks each target through local DNS. Its HTTP client retains system proxy support,
+so these checks cannot validate proxy-side target resolution. Application code
+must preserve Core's checks and bind credentials through `MediaSourceAccess` and
+the configured source resolution boundary. `validate_path` owns admission of
+request-supplied URLs.
 
 ## 4. Validation & Error Matrix
 
@@ -89,11 +129,11 @@ and `MediaSourceAccess` as the only producer of credentials.
 | Media belongs to multiple WebDAV sources and has no explicit key | Reject as ambiguous; do not choose the default source. |
 | Queue row has `source_identity = 'webdav'` but its source was deleted | Decode the missing binding as `QueueSourceAccess::MissingWebDav` and fail closed on use; do not reinterpret it as public or another configured source. |
 | Cross-origin, userinfo, query, fragment, encoded parent/slash, or collection-escape href | Skip/reject before indexing or decoder open. |
-| Same-origin WebDAV redirect | Preserve Basic Auth and the trusted-origin policy. |
+| Same-origin WebDAV redirect | PROPFIND preserves Basic Auth within the configured origin. Decoder redirects also pass Core's destination checks. |
 | Redirect target rejected by address/origin policy | Send no second authenticated request. |
-| HTTP(S) library scan root without `source_key` | HTTP 400; do not reinterpret it as WebDAV. |
-| Existing configured WebDAV source on a private host | Accept its source-relative path. |
-| Missing, empty, or malformed WebDAV `source_key` | HTTP 400 before creating a root or spawning work. |
+| HTTP(S) library scan root without `source_key` | `AppError::InvalidInput`; do not reinterpret it as WebDAV. |
+| Existing configured WebDAV source on a private host | Accept its source-relative path for browse/scan admission. Private-host PROPFIND remains available. Decoder metadata probes and playback retain Core's direct-address restrictions. |
+| Missing, empty, or malformed WebDAV `source_key` | `AppError::InvalidInput` before creating a root or spawning work. |
 | Absolute URL or traversal in a WebDAV browse path | Reject as an invalid source-relative path. |
 | Encoded, case, slash, or trailing-slash directory alias | Visit at most once by normalized key. |
 | Two distinct paths differ only by ASCII case | Skip the collision, mark the scan partial, and perform no stale cleanup. |
@@ -256,7 +296,7 @@ let upload_url = upload_url(&base, object_key)?;
 send_file(&client, &cancel, &progress, &upload_url, &prepared, token).await?;
 ```
 
-The address filter remains centralized in the application transfer client
-because the pinned engine helper is private and its decoder resolver uses a
-different blocking transport. This avoids a second application copy without
-adding a public engine API solely for this client.
+`http_policy` owns the application's public-address predicate, literal URL
+admission, DNS resolver and async/blocking builders. Source admission shares that
+predicate. The pinned decoder owns its separate transport; these application
+helpers do not alter its configured-WebDAV restrictions.

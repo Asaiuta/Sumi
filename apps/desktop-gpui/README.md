@@ -25,11 +25,44 @@ mock pages. Their navigation and related controls remain inactive.
 
 ## Settings coverage
 
-The settings dialog and its search results show the same availability labels. Search by a setting name, a group such as “Taskbar lyrics”, or a status such as “Beta”. Read-only entries show their dependency at the group heading.
+In the full player, artist and album links open their detail pages and collapse
+the player. Track badges show the provider, confirmed quality when available,
+and the active lyric format. The quality badge opens Output Information.
 
-Appearance → Player layout and the full-player toolbar select Classic, Fullscreen Cover, Full Lyrics or Apple Music. Full Lyrics keeps transport visible when the queue replaces lyrics. Apple Music places playback and volume controls beneath the artwork. The layout setting carries a Beta label pending the multi-DPI and installed-reference checks.
+General offers a main-window render-rate and process-memory overlay. Playback
+settings can restore the current queue entry at its last clean-exit position
+and start playback automatically. The two playback options default to off.
+Local & Cache includes size limits and confirmed clearing for the Apple Music
+animated-cover disk cache.
 
-The playback bar supports original, translated and timed-word lyrics. The full player can show the playback source and estimate a highlight for lines without word timing. The quality shortcut changes the preferred tier for subsequent NetEase stream requests. Windows can keep the display awake during playback. These controls, NetEase listening reports, the in-page list filter shortcut and draft WebDAV connection tests carry a Beta label pending broader runtime testing.
+Select Fluid under Appearance → Player Background to reveal the rendering engine,
+flow speed, render scale, frame rate, and freeze-on-pause settings. Mesh Gradient
+also offers a bass-driven beat pulse. Freeze on Pause is on by default. The
+full-player background uses the current cover and stops animating when the player
+is closed, the window is hidden, or reduced motion is enabled.
+
+Search settings by an option name, a group such as “Taskbar lyrics”, or a status such as “Beta”. Uniform read-only groups display their status at the section title. Mixed groups mark the affected options. Auto-immersive mode starts enabled and NetEase scrobbling starts disabled on a fresh profile.
+
+Appearance offers Fade, Slide and Zoom page transitions. Shared element transitions
+animate the cover and crossfade the view when opening or closing Classic and AM
+Style full-player layouts with artwork. When switching between any of the four
+layouts in the full player, the cover moves and resizes where both layouts show
+it. It fades when entering or leaving Fullscreen Lyrics. Pages such as search
+and collection details show a spinner while waiting for initial results.
+Collection details, Daily, Liked, Cloud and History fade in the new content
+state. Cover cards and detail headers blend newly loaded artwork over its
+placeholder. Reduce Motion settles transitions immediately and keeps the
+loading indicator static.
+
+Hover over the middle of the sidebar's right edge to fade in the collapse or expand handle in a wide window. Keyboard focus also reveals it. The handle fades out when the pointer or keyboard focus leaves. Narrow windows collapse automatically and remember the wide-window choice. In the expanded sidebar, the plus button at the right of My Playlists opens the playlist creation dialog. Choose Customize Sidebar from the sidebar context menu to open its editor.
+
+Open the layout picker in the full-player toolbar and select one of four preview cards. Fullscreen Lyrics keeps transport visible when the queue replaces lyrics. AM Style places playback and volume controls beneath the artwork. Settings shows the cover/lyrics ratio and automatic cover centering in Classic mode. Click a time label in the playback bar or full player to cycle the time display. Use the playback bar or system tray to toggle desktop lyrics and the floating window's toolbar to lock or unlock it.
+
+Playback settings provide an optional sequential track fade-in/fade-out with a 50–500 ms duration, including pause and stop. Track Transitions offers a separate, default-off 500 ms crossfade for automatic advancement between preloaded local tracks at original speed and pitch.
+
+Loaded audio, online and download controls stay usable during background refreshes and show edits immediately while service commits remain ordered. Repeated unsent edits to one field keep the latest choice. A failed commit restores confirmed values and retains its error. Output-device discovery refreshes independently on entry or retry, without delaying unrelated audio controls or running again for each settings change.
+
+The playback bar supports original, translated and timed-word lyrics, with a slide and fade when the line changes. Reduced motion switches lines immediately. The main playback bar's progress tooltip can include the lyric at the displayed position. Open the song menu from the More button beside the favorite button in the title row. The full player can show the playback source and estimate a highlight for lines without word timing. The quality shortcut changes the preferred tier for subsequent NetEase stream requests. Windows can keep the display awake during playback. These controls, NetEase listening reports, the in-page list filter shortcut and draft WebDAV connection tests carry a Beta label pending broader runtime testing.
 
 ## Build and run on Windows
 
@@ -47,7 +80,10 @@ launcher accepts `-DataDir` and `-Binary`; data defaults to
 `%LOCALAPPDATA%/Sumi`.
 Startup initializes application services off the GPUI thread. Closing signals
 cancellation, then joins owned workers after the window event loop exits.
-There is no runtime dependency on Node, Python, a WebView, or a local listener.
+The player and its GPUI interface run without Node, Python or a local listener.
+The optional NetEase web sign-in window uses the Windows WebView2 Runtime and
+hands its NetEase session to the same application service as manual Cookie
+sign-in. QR and manual sign-in are available independently of WebView2.
 
 ## Validation
 
@@ -77,6 +113,7 @@ remaining routes, settings, OS integrations and packaging remain pending.
 - `service_adapter/state.rs`, `local_catalog.rs`, `lyric_content.rs` and
   `formatting.rs`: playback snapshot, local catalog, lyric timeline and shared display formatting.
 - `shell.rs`, `navigation.rs`: shell and typed route history.
+- `shell/header.rs`: animated home-link brand hover scale, keyboard-focusable brand control and native caption controls.
 - `tooltip.rs`: delayed hints, reference motion and collision-aware placement.
 - `library/`, `collections.rs`, `folders.rs`: local views and directory navigation.
 - `player/`, `background.rs`: native playback/lyrics/artwork rendering.
@@ -87,9 +124,12 @@ remaining routes, settings, OS integrations and packaging remain pending.
 - `search/`, `online/`: bounded search/detail requests and native provider views.
 - `recent/`: serialized history reads/clearing and mixed local/online playback.
 - `track_row.rs`, `paged_list.rs`, `filter_input.rs`: shared list geometry and states.
+- `controls.rs`, `likes.rs` and `online_likes.rs`: shared action styles and local/account-bound song likes; row-like hover follows the primary-text treatment. Full-player likes retain the player foreground and circular hover/press fills, including the AM Style star button.
 - `assets/`: original icons, default artwork and original brand font outlines.
 
-The shell has an explicit GPUI view cache; playback ticks invalidate the player.
+The header, settings, sidebar and route content use separate GPUI view caches.
+Track changes update affected list state and reuse unchanged detail-cover paint.
+Playback ticks invalidate the player.
 Views receive bounded, coalesced notifications instead of snapshot polling.
 The player clock stops when paused or minimized; quality metadata is derived on
 track/catalog changes. Large catalog and lyric snapshots are shared with `Arc`.
@@ -114,8 +154,10 @@ A single writer coalesces edits and drains its final snapshot on normal close.
 Playback history remains backend-owned and follows the existing retention policy;
 it is not a source of lifetime listening-duration statistics.
 
-The blurred artwork background is rasterized off the UI thread with a maximum
-640-pixel edge, then drawn as a native image. This limits the final texture to
+The blurred artwork background follows SPlayer-Next's centered 1.5× cover
+crop, 45 px pre-scale blur, 1.2× saturation and 50% black overlay. Windows
+produces the image on the GPU. The SVG fallback runs off the UI thread.
+The maximum 640-pixel edge limits the final texture to
 1.56 MiB (about 1 MiB at 1220x780); it is not a bound on total process or temporary
 filter memory. Raster sources are admitted only up to 8192 pixels per edge,
 16,777,216 pixels and 64 MiB of decoder-reported pixel data, with image decoder

@@ -120,8 +120,8 @@ Local task evidence is retained under
 - `p2-perf-01/`: the earlier memory rejection, preserved with zero timing samples.
 
 After measurement had ended, the final current code (including the IIR initial
-seed correction) passed `cargo test -p lyne-app --release --locked --lib --
+seed correction) passed `cargo test -p sumi-application --release --locked --lib --
 --test-threads=1`: **603 passed, 1 ignored**. The ignored case remains the explicit
 manual resample-cache I/O benchmark. Strict all-target/all-feature Clippy for both
-`lyne-app` and `lyne-desktop-gpui` also passed. This closes the previous full-backend
+`sumi-application` and `sumi-desktop-gpui` also passed. This closes the previous full-backend
 coverage gap after the final seed patch; it does not replace any device or UI gate.

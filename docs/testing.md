@@ -2,7 +2,7 @@
 
 从仓库根目录执行。推荐通过 `scripts/cargo.ps1` 运行测试（负责共享主仓库 `target/`、进程级 `.tmp/cargo-temp` 与 `sccache`），并与主仓库直接 `cargo` 统一共用 `D:\Rust\.cargo`。可用 `scripts/prune-cargo-cache.ps1` 定期清理过期增量缓存。普通测试不执行 `#[ignore]` 的设备、外部夹具和性能验收。按下面的具体入口选择验收，避免一次运行全部忽略测试。
 
-独立构建目录在验证后的清理要求见 [仓库构建缓存约定](../AGENTS.md#development-tools-and-rust-build-cache)。
+独立构建目录在验证后的清理要求见 [仓库构建缓存约定](../.trellis/spec/backend/quality-guidelines.md#project-filesystem-boundary)。
 
 通用 HTTP/WS 宿主和对应 smoke 已退役。应用行为由 Rust 服务测试、GPUI 投影测试和下方嵌入式音频集成入口验证；MCP 仅验证其自身声明的本机工具接口。旧服务的 HTTP 延迟、WebSocket 契约与独立进程基线不代表当前客户端验收。
 
@@ -27,7 +27,30 @@ pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --lib app_datab
 # 播放投影，不启动应用运行时或音频设备
 pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release service_adapter::state:: --locked
 pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release local_catalog:: --locked
+
+# 设置加载/提交排序、显示草稿合并、失败回滚，不启动运行时或枚举音频设备
+pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release service_config::state:: --locked
 ```
+
+### Rust 2024 定向检查
+
+edition 迁移或相关 unsafe 边界修改时，按改动范围选择以下入口；这些命令是检查方法，不表示当前 checkout 已通过验收。
+
+```powershell
+# 当前平台的全部 workspace target 类型检查
+pwsh -NoProfile -File scripts/cargo.ps1 check --workspace --all-targets --locked
+
+# true-peak bench 的 unsafe 函数体内操作必须显式标记 unsafe
+pwsh -NoProfile -File scripts/cargo.ps1 rustc -p sumi-bench --bench audio_truepeak_perf --locked -- -Dunsafe-op-in-unsafe-fn
+
+# gate 评估与环境入口的定向单元测试
+pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-bench --lib --locked bench_gate::
+
+# 合成样本的 true-peak 快速数值断言与计时
+pwsh -NoProfile -File scripts/run-release-bench.ps1 -Bench audio_truepeak_perf --quick
+```
+
+`--quick` 缩短样本和迭代次数；其计时不构成性能回归门禁或真实设备验收。gate 自检使用显式环境样本，公开 `evaluate_gate` 仍检查当前进程环境；边界说明见 [质量规范](../.trellis/spec/backend/quality-guidelines.md#realtime-benchmark-gate-contract)。
 
 ### 并发模型检查
 
@@ -38,6 +61,8 @@ pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --lib --feature
 ```
 
 模型测试直接构造输入；真实服务接线保留在集成测试。schema 结构检查由 `app_database::schema::tests` 负责，`app_database::tests` 覆盖构造入口、连接约束和业务操作。迁移测试时保留原有失败场景；重复断言合并后仍须能定位具体字段或对象。
+
+本地歌词索引并发夹具 `blocked_refresh_preserves_snapshot_reads_and_coalesces_admission` 中，手工构造供歌词索引匹配的 roots 必须与生产路径的 `canonicalize` 语义一致；否则 roots 索引键不匹配会导致测试等待环，不能据此认定生产死锁。该夹具已用 `ReleaseOnDrop` 和有界 gate 保证失败清理时释放 worker，避免断言失败后仍挂住测试。
 
 ## 选择显式验收
 
