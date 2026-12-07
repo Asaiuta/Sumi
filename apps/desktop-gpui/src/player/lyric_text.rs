@@ -20,6 +20,11 @@ pub(super) struct TextStyle<'a> {
     pub inactive: f32,
     pub alignment: crate::preferences::LyricAlignment,
     pub fade_width: f32,
+    pub balanced_wrap: bool,
+    pub word_highlight: bool,
+    pub float_animation: bool,
+    pub emphasize_effect: bool,
+    pub reduced_motion: bool,
 }
 impl TextStyle<'_> {
     fn align(self) -> TextAlign {
@@ -64,6 +69,343 @@ fn word_ranges(line: &LyricLine) -> Vec<(Range<usize>, Timing)> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct WrapBreak {
+    byte: usize,
+    boundary: WrapBoundary,
+    x: f32,
+}
+
+fn standard_breaks(line: &WrappedLine) -> Vec<WrapBreak> {
+    line.wrap_boundaries
+        .iter()
+        .copied()
+        .map(|boundary| {
+            let glyph = &line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
+            WrapBreak {
+                byte: glyph.index,
+                boundary,
+                x: f32::from(glyph.position.x),
+            }
+        })
+        .collect()
+}
+
+fn is_rtl(ch: char) -> bool {
+    matches!(ch as u32, 0x0590..=0x08ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff)
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(ch as u32, 0x2e80..=0xa4cf | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffef | 0x20000..=0x323af)
+}
+
+fn is_opening_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | '['
+            | '{'
+            | '\u{2018}'
+            | '\u{201c}'
+            | '\u{3008}'
+            | '\u{300a}'
+            | '\u{300c}'
+            | '\u{300e}'
+            | '\u{3010}'
+            | '\u{3014}'
+            | '\u{3016}'
+            | '\u{3018}'
+            | '\u{301a}'
+    )
+}
+
+fn is_closing_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        ')' | ']'
+            | '}'
+            | ','
+            | '.'
+            | ':'
+            | ';'
+            | '!'
+            | '?'
+            | '\u{2019}'
+            | '\u{201d}'
+            | '\u{3001}'
+            | '\u{3002}'
+            | '\u{3009}'
+            | '\u{300b}'
+            | '\u{300d}'
+            | '\u{300f}'
+            | '\u{3011}'
+            | '\u{3015}'
+            | '\u{3017}'
+            | '\u{3019}'
+            | '\u{301b}'
+            | '\u{ff01}'
+            | '\u{ff0c}'
+            | '\u{ff0e}'
+            | '\u{ff1a}'
+            | '\u{ff1b}'
+            | '\u{ff1f}'
+            | '\u{ff09}'
+            | '\u{ff3d}'
+            | '\u{ff5d}'
+    )
+}
+
+fn break_opportunities(text: &str) -> Vec<usize> {
+    let chars: Vec<_> = text.char_indices().collect();
+    let mut breaks = Vec::new();
+    for (index, &(byte, ch)) in chars.iter().enumerate() {
+        let Some(&(_, next)) = chars.get(index + 1) else {
+            continue;
+        };
+        let boundary = if ch.is_whitespace() {
+            let next_non_space = chars[index + 1..]
+                .iter()
+                .find(|(_, candidate)| !candidate.is_whitespace());
+            next_non_space.map(|(byte, _)| *byte)
+        } else if !is_opening_punctuation(ch)
+            && !is_closing_punctuation(next)
+            && (is_cjk(ch)
+                || is_cjk(next)
+                || matches!(
+                    ch,
+                    '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/' | ',' | ';' | ':' | '!' | '?'
+                ))
+        {
+            Some(byte + ch.len_utf8())
+        } else {
+            None
+        };
+        if let Some(boundary) = boundary.filter(|boundary| *boundary <= text.len())
+            && breaks.last() != Some(&boundary)
+        {
+            breaks.push(boundary);
+        }
+    }
+    breaks
+}
+
+fn balanced_indices(points: &[f32], max_width: f32, line_count: usize) -> Option<Vec<usize>> {
+    let last = points.len().checked_sub(1)?;
+    if line_count == 0 || line_count > last || !max_width.is_finite() || max_width <= 0. {
+        return None;
+    }
+    let mut costs = vec![vec![f32::INFINITY; points.len()]; line_count + 1];
+    let mut previous = vec![vec![None; points.len()]; line_count + 1];
+    costs[0][0] = 0.;
+
+    for lines in 1..=line_count {
+        for end in lines..=last {
+            let latest_start = end.saturating_sub(1);
+            for start in (lines - 1..=latest_start).rev() {
+                let width = points[end] - points[start];
+                if width > max_width + 0.5 {
+                    break;
+                }
+                let prior = costs[lines - 1][start];
+                if !prior.is_finite() {
+                    continue;
+                }
+                let slack = (max_width - width).max(0.);
+                let cost = prior + slack * slack;
+                if cost < costs[lines][end] {
+                    costs[lines][end] = cost;
+                    previous[lines][end] = Some(start);
+                }
+            }
+        }
+    }
+
+    if !costs[line_count][last].is_finite() {
+        return None;
+    }
+    let mut selected = Vec::with_capacity(line_count.saturating_sub(1));
+    let mut end = last;
+    for lines in (1..=line_count).rev() {
+        let start = previous[lines][end]?;
+        if start != 0 {
+            selected.push(start);
+        }
+        end = start;
+    }
+    selected.reverse();
+    Some(selected)
+}
+
+fn balanced_breaks(line: &WrappedLine, width: f32) -> Option<Vec<WrapBreak>> {
+    let text = line.text.as_ref();
+    if text.chars().any(is_rtl) {
+        return None;
+    }
+    let layout = &line.unwrapped_layout;
+    let glyphs: Vec<_> = layout
+        .runs
+        .iter()
+        .enumerate()
+        .flat_map(|(run_ix, run)| {
+            run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| {
+                (
+                    WrapBoundary { run_ix, glyph_ix },
+                    glyph.index,
+                    f32::from(glyph.position.x),
+                )
+            })
+        })
+        .collect();
+    if glyphs
+        .windows(2)
+        .any(|pair| pair[0].1 > pair[1].1 || pair[0].2 > pair[1].2 + 0.01)
+    {
+        return None;
+    }
+
+    let mut points = vec![WrapBreak {
+        byte: 0,
+        boundary: WrapBoundary {
+            run_ix: 0,
+            glyph_ix: 0,
+        },
+        x: 0.,
+    }];
+    for byte in break_opportunities(text) {
+        if let Some((boundary, _, x)) = glyphs.iter().find(|(_, index, _)| *index == byte)
+            && *x > points.last()?.x + 0.01
+            && *x < f32::from(layout.width) - 0.01
+        {
+            points.push(WrapBreak {
+                byte,
+                boundary: *boundary,
+                x: *x,
+            });
+        }
+    }
+    points.push(WrapBreak {
+        byte: text.len(),
+        boundary: WrapBoundary {
+            run_ix: layout.runs.len().saturating_sub(1),
+            glyph_ix: layout.runs.last()?.glyphs.len(),
+        },
+        x: f32::from(layout.width),
+    });
+    let target_lines = line.wrap_boundaries.len() + 1;
+    if target_lines <= 1 {
+        return Some(Vec::new());
+    }
+    let coordinates: Vec<_> = points.iter().map(|point| point.x).collect();
+    let selected = balanced_indices(&coordinates, width, target_lines)?;
+    Some(selected.into_iter().map(|index| points[index]).collect())
+}
+
+fn selected_breaks(line: &WrappedLine, width: f32, balanced: bool) -> Vec<WrapBreak> {
+    if balanced && let Some(breaks) = balanced_breaks(line, width) {
+        return breaks;
+    }
+    standard_breaks(line)
+}
+
+fn line_widths(line: &WrappedLine, breaks: &[WrapBreak]) -> Vec<f32> {
+    breaks
+        .iter()
+        .map(|boundary| boundary.x)
+        .chain([f32::from(line.unwrapped_layout.width)])
+        .scan(0., |previous, x| {
+            let width = (x - *previous).max(0.);
+            *previous = x;
+            Some(width)
+        })
+        .collect()
+}
+
+pub(super) fn measure(
+    text: &str,
+    fonts: &crate::preferences::fonts::LyricFonts,
+    size: f32,
+    width: f32,
+    balanced: bool,
+    line_height: f32,
+    window: &Window,
+) -> (f32, f32) {
+    let Ok(paragraphs) = crate::typography::paragraphs(
+        text,
+        fonts,
+        px(size),
+        rgb(tokens::WHITE).into(),
+        px(width),
+        window,
+    ) else {
+        return (width, size * line_height);
+    };
+    let mut content_width: f32 = 0.;
+    let mut height = 0.;
+    for paragraph in &paragraphs {
+        let breaks = selected_breaks(paragraph, width, balanced);
+        content_width = content_width.max(
+            line_widths(paragraph, &breaks)
+                .into_iter()
+                .fold(0., f32::max),
+        );
+        height += f32::from(paragraph.size(px(size * line_height)).height);
+    }
+    (content_width.ceil().min(width), height)
+}
+
+fn balanced_paragraphs(
+    text: &str,
+    style: TextStyle,
+    window: &Window,
+) -> anyhow::Result<Vec<WrappedLine>> {
+    let mut reflowed = String::with_capacity(text.len());
+    for (paragraph_index, paragraph_text) in text.split('\n').enumerate() {
+        if paragraph_index > 0 {
+            reflowed.push('\n');
+        }
+        let shaped = crate::typography::paragraphs(
+            paragraph_text,
+            style.fonts,
+            px(style.size),
+            rgb(style.ink).into(),
+            px(style.width),
+            window,
+        )?;
+        if let Some(paragraph) = shaped.first() {
+            if let Some(breaks) = balanced_breaks(paragraph, style.width) {
+                let mut start = 0;
+                for boundary in breaks {
+                    let index = boundary.byte.min(paragraph_text.len());
+                    if paragraph_text.is_char_boundary(index) && index > start {
+                        reflowed.push_str(&paragraph_text[start..index]);
+                        reflowed.push('\n');
+                        start = index;
+                    }
+                }
+                reflowed.push_str(&paragraph_text[start..]);
+            } else {
+                reflowed.push_str(paragraph_text);
+            }
+        } else {
+            reflowed.push_str(paragraph_text);
+        }
+    }
+    crate::typography::paragraphs(
+        &reflowed,
+        style.fonts,
+        px(style.size),
+        rgb(style.ink).into(),
+        px(style.width),
+        window,
+    )
+}
+
+fn word_float_offset(progress: f32, size: f32, enabled: bool) -> f32 {
+    if !enabled || !progress.is_finite() {
+        return 0.;
+    }
+    -(progress.clamp(0., 1.) * std::f32::consts::PI).sin() * (size * 0.1).min(6.)
+}
+
 // Preserve GPUI's first-in-visual-order x_for_index semantics, including RTL
 // and repeated ligature indices. Only increasing prefix maxima can be answers.
 fn index_positions(glyphs: impl Iterator<Item = (usize, f32)>) -> Vec<(usize, f32)> {
@@ -96,6 +438,7 @@ type GeometryKey = (
     f32,
     f32,
     crate::preferences::LyricAlignment,
+    bool,
     Option<f64>,
 );
 #[derive(Default)]
@@ -201,16 +544,15 @@ impl Geometry {
         byte_offset = 0;
         for (paragraph_index, paragraph) in shaped.iter().enumerate() {
             let layout = &paragraph.unwrapped_layout;
+            let wrap_breaks = selected_breaks(paragraph, style.width, style.balanced_wrap);
             let boundaries: Vec<_> = std::iter::once(px(0.))
-                .chain(
-                    paragraph
-                        .wrap_boundaries
-                        .iter()
-                        .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x),
-                )
+                .chain(wrap_breaks.iter().map(|boundary| px(boundary.x)))
                 .chain([layout.width])
                 .collect();
-            let mut wraps = paragraph.wrap_boundaries.iter().peekable();
+            let mut wraps = wrap_breaks
+                .iter()
+                .map(|boundary| &boundary.boundary)
+                .peekable();
             let mut row = 0;
             let baseline = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
             for (run_index, run) in layout.runs.iter().enumerate() {
@@ -264,8 +606,8 @@ impl Geometry {
     }
 }
 
-/// Shaping key (width, size, weight, ink) paired with the wrapped result.
-type ShapedKey = (f32, f32, f32, u32);
+/// Shaping key (width, size, weight, ink, wrap mode) paired with the result.
+type ShapedKey = (f32, f32, f32, u32, bool);
 type ShapedLines = Rc<[WrappedLine]>;
 
 #[derive(Default)]
@@ -281,16 +623,26 @@ pub(super) fn plain(
     window: &Window,
 ) -> AnyElement {
     let line_height = px(style.size * height_ratio);
-    let key = (style.width, style.size, style.weight, style.ink);
+    let key = (
+        style.width,
+        style.size,
+        style.weight,
+        style.ink,
+        style.balanced_wrap,
+    );
     if cache.entry.as_ref().is_none_or(|(old, _)| *old != key) {
-        let shaped = crate::typography::paragraphs(
-            text,
-            style.fonts,
-            px(style.size),
-            rgb(style.ink).into(),
-            px(style.width),
-            window,
-        )
+        let shaped = if style.balanced_wrap {
+            balanced_paragraphs(text, style, window)
+        } else {
+            crate::typography::paragraphs(
+                text,
+                style.fonts,
+                px(style.size),
+                rgb(style.ink).into(),
+                px(style.width),
+                window,
+            )
+        }
         .unwrap_or_default();
         cache.entry = Some((key, shaped.into()));
     }
@@ -335,6 +687,7 @@ pub(super) fn karaoke(
         style.size,
         style.weight,
         style.alignment,
+        style.balanced_wrap,
         estimate_end,
     );
     if cache.entry.as_ref().is_none_or(|(old, _)| *old != key) {
@@ -371,7 +724,18 @@ pub(super) fn karaoke(
         |_, _, _| (),
         move |bounds, _, window, _| {
             for glyph in &geometry.glyphs {
-                let origin = bounds.origin + glyph.origin;
+                let progress = glyph
+                    .word
+                    .map(|index| geometry.words[index].timing.progress(position))
+                    .unwrap_or(0.);
+                let animate_word =
+                    (style.float_animation || style.emphasize_effect) && !style.reduced_motion;
+                let origin = bounds.origin
+                    + glyph.origin
+                    + point(
+                        px(0.),
+                        px(word_float_offset(progress, style.size, animate_word)),
+                    );
                 if glyph.emoji {
                     let _ = window.paint_emoji(origin, glyph.font, glyph.id, px(style.size));
                     continue;
@@ -386,13 +750,28 @@ pub(super) fn karaoke(
                     );
                 };
                 let Some(word) = glyph.word.map(|i| &geometry.words[i]) else {
-                    paint(window, style.inactive);
+                    paint(
+                        window,
+                        if style.word_highlight || style.emphasize_effect {
+                            style.inactive
+                        } else {
+                            1.
+                        },
+                    );
                     continue;
                 };
+                if !style.word_highlight && !style.emphasize_effect {
+                    paint(window, 1.);
+                    continue;
+                }
+                let inactive = if style.emphasize_effect {
+                    style.inactive * 0.35
+                } else {
+                    style.inactive
+                };
                 let fade = style.size * MAIN_LINE_HEIGHT * style.fade_width;
-                let ramp_end = f32::from(origin.x)
-                    + (word.width + fade) * word.timing.progress(position)
-                    + glyph.ramp_offset;
+                let ramp_end =
+                    f32::from(origin.x) + (word.width + fade) * progress + glyph.ramp_offset;
                 paint_ramp(
                     window,
                     &mut paint,
@@ -400,7 +779,7 @@ pub(super) fn karaoke(
                     origin.x + glyph.extent.right(),
                     ramp_end - fade,
                     ramp_end,
-                    style.inactive,
+                    inactive,
                 );
             }
         },
@@ -465,7 +844,57 @@ fn paint_ramp(
 
 #[cfg(test)]
 mod tests {
-    use super::{Timing, WordMask, index_positions, x_for_index};
+    use super::{
+        Timing, WordMask, balanced_indices, break_opportunities, index_positions,
+        word_float_offset, x_for_index,
+    };
+    #[test]
+    fn wrapped_line_widths_include_the_remainder_after_the_last_break() {
+        use gpui_kit::{WrapBoundary, WrappedLine, px};
+        use std::sync::Arc;
+
+        let mut line = WrappedLine::default();
+        let layout = Arc::get_mut(&mut *line).unwrap();
+        Arc::get_mut(&mut layout.unwrapped_layout).unwrap().width = px(100.);
+        let breaks = [30., 70.].map(|x| super::WrapBreak {
+            byte: 0,
+            boundary: WrapBoundary {
+                run_ix: 0,
+                glyph_ix: 0,
+            },
+            x,
+        });
+
+        assert_eq!(super::line_widths(&line, &breaks), [30., 40., 30.]);
+        assert_eq!(super::line_widths(&line, &[]), [100.]);
+    }
+
+    #[test]
+    fn balanced_wrapping_minimizes_line_width_variance_at_the_existing_line_count() {
+        assert_eq!(
+            balanced_indices(&[0., 8., 10., 12., 20.], 14., 2),
+            Some(vec![2]),
+        );
+        assert_eq!(balanced_indices(&[0., 20., 30.], 10., 2), None);
+    }
+
+    #[test]
+    fn balanced_wrapping_uses_word_and_cjk_boundaries_without_orphan_punctuation() {
+        assert_eq!(break_opportunities("one two three"), [4, 8]);
+        let cjk = break_opportunities("你好，世界！");
+        assert!(cjk.contains(&3));
+        assert!(!cjk.contains(&"你好".len()));
+    }
+
+    #[test]
+    fn word_float_is_smooth_bounded_and_suppressed_when_disabled() {
+        assert_eq!(word_float_offset(0., 48., true), 0.);
+        assert!(word_float_offset(0.5, 48., true) < -4.7);
+        assert!(word_float_offset(1., 48., true).abs() < 0.001);
+        assert_eq!(word_float_offset(0.5, 48., false), 0.);
+        assert_eq!(word_float_offset(f32::NAN, 48., true), 0.);
+    }
+
     #[test]
     fn full_player_wakes_for_the_actual_preroll_mask_and_sleeps_in_gaps() {
         use crate::lyric_timing::{Timeline, Wake};

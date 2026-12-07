@@ -165,7 +165,7 @@ impl SettingsView {
                 ),
                 self.lyric_range(Range::Secondary, window, cx),
                 self.lyric_range(Range::Weight, window, cx),
-                unavailable::row("settings.option_lyric_blend_mode", self, cx),
+                unavailable::row("settings.option_lyric_blend_mode"),
                 self.toggle(
                     "lyric-translation",
                     settings::SHOW_TRANSLATION,
@@ -174,7 +174,7 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_show_ruby", self, cx),
+                unavailable::row("settings.option_show_ruby"),
                 self.toggle(
                     "lyric-romanization",
                     settings::SHOW_LINE_ROMANIZATION,
@@ -183,7 +183,7 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_show_word_romanization", self, cx),
+                unavailable::row("settings.option_show_word_romanization"),
             ],
             cx,
         );
@@ -214,7 +214,7 @@ impl SettingsView {
             "settings.display_effects",
             [
                 alignment,
-                unavailable::row("settings.option_auto_lyric_align", self, cx),
+                unavailable::row("settings.option_auto_lyric_align"),
                 self.toggle(
                     "lyric-scale",
                     settings::LYRIC_SCALE,
@@ -223,8 +223,8 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_bg_always_below", self, cx),
-                unavailable::row("settings.option_enable_balanced_wrap", self, cx),
+                unavailable::row("settings.option_bg_always_below"),
+                unavailable::row("settings.option_enable_balanced_wrap"),
                 self.toggle(
                     "main-auto-timing",
                     settings::MAIN_AUTO_TIMING,
@@ -241,9 +241,9 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_enable_float_animation", self, cx),
-                unavailable::row("settings.option_enable_emphasize_effect", self, cx),
-                unavailable::row("settings.option_enable_blur", self, cx),
+                unavailable::row("settings.option_enable_float_animation"),
+                unavailable::row("settings.option_enable_emphasize_effect"),
+                unavailable::row("settings.option_enable_blur"),
                 self.toggle(
                     "lyric-hide",
                     settings::HIDE_PASSED_LINES,
@@ -300,7 +300,6 @@ impl SettingsView {
         );
         let lyric_content = unavailable::section_with_keys(
             "settings.group_sources",
-            "settings.requires_sources",
             &[
                 "settings.option_lyric_source_preference",
                 "settings.option_smart_prefer_online",

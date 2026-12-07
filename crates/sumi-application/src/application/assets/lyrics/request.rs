@@ -1,12 +1,13 @@
-//! Cancellation and the account dependency of one current-lyric request.
-use crate::application::{jobs::Cancellation, state::AppState, AppError};
-use parking_lot::Mutex;
+//! Publication, cancellation and source dependencies of one lyric request.
+use super::CurrentLyrics;
+use crate::application::{AppError, jobs::Cancellation, state::AppState};
+use parking_lot::{Condvar, Mutex};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Weak,
+    atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Dependency {
     #[default]
     Independent,
@@ -15,7 +16,6 @@ enum Dependency {
         state: Weak<AppState>,
     },
 }
-
 impl Dependency {
     fn is_current(&self) -> bool {
         match self {
@@ -27,42 +27,95 @@ impl Dependency {
     }
 }
 
+/// One request's latest publication. Versions and completion belong to the service.
+#[derive(Clone, Debug, Default)]
+pub struct LyricsUpdate {
+    pub version: u64,
+    pub value: Option<CurrentLyrics>,
+    pub finished: bool,
+}
+
+#[derive(Default)]
+struct RequestState {
+    published_dependency: Dependency,
+    fetch_dependency: Dependency,
+    publication: LyricsUpdate,
+}
+
 #[derive(Default)]
 struct Request {
     started: AtomicBool,
     cancel: Cancellation,
-    dependency: Mutex<Dependency>,
+    fetch_cancel: Cancellation,
+    state: Mutex<RequestState>,
+    changed: Condvar,
 }
 
-/// Retain this with the displayed lyrics. Only an actual NCM fetch binds an
-/// account; local preparation, cache hits and public providers stay independent.
-/// Each control belongs to one request and its result. Retries need a new control;
-/// clones observe or cancel that same request.
+/// Each control belongs to one request and its publications. A local baseline
+/// remains independent while an optional upgrade captures its own account.
+/// Clones observe or cancel that same request; retries need a new control.
 #[derive(Clone, Default)]
 pub struct LyricsRequestControl(Arc<Request>);
 
 impl LyricsRequestControl {
     pub fn cancel(&self) {
+        let _state = self.0.state.lock();
         self.0.cancel.cancel();
+        self.0.fetch_cancel.cancel();
+        self.0.changed.notify_all();
+    }
+
+    /// For background adapters only. Cancellation also wakes the reader.
+    pub fn wait_update(&self, after: u64) -> LyricsUpdate {
+        let mut state = self.0.state.lock();
+        while state.publication.version <= after
+            && !state.publication.finished
+            && !self.is_cancelled()
+        {
+            self.0.changed.wait(&mut state);
+        }
+        state.publication.clone()
+    }
+
+    pub(super) fn publish(&self, value: CurrentLyrics, online: bool) {
+        let mut state = self.0.state.lock();
+        if self.is_cancelled() {
+            return;
+        }
+        state.published_dependency = if online {
+            state.fetch_dependency.clone()
+        } else {
+            Dependency::Independent
+        };
+        state.publication.version = state.publication.version.wrapping_add(1);
+        state.publication.value = Some(value);
+        self.0.changed.notify_all();
+    }
+
+    pub(super) fn finish(&self) {
+        self.0.state.lock().publication.finished = true;
+        self.0.changed.notify_all();
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.0.cancel.is_cancelled()
     }
 
-    /// Checks late publication without treating the track's provider as proof
-    /// that its lyrics used that provider or its account.
+    /// Only the dependency of displayed content determines its validity.
     pub fn is_current(&self) -> bool {
-        !self.is_cancelled() && self.0.dependency.lock().is_current()
+        !self.is_cancelled() && self.0.state.lock().published_dependency.is_current()
     }
 
-    /// Account notifications can arrive during local preparation or after a
-    /// newer account was captured. Invalidate only a bound, obsolete account.
+    /// Stop an obsolete optional fetch without invalidating a local publication.
     pub fn invalidate_account(&self) -> bool {
-        let dependency = self.0.dependency.lock();
-        if dependency.is_current() {
+        let state = self.0.state.lock();
+        if !state.fetch_dependency.is_current() {
+            self.0.fetch_cancel.cancel();
+        }
+        if state.published_dependency.is_current() {
             return false;
         }
+        drop(state);
         self.cancel();
         true
     }
@@ -78,18 +131,21 @@ impl LyricsRequestControl {
     }
 
     pub(super) fn bind_ncm(&self, state: &Arc<AppState>) -> Result<(), AppError> {
-        let mut dependency = self.0.dependency.lock();
+        let mut request = self.0.state.lock();
         self.0.cancel.check()?;
-        *dependency = Dependency::Ncm {
+        request.fetch_dependency = Dependency::Ncm {
             revision: state.online.account_revision.load(Ordering::Acquire),
             state: Arc::downgrade(state),
         };
+        if request.publication.value.is_none() {
+            request.published_dependency = request.fetch_dependency.clone();
+        }
         Ok(())
     }
 
     pub(super) fn check(&self) -> Result<(), AppError> {
         self.0.cancel.check()?;
-        if !self.0.dependency.lock().is_current() {
+        if !self.0.state.lock().fetch_dependency.is_current() {
             return Err(AppError::Conflict(
                 "NCM account changed while loading lyrics".into(),
             ));
@@ -97,7 +153,18 @@ impl LyricsRequestControl {
         Ok(())
     }
 
+    pub(super) fn fetch_cancellation(&self) -> Cancellation {
+        self.0.fetch_cancel.clone()
+    }
     pub(super) fn cancellation(&self) -> Cancellation {
         self.0.cancel.clone()
+    }
+}
+
+/// Always wake adapters when an admitted supervisor exits, including a panic.
+pub(super) struct Completion(pub LyricsRequestControl);
+impl Drop for Completion {
+    fn drop(&mut self) {
+        self.0.finish();
     }
 }

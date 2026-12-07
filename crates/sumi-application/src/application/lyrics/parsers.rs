@@ -4,13 +4,16 @@
 //! An invalid numeric field rejects its containing line or word while parsing
 //! continues with the remaining lyric records.
 //!
-//! All functions return `Vec<LyricLine>` with normalized timings (`sort_lines`
+//! Parsers return bounded lyric lines or a budget error, with normalized timings (`sort_lines`
 //! and `normalize_timed_words`); the umbrella [`super`] module merges translated
 //! and romanized tracks on top.
 
-use super::{LyricLine, LyricWord};
+use super::{LyricLine, LyricWord, budget::Budget};
 
-pub(super) fn parse_timed_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_timed_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
     for raw_line in lyric.lines() {
         let mut times = Vec::new();
@@ -35,6 +38,12 @@ pub(super) fn parse_timed_lyric_text(lyric: &str) -> Vec<LyricLine> {
         if text.is_empty() {
             continue;
         }
+        budget.lines(times.len())?;
+        budget.text(
+            text.len()
+                .checked_mul(times.len())
+                .ok_or("Lyric text size overflow")?,
+        )?;
         for time in times {
             lines.push(LyricLine {
                 time,
@@ -46,10 +55,13 @@ pub(super) fn parse_timed_lyric_text(lyric: &str) -> Vec<LyricLine> {
             });
         }
     }
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_srt_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_srt_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let normalized = lyric.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = Vec::new();
 
@@ -81,6 +93,8 @@ pub(super) fn parse_srt_lyric_text(lyric: &str) -> Vec<LyricLine> {
             continue;
         }
 
+        budget.lines(1)?;
+        budget.text(text.len())?;
         lines.push(LyricLine {
             time: start_time,
             end_time,
@@ -91,10 +105,13 @@ pub(super) fn parse_srt_lyric_text(lyric: &str) -> Vec<LyricLine> {
         });
     }
 
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_ass_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_ass_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
 
     for raw_line in lyric.lines() {
@@ -119,6 +136,8 @@ pub(super) fn parse_ass_lyric_text(lyric: &str) -> Vec<LyricLine> {
             continue;
         }
 
+        budget.lines(1)?;
+        budget.text(text.len())?;
         lines.push(LyricLine {
             time: start_time,
             end_time,
@@ -129,20 +148,24 @@ pub(super) fn parse_ass_lyric_text(lyric: &str) -> Vec<LyricLine> {
         });
     }
 
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_yrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_yrc_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
     for raw_line in lyric.lines() {
         let Some((line_start_ms, line_duration_ms, body)) = parse_ms_pair_line(raw_line) else {
             continue;
         };
-        let words = normalize_timed_words(parse_yrc_words(body));
-        let text = join_words(&words);
+        let words = normalize_timed_words(parse_yrc_words(body, budget)?);
+        let text = join_words(&words, budget)?;
         if text.is_empty() {
             continue;
         }
+        budget.lines(1)?;
         lines.push(LyricLine {
             time: line_start_ms / 1000.0,
             end_time: Some((line_start_ms + line_duration_ms) / 1000.0),
@@ -152,20 +175,24 @@ pub(super) fn parse_yrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
             words: Some(words),
         });
     }
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_qrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_qrc_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
     for raw_line in lyric.lines() {
         let Some((line_start_ms, line_duration_ms, body)) = parse_ms_pair_line(raw_line) else {
             continue;
         };
-        let words = normalize_timed_words(parse_qrc_words(body));
-        let text = join_words(&words);
+        let words = normalize_timed_words(parse_qrc_words(body, budget)?);
+        let text = join_words(&words, budget)?;
         if text.is_empty() {
             continue;
         }
+        budget.lines(1)?;
         lines.push(LyricLine {
             time: line_start_ms / 1000.0,
             end_time: Some((line_start_ms + line_duration_ms) / 1000.0),
@@ -175,10 +202,13 @@ pub(super) fn parse_qrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
             words: Some(words),
         });
     }
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_lys_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_lys_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
     for raw_line in lyric.lines() {
         let Some(close) = raw_line.find(']') else {
@@ -187,8 +217,8 @@ pub(super) fn parse_lys_lyric_text(lyric: &str) -> Vec<LyricLine> {
         if !raw_line.starts_with('[') || raw_line[1..close].parse::<u64>().is_err() {
             continue;
         }
-        let words = normalize_timed_words(parse_qrc_words(&raw_line[close + 1..]));
-        let text = join_words(&words);
+        let words = normalize_timed_words(parse_qrc_words(&raw_line[close + 1..], budget)?);
+        let text = join_words(&words, budget)?;
         let Some(first_word) = words.first() else {
             continue;
         };
@@ -196,6 +226,7 @@ pub(super) fn parse_lys_lyric_text(lyric: &str) -> Vec<LyricLine> {
         if text.is_empty() {
             continue;
         }
+        budget.lines(1)?;
         lines.push(LyricLine {
             time: first_word.start_time,
             end_time: last_end,
@@ -205,10 +236,13 @@ pub(super) fn parse_lys_lyric_text(lyric: &str) -> Vec<LyricLine> {
             words: Some(words),
         });
     }
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_eslrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
+pub(super) fn parse_eslrc_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
     for raw_line in lyric.lines() {
         let marks = collect_lrc_marks(raw_line);
@@ -223,6 +257,7 @@ pub(super) fn parse_eslrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
             if text.is_empty() {
                 continue;
             }
+            budget.word(text.len())?;
             words.push(LyricWord {
                 start_time: current.time,
                 end_time: next.time,
@@ -230,13 +265,14 @@ pub(super) fn parse_eslrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
             });
         }
         let words = normalize_timed_words(words);
-        let text = join_words(&words);
+        let text = join_words(&words, budget)?;
         let (Some(first), Some(last)) = (words.first(), words.last()) else {
             continue;
         };
         if text.is_empty() {
             continue;
         }
+        budget.lines(1)?;
         lines.push(LyricLine {
             time: first.start_time,
             end_time: Some(last.end_time),
@@ -246,11 +282,14 @@ pub(super) fn parse_eslrc_lyric_text(lyric: &str) -> Vec<LyricLine> {
             words: Some(words),
         });
     }
-    sort_lines(lines)
+    Ok(sort_lines(lines))
 }
 
-pub(super) fn parse_ttml_lyric_text(lyric: &str) -> Result<Vec<LyricLine>, String> {
-    super::ttml::parse(lyric)
+pub(super) fn parse_ttml_lyric_text(
+    lyric: &str,
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
+    super::ttml::parse(lyric, budget)
 }
 
 fn parse_finite_float(raw: &str) -> Option<f64> {
@@ -360,7 +399,7 @@ fn parse_ms_pair_line(raw_line: &str) -> Option<(f64, f64, &str)> {
     (start.is_finite() && duration.is_finite()).then_some((start, duration, &raw_line[close + 1..]))
 }
 
-fn parse_yrc_words(body: &str) -> Vec<LyricWord> {
+fn parse_yrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, String> {
     let mut words = Vec::new();
     let mut cursor = 0;
     while let Some(open_rel) = body[cursor..].find('(') {
@@ -376,6 +415,7 @@ fn parse_yrc_words(body: &str) -> Vec<LyricWord> {
         if let Some((start_ms, duration_ms)) = parse_word_timing(&body[open + 1..close]) {
             let text = body[close + 1..next_open].trim();
             if !text.is_empty() {
+                budget.word(text.len())?;
                 words.push(LyricWord {
                     start_time: start_ms / 1000.0,
                     end_time: (start_ms + duration_ms) / 1000.0,
@@ -385,10 +425,10 @@ fn parse_yrc_words(body: &str) -> Vec<LyricWord> {
         }
         cursor = next_open;
     }
-    words
+    Ok(words)
 }
 
-fn parse_qrc_words(body: &str) -> Vec<LyricWord> {
+fn parse_qrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, String> {
     let mut words = Vec::new();
     let mut cursor = 0;
     while let Some(open_rel) = body[cursor..].find('(') {
@@ -398,18 +438,19 @@ fn parse_qrc_words(body: &str) -> Vec<LyricWord> {
         };
         let close = open + 1 + close_rel;
         let text = body[cursor..open].trim();
-        if let Some((start_ms, duration_ms)) = parse_word_timing(&body[open + 1..close]) {
-            if !text.is_empty() {
-                words.push(LyricWord {
-                    start_time: start_ms / 1000.0,
-                    end_time: (start_ms + duration_ms) / 1000.0,
-                    text: text.to_string(),
-                });
-            }
+        if let Some((start_ms, duration_ms)) = parse_word_timing(&body[open + 1..close])
+            && !text.is_empty()
+        {
+            budget.word(text.len())?;
+            words.push(LyricWord {
+                start_time: start_ms / 1000.0,
+                end_time: (start_ms + duration_ms) / 1000.0,
+                text: text.to_string(),
+            });
         }
         cursor = close + 1;
     }
-    words
+    Ok(words)
 }
 
 fn parse_word_timing(raw: &str) -> Option<(f64, f64)> {
@@ -462,13 +503,22 @@ pub(super) fn normalize_timed_words(mut words: Vec<LyricWord>) -> Vec<LyricWord>
     words
 }
 
-pub(super) fn join_words(words: &[LyricWord]) -> String {
-    collapse_whitespace(
+pub(super) fn join_words(words: &[LyricWord], budget: &mut Budget) -> Result<String, String> {
+    let bytes = words
+        .iter()
+        .try_fold(0usize, |bytes, word| bytes.checked_add(word.text.len()))
+        .ok_or("Lyric word text size overflow")?;
+    budget.text(
+        bytes
+            .checked_mul(2)
+            .ok_or("Lyric word text size overflow")?,
+    )?;
+    Ok(collapse_whitespace(
         &words
             .iter()
             .map(|word| word.text.as_str())
             .collect::<String>(),
-    )
+    ))
 }
 
 pub(super) fn collapse_whitespace(value: &str) -> String {

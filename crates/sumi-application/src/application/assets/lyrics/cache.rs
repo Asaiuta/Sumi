@@ -1,6 +1,7 @@
 //! Stable-ID cache for provider lyrics; legacy local-metadata keys stay readable.
-use crate::application::lyrics::LyricLine;
+use crate::application::lyrics::{LyricLine, OnlineLyricFormat};
 use crate::track_metadata::ProviderTrackMetadata;
+use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -65,9 +66,35 @@ impl OnlineLyricKey {
             .join(crate::application::cache::LYRIC_DIRECTORY)
             .join(name)
     }
+
+    fn selection_order(&self, format_order: &[OnlineLyricFormat]) -> Vec<OnlineLyricFormat> {
+        match self {
+            Self::Track(_) | Self::Metadata { .. } => {
+                OnlineLyricFormat::complete_order(format_order)
+            }
+            Self::CatalogTrack { .. } => Vec::new(),
+        }
+    }
 }
 
-pub(super) fn read(cache_dir: &Path, key: &OnlineLyricKey) -> Option<Vec<LyricLine>> {
+#[derive(Deserialize, Serialize)]
+struct CacheEntry<T> {
+    format_order: Vec<OnlineLyricFormat>,
+    lines: T,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredLyrics {
+    WithOrder(CacheEntry<Vec<LyricLine>>),
+    Legacy(Vec<LyricLine>),
+}
+
+pub(super) fn read(
+    cache_dir: &Path,
+    key: &OnlineLyricKey,
+    format_order: &[OnlineLyricFormat],
+) -> Option<Vec<LyricLine>> {
     let mut bytes = Vec::new();
     std::fs::File::open(key.path(cache_dir))
         .ok()?
@@ -77,18 +104,38 @@ pub(super) fn read(cache_dir: &Path, key: &OnlineLyricKey) -> Option<Vec<LyricLi
     if bytes.len() as u64 > MAX_ENTRY_BYTES {
         return None;
     }
-    let lines: Vec<LyricLine> = serde_json::from_slice(&bytes).ok()?;
+    let expected = key.selection_order(format_order);
+    let lines = match serde_json::from_slice(&bytes).ok()? {
+        StoredLyrics::WithOrder(entry) if entry.format_order == expected => entry.lines,
+        // Legacy NetEase entries were written with the default parser order.
+        StoredLyrics::Legacy(lines)
+            if expected.is_empty() || expected == OnlineLyricFormat::DEFAULT_ORDER =>
+        {
+            lines
+        }
+        _ => return None,
+    };
+    crate::application::lyrics::validate_lyric_lines(&lines).ok()?;
     (!lines.is_empty()).then_some(lines)
 }
 
 /// Cache failure must not discard successfully resolved display lyrics.
-pub(super) fn write(cache_dir: &Path, key: &OnlineLyricKey, lines: &[LyricLine]) {
-    if lines.is_empty() {
+pub(super) fn write(
+    cache_dir: &Path,
+    key: &OnlineLyricKey,
+    format_order: &[OnlineLyricFormat],
+    lines: &[LyricLine],
+) {
+    if lines.is_empty() || crate::application::lyrics::validate_lyric_lines(lines).is_err() {
         return;
     }
     let path = key.path(cache_dir);
     let result = (|| -> Result<(), String> {
-        let bytes = serde_json::to_vec(lines).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec(&CacheEntry {
+            format_order: key.selection_order(format_order),
+            lines,
+        })
+        .map_err(|error| error.to_string())?;
         if bytes.len() as u64 > MAX_ENTRY_BYTES {
             return Err("Lyric cache entry exceeds 2 MiB".into());
         }
@@ -130,27 +177,31 @@ mod tests {
             std::env::temp_dir().join(format!("sumi-lyric-cache-{}", rand::random::<u64>()));
         let key = OnlineLyricKey::Track(crate::TrackId::Ncm(42));
         let lines = read_embedded_lyric_lines("[00:01.00]first");
-        write(&directory, &key, &lines);
-        assert_eq!(read(&directory, &key).unwrap()[0].text, "first");
+        write(&directory, &key, &[], &lines);
+        assert_eq!(read(&directory, &key, &[]).unwrap()[0].text, "first");
         write(
             &directory,
             &key,
+            &[],
             &read_embedded_lyric_lines("[00:02.00]replacement"),
         );
-        assert_eq!(read(&directory, &key).unwrap()[0].text, "replacement");
+        assert_eq!(read(&directory, &key, &[]).unwrap()[0].text, "replacement");
         assert_eq!(
             std::fs::read_dir(directory.join("online-lyrics"))
                 .unwrap()
                 .count(),
             1
         );
+        std::fs::write(key.path(&directory), serde_json::to_vec(&lines).unwrap()).unwrap();
+        assert_eq!(read(&directory, &key, &[]).unwrap()[0].text, "first");
+        assert!(read(&directory, &key, &[OnlineLyricFormat::Lrc]).is_none());
         for bytes in [
             b"broken".to_vec(),
             b"[]".to_vec(),
             vec![b' '; MAX_ENTRY_BYTES as usize + 1],
         ] {
             std::fs::write(key.path(&directory), bytes).unwrap();
-            assert!(read(&directory, &key).is_none());
+            assert!(read(&directory, &key, &[]).is_none());
         }
         std::fs::remove_dir_all(directory).unwrap();
     }

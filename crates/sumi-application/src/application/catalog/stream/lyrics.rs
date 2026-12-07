@@ -1,4 +1,4 @@
-use crate::{application::AppError, track_metadata::ProviderTrackMetadata, TrackId};
+use crate::{TrackId, application::AppError, track_metadata::ProviderTrackMetadata};
 use base64::Engine;
 use reqwest::Client;
 use serde_json::Value;

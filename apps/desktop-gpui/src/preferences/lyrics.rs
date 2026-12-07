@@ -57,6 +57,12 @@ pub struct LyricStyle {
     pub romanization: bool,
     pub scale: bool,
     pub word_highlight: bool,
+    #[serde(default = "default_balanced_wrap")]
+    pub balanced_wrap: bool,
+    #[serde(default)]
+    pub float_animation: bool,
+    #[serde(default)]
+    pub emphasize_effect: bool,
     #[serde(default)]
     pub auto_timing: bool,
     pub word_fade_width: f32,
@@ -69,6 +75,11 @@ pub struct LyricStyle {
     pub damping: f32,
     pub stiffness: f32,
 }
+
+fn default_balanced_wrap() -> bool {
+    true
+}
+
 impl Default for LyricStyle {
     fn default() -> Self {
         Self {
@@ -81,6 +92,9 @@ impl Default for LyricStyle {
             romanization: true,
             scale: true,
             word_highlight: true,
+            balanced_wrap: true,
+            float_animation: false,
+            emphasize_effect: false,
             auto_timing: false,
             word_fade_width: 0.5,
             hide_played: false,
@@ -94,6 +108,7 @@ impl Default for LyricStyle {
         }
     }
 }
+
 impl LyricStyle {
     pub const CUSTOM_SPRING: usize = 6;
     pub fn normalize(&mut self) {
@@ -147,5 +162,32 @@ impl LyricStyle {
             self.secondary_size
         };
         (primary.max(12.), secondary.max(12.))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LyricStyle;
+
+    #[test]
+    fn lyric_style_defaults_match_reference_effect_defaults() {
+        let style = LyricStyle::default();
+        assert!(style.balanced_wrap);
+        assert!(!style.float_animation);
+        assert!(!style.emphasize_effect);
+    }
+
+    #[test]
+    fn lyric_style_deserializes_without_new_effect_fields() {
+        let mut value = serde_json::to_value(LyricStyle::default()).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("balanced_wrap");
+        fields.remove("float_animation");
+        fields.remove("emphasize_effect");
+
+        let style: LyricStyle = serde_json::from_value(value).unwrap();
+        assert!(style.balanced_wrap);
+        assert!(!style.float_animation);
+        assert!(!style.emphasize_effect);
     }
 }

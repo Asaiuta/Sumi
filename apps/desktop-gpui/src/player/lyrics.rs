@@ -4,7 +4,6 @@ use super::{
     *,
 };
 use crate::lyric_timing::Wake;
-use crate::theme::tokens;
 use crate::{lyric_content::LyricLine, service_adapter::Lyrics};
 
 type RowSample = (usize, f32, f32, f32, f32);
@@ -65,15 +64,17 @@ impl Layout {
         reduced: bool,
         height: f32,
     ) -> bool {
-        self.advance(dt);
+        self.advance_motion(dt);
         if self.height != height {
             self.height = height;
             self.dirty = true;
         }
         if active != self.active || self.dirty || seek {
             self.retarget(active, seek || reduced);
+            self.advance_motion(0.);
         }
-        self.advance(0.)
+        self.sample_visible_rows();
+        !self.moving.is_empty()
     }
 
     fn retarget(&mut self, active: Option<usize>, immediate: bool) {
@@ -107,7 +108,7 @@ impl Layout {
         self.samples_dirty = true;
     }
 
-    fn advance(&mut self, dt: f32) -> bool {
+    fn advance_motion(&mut self, dt: f32) {
         self.samples_dirty |= !self.moving.is_empty();
         if !self.moving.is_empty() {
             let frame = MotionFrame::new(dt, self.style);
@@ -119,6 +120,9 @@ impl Layout {
                 )
             });
         }
+    }
+
+    fn sample_visible_rows(&mut self) {
         if self.samples_dirty {
             self.samples.clear();
             for (i, motion) in self.motion.iter().enumerate() {
@@ -131,7 +135,6 @@ impl Layout {
             }
             self.samples_dirty = false;
         }
-        !self.moving.is_empty()
     }
 }
 
@@ -345,6 +348,7 @@ impl LyricView {
             || layout.read(cx).measured_sizes != (frame.font_size, frame.secondary_size)
             || layout.read(cx).style.weight != frame.style.weight
             || layout.read(cx).style.auto_timing != frame.style.auto_timing
+            || layout.read(cx).style.balanced_wrap != frame.style.balanced_wrap
             || layout.read(cx).style.translation != frame.style.translation
             || layout.read(cx).style.romanization != frame.style.romanization
             || layout.read(cx).font_revision != frame.font_revision;
@@ -511,6 +515,11 @@ impl LyricView {
             inactive: frame.style.inactive_opacity,
             alignment: frame.style.alignment,
             fade_width: frame.style.word_fade_width,
+            balanced_wrap: frame.style.balanced_wrap,
+            word_highlight: frame.style.word_highlight,
+            float_animation: frame.style.float_animation,
+            emphasize_effect: frame.style.emphasize_effect,
+            reduced_motion: cx.reduce_motion(),
         };
         let text = div()
             .absolute()
@@ -518,10 +527,7 @@ impl LyricView {
             .top(px(frame.font_size * 0.4))
             .w(px(frame.text_width))
             .child(
-                if frame.active == Some(index)
-                    && frame.style.word_highlight
-                    && (!line.words.is_empty() || frame.style.auto_timing)
-                {
+                if uses_karaoke(frame.style, frame.active == Some(index), line) {
                     let (element, word_wake) = layout.update(cx, |layout, _| {
                         super::lyric_text::karaoke(
                             &mut layout.karaoke,
@@ -721,6 +727,12 @@ fn edge_alpha(position: f32) -> f32 {
     }
 }
 
+fn uses_karaoke(style: crate::preferences::LyricStyle, active: bool, line: &LyricLine) -> bool {
+    active
+        && (style.word_highlight || style.float_animation || style.emphasize_effect)
+        && (!line.words.is_empty() || style.auto_timing)
+}
+
 fn layout_rows(
     lines: &[LyricLine],
     width: f32,
@@ -731,48 +743,15 @@ fn layout_rows(
     window: &Window,
 ) -> Vec<Row> {
     let measure = |text: &str, size: f32, line_height: f32| {
-        crate::typography::paragraphs(
+        super::lyric_text::measure(
             text,
             fonts,
-            px(size),
-            rgb(tokens::WHITE).into(),
-            px(width),
+            size,
+            width,
+            style.balanced_wrap,
+            line_height,
             window,
         )
-        .map(|lines| {
-            let height: Pixels = lines
-                .iter()
-                .map(|line| line.size(px(size * line_height)).height)
-                .sum();
-            // The hover bounds enclose the widest visual line, including translations.
-            let content_width = lines
-                .iter()
-                .map(|line| {
-                    let mut start = 0.;
-                    line.wrap_boundaries
-                        .iter()
-                        .map(|boundary| {
-                            f32::from(
-                                line.unwrapped_layout.runs[boundary.run_ix].glyphs
-                                    [boundary.glyph_ix]
-                                    .position
-                                    .x,
-                            )
-                        })
-                        .chain([f32::from(line.unwrapped_layout.width)])
-                        .map(|end| {
-                            let advance = end - start;
-                            start = end;
-                            advance
-                        })
-                        .fold(0., f32::max)
-                })
-                .fold(0., f32::max)
-                .ceil()
-                .min(width);
-            (content_width, f32::from(height))
-        })
-        .unwrap_or((width, size * line_height))
     };
     let mut top = 0.;
     lines
@@ -799,7 +778,36 @@ fn layout_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, LineMotion, LyricLine, Row, row_positions};
+    use super::{Layout, LineMotion, LyricLine, Row, row_positions, uses_karaoke};
+
+    #[test]
+    fn per_word_effects_reuse_the_timed_glyph_path() {
+        let line = LyricLine {
+            time: 0.,
+            end_time: Some(2.),
+            text: "hello".into(),
+            translated: None,
+            roman: None,
+            words: vec![crate::lyric_content::Word {
+                start_time: 0.,
+                end_time: 1.,
+                text: "hello".into(),
+            }],
+        };
+        let mut style = crate::preferences::LyricStyle {
+            word_highlight: false,
+            ..Default::default()
+        };
+
+        assert!(!uses_karaoke(style, true, &line));
+        style.float_animation = true;
+        assert!(uses_karaoke(style, true, &line));
+        style.float_animation = false;
+        style.emphasize_effect = true;
+        assert!(uses_karaoke(style, true, &line));
+        assert!(!uses_karaoke(style, false, &line));
+    }
+
     #[test]
     fn plain_line_deadlines_handle_intro_pause_end_and_backward_seek() {
         use crate::lyric_timing::Wake;
@@ -852,12 +860,12 @@ mod tests {
             ..Default::default()
         };
         layout.retarget(Some(5), true);
-        assert!(!layout.advance(0.));
+        assert!(!layout.advance_frame(0., layout.active, false, false, layout.height));
         assert!(layout.samples.len() <= 14);
         let ptr = layout.samples.as_ptr();
         let capacity = layout.samples.capacity();
         for _ in 0..600 {
-            assert!(!layout.advance(1. / 60.));
+            assert!(!layout.advance_frame(1. / 60., layout.active, false, false, layout.height));
         }
         assert_eq!(layout.samples.as_ptr(), ptr);
         assert_eq!(layout.samples.capacity(), capacity);
@@ -879,7 +887,7 @@ mod tests {
             }
         }
         for frame in 0..600 {
-            let moving = layout.advance(1. / 60.);
+            let moving = layout.advance_frame(1. / 60., layout.active, false, false, layout.height);
             for (i, reference) in expected.iter_mut().enumerate() {
                 reference.advance(
                     &super::MotionFrame::new(1. / 60., Default::default()),
@@ -897,7 +905,7 @@ mod tests {
             }
         }
         layout.retarget(Some(900), true);
-        assert!(!layout.advance(0.));
+        assert!(!layout.advance_frame(0., layout.active, false, false, layout.height));
         assert!(layout.samples.iter().any(|s| s.0 == 900));
         assert!(layout.samples.len() <= 14);
     }

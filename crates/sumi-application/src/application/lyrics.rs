@@ -1,13 +1,81 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+pub(crate) const MAX_LYRIC_INPUT_BYTES: usize = 2 * 1024 * 1024;
+
+mod budget;
 mod parsers;
+use budget::Budget;
 pub(crate) mod ttml;
 
 use parsers::{
     parse_ass_lyric_text, parse_eslrc_lyric_text, parse_lys_lyric_text, parse_qrc_lyric_text,
     parse_srt_lyric_text, parse_timed_lyric_text, parse_ttml_lyric_text, parse_yrc_lyric_text,
 };
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnlineLyricFormat {
+    Yrc,
+    Qrc,
+    Ttml,
+    Lys,
+    Eslrc,
+    Lrc,
+}
+
+impl OnlineLyricFormat {
+    pub const DEFAULT_ORDER: [Self; 6] = [
+        Self::Yrc,
+        Self::Qrc,
+        Self::Ttml,
+        Self::Lys,
+        Self::Eslrc,
+        Self::Lrc,
+    ];
+
+    pub fn default_order() -> Vec<Self> {
+        Self::DEFAULT_ORDER.to_vec()
+    }
+
+    /// Preserves caller priorities, removes duplicates, and appends supported
+    /// formats that were omitted in the existing parser order.
+    pub fn complete_order(format_order: &[Self]) -> Vec<Self> {
+        let mut order = Vec::with_capacity(Self::DEFAULT_ORDER.len());
+        for format in format_order.iter().copied().chain(Self::DEFAULT_ORDER) {
+            if !order.contains(&format) {
+                order.push(format);
+            }
+        }
+        order
+    }
+
+    pub(crate) fn priority_in(self, format_order: &[Self]) -> usize {
+        Self::complete_order(format_order)
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("every supported lyric format has a priority")
+    }
+
+    pub(crate) fn from_source(source: &str) -> Option<Self> {
+        let name = source.rsplit(':').next().unwrap_or(source);
+        match name {
+            "yrc" => Some(Self::Yrc),
+            "qrc" | "klyric" => Some(Self::Qrc),
+            "ttml" => Some(Self::Ttml),
+            "lys" => Some(Self::Lys),
+            "eslrc" => Some(Self::Eslrc),
+            "lrc" => Some(Self::Lrc),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ParsedLyricPayload {
+    pub lines: Vec<LyricLine>,
+    pub format: Option<OnlineLyricFormat>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LyricWord {
@@ -27,144 +95,200 @@ pub struct LyricLine {
     pub words: Option<Vec<LyricWord>>,
 }
 
+pub(crate) fn validate_lyric_lines(lines: &[LyricLine]) -> Result<(), String> {
+    let mut budget = Budget::default();
+    budget.lines(lines.len())?;
+    for line in lines {
+        budget.text(line.text.len())?;
+        for text in [line.translated.as_deref(), line.roman.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            budget.text(text.len())?;
+        }
+        if let Some(words) = &line.words {
+            for word in words {
+                budget.word(word.text.len())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn read_lyric_lines_from_payload(payload: &JsonValue) -> Result<Vec<LyricLine>, String> {
+    Ok(read_lyric_payload(payload, &OnlineLyricFormat::DEFAULT_ORDER)?.lines)
+}
+
+pub(crate) fn read_lyric_payload(
+    payload: &JsonValue,
+    format_order: &[OnlineLyricFormat],
+) -> Result<ParsedLyricPayload, String> {
     let body = payload.get("data").unwrap_or(payload);
-    let yrc = read_payload_lyric(body, "yrc");
-    let klyric = read_payload_lyric(body, "klyric");
-    let lrc = read_payload_lyric(body, "lrc");
-    let tlyric = read_payload_lyric(body, "tlyric");
-    let romalrc = read_payload_lyric(body, "romalrc");
-    let ytlrc = read_payload_lyric(body, "ytlrc");
-    let yromalrc = read_payload_lyric(body, "yromalrc");
-    let ttml = read_payload_lyric(body, "ttml");
-    let lys = read_payload_lyric(body, "lys");
-    let eslrc = read_payload_lyric(body, "eslrc");
-
-    let (ttml_lines, ttml_error) = match ttml.as_deref().map(parse_ttml_lyric_text) {
-        Some(Ok(lines)) => (Some(lines), None),
-        Some(Err(error)) => (None, Some(error)),
-        None => (None, None),
+    let mut budget = Budget::default();
+    // Account all payload tracks together before parsing or copying any text.
+    for key in [
+        "tlyric", "romalrc", "ytlrc", "yromalrc", "yrc", "klyric", "ttml", "lys", "eslrc", "lrc",
+    ] {
+        if let Some(text) = read_payload_lyric(body, key) {
+            budget.input(text.len())?;
+        }
+    }
+    let mut auxiliary = |key| -> Result<Vec<LyricLine>, String> {
+        read_payload_lyric(body, key)
+            .map(|text| parse_timed_lyric_text(text, &mut budget))
+            .unwrap_or_else(|| Ok(Vec::new()))
     };
-    let candidates = [
-        yrc.as_deref().map(parse_yrc_lyric_text),
-        klyric.as_deref().map(parse_qrc_lyric_text),
-        ttml_lines,
-        lys.as_deref().map(parse_lys_lyric_text),
-        eslrc.as_deref().map(parse_eslrc_lyric_text),
-        lrc.as_deref().map(parse_timed_lyric_text),
-    ];
+    let translated_lines = auxiliary("tlyric")?;
+    let roman_lines = auxiliary("romalrc")?;
+    let y_translated_lines = auxiliary("ytlrc")?;
+    let y_roman_lines = auxiliary("yromalrc")?;
+    let mut ttml_error = None;
 
-    let translated_lines = tlyric
-        .as_deref()
-        .map(parse_timed_lyric_text)
-        .unwrap_or_default();
-    let roman_lines = romalrc
-        .as_deref()
-        .map(parse_timed_lyric_text)
-        .unwrap_or_default();
-    let y_translated_lines = ytlrc
-        .as_deref()
-        .map(parse_timed_lyric_text)
-        .unwrap_or_default();
-    let y_roman_lines = yromalrc
-        .as_deref()
-        .map(parse_timed_lyric_text)
-        .unwrap_or_default();
-
-    for parsed in candidates.into_iter().flatten() {
+    for format in OnlineLyricFormat::complete_order(format_order) {
+        let Some(text) = payload_text_for_format(body, format) else {
+            continue;
+        };
+        let parsed = match format {
+            OnlineLyricFormat::Yrc => parse_yrc_lyric_text(text, &mut budget)?,
+            OnlineLyricFormat::Qrc => parse_qrc_lyric_text(text, &mut budget)?,
+            OnlineLyricFormat::Ttml => match parse_ttml_lyric_text(text, &mut budget) {
+                Ok(lines) => lines,
+                Err(error) => {
+                    ttml_error = Some(error);
+                    continue;
+                }
+            },
+            OnlineLyricFormat::Lys => parse_lys_lyric_text(text, &mut budget)?,
+            OnlineLyricFormat::Eslrc => parse_eslrc_lyric_text(text, &mut budget)?,
+            OnlineLyricFormat::Lrc => parse_timed_lyric_text(text, &mut budget)?,
+        };
         if parsed.is_empty() {
             continue;
         }
+
         let has_words = parsed
             .first()
             .and_then(|line| line.words.as_ref())
             .is_some();
-        let mut merged = merge_translated_lyric_lines(parsed, &translated_lines);
+        let mut merged = merge_translated_lyric_lines(parsed, &translated_lines, &mut budget)?;
         if has_words {
-            merged =
-                merge_extra_lyric_lines(merged, &y_translated_lines, ExtraLyricKind::Translated);
-            merged = merge_extra_lyric_lines(merged, &y_roman_lines, ExtraLyricKind::Roman);
+            merged = merge_extra_lyric_lines(
+                merged,
+                &y_translated_lines,
+                ExtraLyricKind::Translated,
+                &mut budget,
+            )?;
+            merged = merge_extra_lyric_lines(
+                merged,
+                &y_roman_lines,
+                ExtraLyricKind::Roman,
+                &mut budget,
+            )?;
         } else {
-            merged = merge_extra_lyric_lines(merged, &roman_lines, ExtraLyricKind::Roman);
+            merged =
+                merge_extra_lyric_lines(merged, &roman_lines, ExtraLyricKind::Roman, &mut budget)?;
         }
         if let Some(error) = ttml_error.as_deref() {
             log::warn!(
                 "Ignoring invalid TTML lyrics in provider payload after using another format: {error}"
             );
         }
-        return Ok(merged);
+        return Ok(ParsedLyricPayload {
+            lines: merged,
+            format: Some(format),
+        });
     }
 
     match ttml_error {
         Some(error) => Err(error),
-        None => Ok(Vec::new()),
+        None => Ok(ParsedLyricPayload {
+            lines: Vec::new(),
+            format: None,
+        }),
     }
+}
+
+fn payload_text_for_format(body: &JsonValue, format: OnlineLyricFormat) -> Option<&str> {
+    let key = match format {
+        OnlineLyricFormat::Yrc => "yrc",
+        OnlineLyricFormat::Qrc => "klyric",
+        OnlineLyricFormat::Ttml => "ttml",
+        OnlineLyricFormat::Lys => "lys",
+        OnlineLyricFormat::Eslrc => "eslrc",
+        OnlineLyricFormat::Lrc => "lrc",
+    };
+    read_payload_lyric(body, key)
 }
 
 pub fn read_lyric_lines_from_source(lyric: &str, source: &str) -> Result<Vec<LyricLine>, String> {
-    Ok(match source {
-        "ttml" => return parse_ttml_lyric_text(lyric),
-        "yrc" => parse_yrc_lyric_text(lyric),
-        "qrc" | "klyric" => parse_qrc_lyric_text(lyric),
-        "lys" => parse_lys_lyric_text(lyric),
-        "eslrc" => parse_eslrc_lyric_text(lyric),
-        "srt" => parse_srt_lyric_text(lyric),
-        "ass" | "ssa" => parse_ass_lyric_text(lyric),
-        _ => parse_timed_lyric_text(lyric),
-    })
+    parse_source(lyric, source, &mut Budget::default())
+}
+
+fn parse_source(lyric: &str, source: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, String> {
+    budget.input(lyric.len())?;
+    match source {
+        "ttml" => parse_ttml_lyric_text(lyric, budget),
+        "yrc" => parse_yrc_lyric_text(lyric, budget),
+        "qrc" | "klyric" => parse_qrc_lyric_text(lyric, budget),
+        "lys" => parse_lys_lyric_text(lyric, budget),
+        "eslrc" => parse_eslrc_lyric_text(lyric, budget),
+        "srt" => parse_srt_lyric_text(lyric, budget),
+        "ass" | "ssa" => parse_ass_lyric_text(lyric, budget),
+        _ => {
+            let timed = parse_timed_lyric_text(lyric, budget)?;
+            if source != "embedded" || !timed.is_empty() {
+                return Ok(timed);
+            }
+            let mut lines = Vec::new();
+            for text in lyric
+                .lines()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && !text.starts_with('['))
+            {
+                budget.lines(1)?;
+                budget.text(text.len())?;
+                lines.push(LyricLine {
+                    time: lines.len() as f64 * 5.0,
+                    end_time: None,
+                    text: text.to_owned(),
+                    translated: None,
+                    roman: None,
+                    words: None,
+                });
+            }
+            Ok(lines)
+        }
+    }
 }
 
 pub fn read_embedded_lyric_lines(lyric: &str) -> Vec<LyricLine> {
-    let timed = parse_timed_lyric_text(lyric);
-    if !timed.is_empty() {
-        return timed;
-    }
-
-    let mut lines = Vec::new();
-    let mut offset = 0.0;
-    for raw_line in lyric.lines() {
-        let text = raw_line.trim();
-        if text.is_empty() || text.starts_with('[') {
-            continue;
-        }
-        lines.push(LyricLine {
-            time: offset,
-            end_time: None,
-            text: text.to_string(),
-            translated: None,
-            roman: None,
-            words: None,
-        });
-        offset += 5.0;
-    }
-    lines
+    read_lyric_lines_from_source(lyric, "embedded").unwrap_or_default()
 }
 
-fn read_payload_lyric(body: &JsonValue, key: &str) -> Option<String> {
+fn read_payload_lyric<'a>(body: &'a JsonValue, key: &str) -> Option<&'a str> {
     let value = body.get(key)?;
-    non_empty_string(value).or_else(|| value.get("lyric").and_then(non_empty_string))
-}
-
-fn non_empty_string(value: &JsonValue) -> Option<String> {
-    let text = value.as_str()?.trim();
-    (!text.is_empty()).then(|| text.to_string())
+    value
+        .as_str()
+        .or_else(|| value.get("lyric").and_then(JsonValue::as_str))
 }
 
 fn merge_translated_lyric_lines(
     base_lines: Vec<LyricLine>,
     translated_lines: &[LyricLine],
-) -> Vec<LyricLine> {
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     if base_lines.is_empty() || translated_lines.is_empty() {
-        return base_lines;
+        return Ok(base_lines);
     }
 
     base_lines
         .into_iter()
         .map(|mut line| {
             if let Some(nearest) = nearest_line(&line, translated_lines, 1.2) {
+                budget.text(nearest.text.len())?;
                 line.translated = Some(nearest.text.clone());
             }
-            line
+            Ok(line)
         })
         .collect()
 }
@@ -178,21 +302,23 @@ fn merge_extra_lyric_lines(
     base_lines: Vec<LyricLine>,
     extra_lines: &[LyricLine],
     kind: ExtraLyricKind,
-) -> Vec<LyricLine> {
+    budget: &mut Budget,
+) -> Result<Vec<LyricLine>, String> {
     if base_lines.is_empty() || extra_lines.is_empty() {
-        return base_lines;
+        return Ok(base_lines);
     }
 
     base_lines
         .into_iter()
         .map(|mut line| {
             if let Some(nearest) = nearest_line(&line, extra_lines, 0.3) {
+                budget.text(nearest.text.len())?;
                 match kind {
                     ExtraLyricKind::Translated => line.translated = Some(nearest.text.clone()),
                     ExtraLyricKind::Roman => line.roman = Some(nearest.text.clone()),
                 }
             }
-            line
+            Ok(line)
         })
         .collect()
 }
@@ -202,14 +328,24 @@ fn nearest_line<'a>(
     candidates: &'a [LyricLine],
     max_distance: f64,
 ) -> Option<&'a LyricLine> {
+    // Every parser returns sorted lines. Binary search avoids an O(lines²)
+    // provider merge while retaining the first equal-time candidate.
+    let split = candidates.partition_point(|candidate| candidate.time < line.time);
+    let before = split.checked_sub(1).and_then(|index| candidates.get(index));
+    let after = candidates.get(split);
+    let nearest = match (before, after) {
+        (Some(before), Some(after))
+            if (before.time - line.time).abs() <= (after.time - line.time).abs() =>
+        {
+            before
+        }
+        (_, Some(after)) => after,
+        (Some(before), None) => before,
+        (None, None) => return None,
+    };
+    let first = candidates.partition_point(|candidate| candidate.time < nearest.time);
     candidates
-        .iter()
-        .min_by(|left, right| {
-            (left.time - line.time)
-                .abs()
-                .partial_cmp(&(right.time - line.time).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
+        .get(first)
         .filter(|candidate| (candidate.time - line.time).abs() <= max_distance)
 }
 
@@ -217,6 +353,25 @@ fn nearest_line<'a>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn complete_order_preserves_priorities_and_appends_missing_formats_once() {
+        assert_eq!(
+            OnlineLyricFormat::complete_order(&[
+                OnlineLyricFormat::Lrc,
+                OnlineLyricFormat::Yrc,
+                OnlineLyricFormat::Lrc,
+            ]),
+            vec![
+                OnlineLyricFormat::Lrc,
+                OnlineLyricFormat::Yrc,
+                OnlineLyricFormat::Qrc,
+                OnlineLyricFormat::Ttml,
+                OnlineLyricFormat::Lys,
+                OnlineLyricFormat::Eslrc,
+            ]
+        );
+    }
 
     #[test]
     fn parses_lrc_translation_and_roman_lines() {
@@ -252,6 +407,33 @@ mod tests {
         assert_eq!(lines[0].translated.as_deref(), Some("hello"));
         assert_eq!(lines[0].roman.as_deref(), Some("ni hao"));
         assert_eq!(lines[0].words.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn configured_order_selects_the_first_supported_payload_format() {
+        let payload = json!({
+            "yrc": { "lyric": "[1000,1000](1000,400,0)優(1400,600,0)先" },
+            "lrc": { "lyric": "[00:01.00]plain" }
+        });
+        let parsed =
+            read_lyric_payload(&payload, &[OnlineLyricFormat::Lrc, OnlineLyricFormat::Yrc])
+                .unwrap();
+
+        assert_eq!(parsed.format, Some(OnlineLyricFormat::Lrc));
+        assert_eq!(parsed.lines[0].text, "plain");
+        assert!(parsed.lines[0].words.is_none());
+    }
+
+    #[test]
+    fn omitted_formats_are_appended_in_the_existing_default_order() {
+        let payload = json!({
+            "yrc": { "lyric": "[1000,1000](1000,400,0)你(1400,600,0)好" },
+            "lrc": { "lyric": "[00:01.00]fallback" }
+        });
+        let parsed = read_lyric_payload(&payload, &[OnlineLyricFormat::Lrc]).unwrap();
+
+        assert_eq!(parsed.format, Some(OnlineLyricFormat::Lrc));
+        assert_eq!(parsed.lines[0].text, "fallback");
     }
 
     #[test]
@@ -365,5 +547,106 @@ mod tests {
         assert_eq!(lines[0].text, "First line");
         assert_eq!(lines[1].time, 5.0);
         assert_eq!(lines[1].text, "Second line");
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::budget::Limits;
+    use super::*;
+
+    fn limited(text: &str, source: &str, limits: Limits) -> Result<Vec<LyricLine>, String> {
+        parse_source(text, source, &mut Budget::new(limits))
+    }
+
+    #[test]
+    fn lrc_fanout_rejects_text_budget_before_copying_each_timestamp() {
+        let text = "[00:01][00:02][00:03]abcdefgh";
+        let limits = Limits {
+            input: 128,
+            lines: 8,
+            text: 23,
+            words: 8,
+        };
+        assert!(limited(text, "lrc", limits).unwrap_err().contains("text"));
+        let lines = limited(text, "lrc", Limits { text: 24, ..limits }).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|line| line.text == "abcdefgh"));
+    }
+
+    #[test]
+    fn all_formats_share_input_line_and_word_limits() {
+        let limits = Limits {
+            input: 1024,
+            lines: 1,
+            text: 1024,
+            words: 1,
+        };
+        for (source, text) in [
+            ("lrc", "[00:01]one\n[00:02]two"),
+            ("embedded", "one\ntwo"),
+            (
+                "srt",
+                "1\n00:00:01 --> 00:00:02\none\n\n2\n00:00:03 --> 00:00:04\ntwo",
+            ),
+            (
+                "ass",
+                "Dialogue: 0,0:00:01,0:00:02,D,,,,,,one\nDialogue: 0,0:00:03,0:00:04,D,,,,,,two",
+            ),
+            ("yrc", "[1000,1000](1000,500,0)one(1500,500,0)two"),
+            ("qrc", "[1000,1000]one(1000,500)two(1500,500)"),
+            ("lys", "[0]one(1000,500)two(1500,500)"),
+            ("eslrc", "[00:01]one[00:02]two[00:03]"),
+            (
+                "ttml",
+                "<tt><p begin='1s'><span begin='1s' end='2s'>one</span><span begin='2s' end='3s'>two</span></p></tt>",
+            ),
+        ] {
+            assert!(
+                limited(text, source, limits).is_err(),
+                "{source} did not enforce its budget"
+            );
+            assert!(
+                limited(text, source, Limits { input: 1, ..limits })
+                    .unwrap_err()
+                    .contains("input")
+            );
+        }
+    }
+
+    #[test]
+    fn provider_translation_fanout_shares_the_same_text_budget() {
+        let mut budget = Budget::new(Limits {
+            input: 128,
+            lines: 16,
+            text: 12,
+            words: 8,
+        });
+        let lines =
+            parsers::parse_timed_lyric_text("[00:01][00:01.1][00:01.2]x", &mut budget).unwrap();
+        let translation = parsers::parse_timed_lyric_text("[00:01]long", &mut budget).unwrap();
+        assert!(merge_translated_lyric_lines(lines, &translation, &mut budget).is_err());
+    }
+
+    #[test]
+    fn nearest_translation_search_matches_linear_reference() {
+        let candidates = read_embedded_lyric_lines(
+            "[00:01]first\n[00:02]second\n[00:02]duplicate\n[00:04]fourth",
+        );
+        for time in [0.0, 1.0, 1.5, 2.0, 2.9, 3.0, 4.0, 6.0] {
+            let line = LyricLine {
+                time,
+                ..candidates[0].clone()
+            };
+            let expected = candidates
+                .iter()
+                .min_by(|left, right| {
+                    (left.time - time)
+                        .abs()
+                        .total_cmp(&(right.time - time).abs())
+                })
+                .filter(|candidate| (candidate.time - time).abs() <= 1.2);
+            assert_eq!(nearest_line(&line, &candidates, 1.2), expected);
+        }
     }
 }

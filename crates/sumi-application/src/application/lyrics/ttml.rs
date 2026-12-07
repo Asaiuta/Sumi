@@ -1,6 +1,6 @@
 //! Bounded XML parsing shared by TTML display and local repository metadata.
 use super::{LyricLine, LyricWord};
-use quick_xml::{events::Event, Reader};
+use quick_xml::{Reader, events::Event};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -100,11 +100,10 @@ struct Span {
     child_words: bool,
 }
 
-pub(super) fn parse(text: &str) -> Result<Vec<LyricLine>, String> {
-    parse_checked(text)
-}
-
-fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
+pub(super) fn parse(
+    text: &str,
+    budget: &mut super::budget::Budget,
+) -> Result<Vec<LyricLine>, String> {
     use super::parsers::{
         collapse_whitespace, join_words, normalize_timed_words, parse_clock_timestamp, sort_lines,
     };
@@ -173,6 +172,7 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
                 let text = value
                     .unescape()
                     .map_err(|error| format!("Could not decode TTML lyric text: {error}"))?;
+                budget.text(text.len())?;
                 stack
                     .last_mut()
                     .ok_or_else(|| "TTML lyric text has no containing element".to_string())?
@@ -182,6 +182,7 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
             Event::CData(value) if paragraph.is_some() && skipped.is_none() => {
                 let text = std::str::from_utf8(&value)
                     .map_err(|error| format!("TTML CDATA contains invalid UTF-8: {error}"))?;
+                budget.text(text.len())?;
                 stack
                     .last_mut()
                     .ok_or_else(|| "TTML CDATA has no containing element".to_string())?
@@ -193,6 +194,7 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
                     && paragraph.is_some()
                     && skipped.is_none() =>
             {
+                budget.text(1)?;
                 stack
                     .last_mut()
                     .ok_or_else(|| "TTML line break has no containing element".to_string())?
@@ -216,11 +218,13 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
                 if depth == p {
                     let normalized = normalize_timed_words(std::mem::take(&mut words));
                     let text = if normalized.is_empty() {
+                        budget.text(span.text.len())?;
                         collapse_whitespace(&span.text)
                     } else {
-                        join_words(&normalized)
+                        join_words(&normalized, budget)?
                     };
                     if let Some(time) = span.start.filter(|_| !text.is_empty()) {
+                        budget.lines(1)?;
                         lines.push(LyricLine {
                             time,
                             end_time: span.end,
@@ -233,8 +237,10 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
                     paragraph = None;
                 } else if depth > p {
                     if is_translation(&span.role) {
+                        budget.text(span.text.len())?;
                         translated = Some(collapse_whitespace(&span.text));
                     } else if is_roman(&span.role) {
+                        budget.text(span.text.len())?;
                         roman = Some(collapse_whitespace(&span.text));
                     } else {
                         let auxiliary = stack[p + 1..]
@@ -245,6 +251,7 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
                             && span.start.is_some()
                             && span.end.is_some();
                         if timed {
+                            budget.word(span.text.len())?;
                             let text = collapse_whitespace(&span.text);
                             if !text.is_empty() {
                                 words.push(LyricWord {
@@ -259,6 +266,7 @@ fn parse_checked(text: &str) -> Result<Vec<LyricLine>, String> {
                             }
                         }
                         if let Some(parent) = stack.last_mut() {
+                            budget.text(span.text.len())?;
                             parent.text.push_str(&span.text);
                             parent.child_words |= timed || span.child_words;
                         }
@@ -285,6 +293,9 @@ fn is_roman(role: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse(text: &str) -> Result<Vec<LyricLine>, String> {
+        crate::application::lyrics::read_lyric_lines_from_source(text, "ttml")
+    }
     #[test]
     fn nested_background_is_excluded_including_auxiliary_text() {
         let lines = parse(

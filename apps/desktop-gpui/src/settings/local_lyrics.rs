@@ -273,8 +273,8 @@ impl SettingsView {
         self.section(
             "settings.lyric_repository",
             [
-                unavailable::row("settings.option_enable_online_ttmllyric", self, cx),
-                unavailable::row("settings.option_amll_db_server", self, cx),
+                unavailable::row("settings.option_enable_online_ttmllyric"),
+                unavailable::row("settings.option_amll_db_server"),
                 self.toggle(
                     "local-lyric-library",
                     settings::LYRIC_REPOSITORY_ENABLED,

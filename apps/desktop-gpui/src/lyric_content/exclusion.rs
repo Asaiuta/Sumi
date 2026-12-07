@@ -82,7 +82,7 @@ impl Filter {
             let matches_keyword = !self.keywords.is_empty()
                 && text.split_once([':', '：']).is_some_and(|(prefix, _)| {
                     let prefix = prefix.trim().to_lowercase();
-                    self.keywords.iter().any(|keyword| prefix == *keyword)
+                    self.keywords.contains(&prefix)
                 });
             !matches_keyword && !self.regexes.iter().any(|regex| regex.is_match(text))
         };
