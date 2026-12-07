@@ -1,7 +1,7 @@
-use super::{export, network, DownloadJob};
+use super::{DownloadJob, export, network};
 use crate::{
-    application::{jobs::Cancellation, state::AppState, AppError},
-    metadata::editor::{CoverChange, Patch, MAX_COVER_BYTES},
+    application::{AppError, jobs::Cancellation, state::AppState},
+    metadata::editor::{CoverChange, MAX_COVER_BYTES, Patch},
 };
 use std::{sync::Arc, time::Duration};
 
@@ -87,13 +87,13 @@ pub(super) async fn prepare(
             Err(_) => warnings.push("Could not retrieve lyrics; the audio was kept".into()),
         }
     }
-    if job.settings.embed_cover {
-        if let Some(url) = &cover_url {
-            match cover(url, cancel).await {
-                Ok(bytes) => patch.cover = CoverChange::Replace(bytes.into()),
-                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-                Err(_) => warnings.push("Could not retrieve the cover; the audio was kept".into()),
-            }
+    if job.settings.embed_cover
+        && let Some(url) = &cover_url
+    {
+        match cover(url, cancel).await {
+            Ok(bytes) => patch.cover = CoverChange::Replace(bytes.into()),
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(_) => warnings.push("Could not retrieve the cover; the audio was kept".into()),
         }
     }
     Ok((

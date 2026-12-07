@@ -66,9 +66,20 @@ impl ProgressCell {
     }
 }
 impl Render for ProgressCell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::DOWNLOAD_PROGRESS);
         let colors = crate::theme::colors(cx);
+        let fraction = gpui_kit::base::motion::transition(
+            ElementId::from(("download-progress", self.id as u64)),
+            if self.total == 0 {
+                0.
+            } else {
+                (self.received as f32 / self.total as f32).min(1.)
+            },
+            crate::controls::standard(200),
+            window,
+            cx,
+        );
         div()
             .w(px(128.))
             .flex()
@@ -95,11 +106,7 @@ impl Render for ProgressCell {
                         div()
                             .h_full()
                             .rounded_full()
-                            .w(relative(if self.total == 0 {
-                                0.
-                            } else {
-                                (self.received as f32 / self.total as f32).min(1.)
-                            }))
+                            .w(relative(fraction))
                             .bg(rgb(colors.accent)),
                     ),
             )
@@ -122,7 +129,6 @@ pub struct DownloadsView {
     restore: crate::modal::FocusRestore,
     _state: Subscription,
     _updates: Task<()>,
-    _covers: Task<()>,
     visible: bool,
     _visibility: Vec<Subscription>,
 }
@@ -141,22 +147,12 @@ impl DownloadsView {
                 view.refresh(cx);
             }
         });
-        let covers = client.updates.subscribe(crate::updates::COVERS);
-        let covers_task = crate::updates::observe(covers, cx, |view, cx| {
-            if view.active
-                && view.page.as_ref().is_some_and(|page| {
-                    page.jobs.iter().any(|job| job.track.cover_url.is_some())
-                })
-            {
-                cx.notify();
-            }
-        });
         Self {
             visible: crate::visibility::is_visible(window, cx),
             _visibility: crate::visibility::observe(window, cx, |s, visible, cx| {
                 s.visible = visible;
                 if visible && s.active {
-                    s.refresh(cx);
+                    s.refresh_verified(cx);
                 } else {
                     s.progress.update(cx, |p, cx| p.activate(0, false, cx));
                 }
@@ -184,17 +180,20 @@ impl DownloadsView {
             restore: crate::modal::FocusRestore::default(),
             _state: observer,
             _updates: updates_task,
-            _covers: covers_task,
         }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
         if active {
-            self.refresh(cx);
+            self.refresh_verified(cx);
         } else {
             self.progress.update(cx, |s, cx| s.activate(0, false, cx));
         }
         cx.notify();
+    }
+    fn refresh_verified(&mut self, cx: &mut Context<Self>) {
+        super::refresh_files(cx);
+        self.refresh(cx);
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.request_generation = self.request_generation.wrapping_add(1);
@@ -490,7 +489,7 @@ impl DownloadsView {
             div().child(label(error)).child(
                 ActionButton::labeled("download-retry-page", crate::tr!("cloud.retry"), 32.)
                     .icon(Icon::Refresh)
-                    .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.refresh_verified(cx))),
             )
         } else {
             div().child(if self.fetch.is_some() {
@@ -557,6 +556,13 @@ impl DownloadsView {
             })
             .when(enabled, |el| {
                 el.child(
+                    ActionButton::labeled("download-refresh", crate::tr!("assets.refresh"), 32.)
+                        .icon(Icon::Refresh)
+                        .on_click(cx.listener(|s, _, _, cx| s.refresh_verified(cx))),
+                )
+            })
+            .when(enabled, |el| {
+                el.child(
                     ActionButton::labeled(
                         "download-clear",
                         crate::tr!("downloads.clear_finished"),
@@ -605,7 +611,13 @@ impl DownloadsView {
             .into_any_element()
     }
 
-    fn row(&self, index: usize, job: &DownloadJob, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn row(
+        &self,
+        index: usize,
+        job: &DownloadJob,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = crate::theme::colors(cx);
         let id = job.id;
         let quality_label = job
@@ -787,7 +799,7 @@ impl Render for DownloadsView {
                     el.child(
                         ActionButton::labeled("download-retry-page", &error.to_string(), 32.)
                             .icon(Icon::Refresh)
-                            .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
+                            .on_click(cx.listener(|s, _, _, cx| s.refresh_verified(cx))),
                     )
                 },
             )

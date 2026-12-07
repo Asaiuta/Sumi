@@ -1,12 +1,12 @@
 //! Resolution uses the cookie captured when the serial worker claims a job.
 //! It deliberately has no playback intent, cache write or active-account commit.
-use super::{network, DownloadJob, MAX_FILE_BYTES};
+use super::{DownloadJob, MAX_FILE_BYTES, network};
 use crate::application::{
-    jobs::Cancellation, ncm::parsers::read_song_url_rich, online::quality::select_quality_batch,
-    AppError,
+    AppError, jobs::Cancellation, ncm::parsers::read_song_url_rich,
+    online::quality::select_quality_batch,
 };
 use crate::stream_quality::{NcmQuality, StreamQuality};
-use futures_util::{stream, StreamExt};
+use futures_util::{StreamExt, stream};
 use std::{future::Future, time::Duration};
 use sumi_ncm_api::{NcmApiClient, NcmQuery};
 
@@ -191,20 +191,26 @@ mod tests {
                 StreamQuality::Ncm(NcmQuality::Lossless)
             );
         }
-        assert!(parse(
-            serde_json::json!({"data":{"url":"https://m1.music.126.net/a","freeTrialInfo":{}}}),
-            "standard"
-        )
-        .unwrap()
-        .is_none());
-        assert!(parse(
-            serde_json::json!({"data":{"url":"https://example.com/a"}}),
-            "standard"
-        )
-        .is_err());
-        assert!(parse(serde_json::json!({"data":{"url":null}}), "standard")
+        assert!(
+            parse(
+                serde_json::json!({"data":{"url":"https://m1.music.126.net/a","freeTrialInfo":{}}}),
+                "standard"
+            )
             .unwrap()
-            .is_none());
+            .is_none()
+        );
+        assert!(
+            parse(
+                serde_json::json!({"data":{"url":"https://example.com/a"}}),
+                "standard"
+            )
+            .is_err()
+        );
+        assert!(
+            parse(serde_json::json!({"data":{"url":null}}), "standard")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

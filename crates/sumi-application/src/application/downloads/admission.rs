@@ -1,7 +1,6 @@
 //! Validate an enqueue request and decide local reuse before the queue transaction.
 use super::{
-    downloaded_files, AdmissionTrack, AppError, DownloadBatch, DownloadSettings, DownloadTrack,
-    Enqueued, MAX_BATCH,
+    AppError, DownloadBatch, DownloadSettings, DownloadTrack, Enqueued, MAX_BATCH, downloaded_files,
 };
 use crate::app_database::AppDatabase;
 
@@ -25,19 +24,19 @@ pub(crate) fn enqueue_downloads(
             ));
         }
     }
-    let tracks = tracks
-        .into_iter()
-        .map(|track| {
-            if downloaded_files::find_file(database, track.track_id, settings.quality)?.is_some() {
-                Ok(AdmissionTrack::Available)
-            } else {
-                Ok(AdmissionTrack::Download(track))
-            }
-        })
-        .collect::<Result<Vec<_>, AppError>>()?;
+    let mut already_available = 0;
+    let mut pending = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if downloaded_files::find_file(database, track.track_id, settings.quality)?.is_some() {
+            already_available += 1;
+        } else {
+            pending.push(track);
+        }
+    }
     database
         .insert_download_batch(DownloadBatch {
-            tracks,
+            tracks: pending,
+            already_available,
             settings,
             user_id,
         })

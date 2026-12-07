@@ -1,5 +1,5 @@
 use super::{DownloadJob, FileName, FolderScheme, Overwrite};
-use crate::application::{jobs::Cancellation, AppError};
+use crate::application::{AppError, jobs::Cancellation};
 use crate::download::{OwnedFile, Publication, Published};
 use std::{
     fs::{self, OpenOptions},
@@ -8,7 +8,6 @@ use std::{
 };
 
 /// Fingerprint prevents an old history row from deleting a subsequently replaced file.
-
 impl OwnedFile {
     fn capture(path: PathBuf) -> Result<Self, AppError> {
         let meta = fs::symlink_metadata(&path).map_err(io)?;
@@ -122,7 +121,6 @@ impl Drop for Temporary {
 
 /// Written to the queue before the atomic audio publication. Recovery can tell
 /// a committed file from the old target without resolving or downloading again.
-
 impl Publication {
     pub(super) fn recover(&self) -> Result<Option<Published>, AppError> {
         if self.expected.matches().map_err(io)? {
@@ -297,7 +295,7 @@ fn publish_new(temporary: &Path, destination: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
         let from: Vec<_> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
         let to: Vec<_> = destination
             .as_os_str()
@@ -429,7 +427,7 @@ mod tests {
             |receipt| {
                 let mut saved = job.clone();
                 saved.publication = receipt.cloned();
-                assert!(db.store_download(&saved).unwrap());
+                assert!(db.store_download(&saved).unwrap().is_some());
                 Ok(())
             },
         )
@@ -454,7 +452,13 @@ mod tests {
         );
         assert!(!dir.join("Song (1).mp3").exists());
         let saved_path = saved.path.clone();
-        super::super::completion::complete_publication(&db, &mut recovered, saved).unwrap();
+        super::super::completion::complete_publication(
+            &db,
+            &super::super::snapshot::FileSnapshot::default(),
+            &mut recovered,
+            saved,
+        )
+        .unwrap();
         assert_eq!(
             db.online_track_source_for_path(&saved_path.to_string_lossy())
                 .unwrap()
@@ -487,16 +491,20 @@ mod tests {
             1
         );
         fs::write(&saved_path, b"a different file replaced the download").unwrap();
-        assert!(crate::application::downloaded_files::find_file(
-            &db,
-            job.track.track_id,
-            QualityPreference::Lossless
-        )
-        .unwrap()
-        .is_none());
-        assert!(crate::application::downloaded_files::available_files(&db)
+        assert!(
+            crate::application::downloaded_files::find_file(
+                &db,
+                job.track.track_id,
+                QualityPreference::Lossless
+            )
             .unwrap()
-            .is_empty());
+            .is_none()
+        );
+        assert!(
+            crate::application::downloaded_files::available_files(&db)
+                .unwrap()
+                .is_empty()
+        );
         drop(db);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -598,6 +606,7 @@ mod tests {
             job.actual_quality = Some(StreamQuality::Qq(actual));
             super::super::completion::complete_publication(
                 &database,
+                &super::super::snapshot::FileSnapshot::default(),
                 &mut job,
                 Published {
                     path: audio.clone(),
@@ -625,13 +634,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(hq.quality, StreamQuality::Qq(QqQuality::Mp3_320));
-        assert!(downloaded_files::find_file(
-            &database,
-            track.track_id,
-            QualityPreference::NcmMaster
-        )
-        .unwrap()
-        .is_none());
+        assert!(
+            downloaded_files::find_file(&database, track.track_id, QualityPreference::NcmMaster)
+                .unwrap()
+                .is_none()
+        );
         let reused = enqueue_downloads(
             &database,
             vec![track],
@@ -684,16 +691,18 @@ mod tests {
         .unwrap();
         assert!(skipped.owned.is_empty());
         job.settings.overwrite = Overwrite::Replace;
-        assert!(publish(
-            &job,
-            &part,
-            "mp3",
-            &Default::default(),
-            &[],
-            &cancel,
-            |_| Err(AppError::Cancelled)
-        )
-        .is_err());
+        assert!(
+            publish(
+                &job,
+                &part,
+                "mp3",
+                &Default::default(),
+                &[],
+                &cancel,
+                |_| Err(AppError::Cancelled)
+            )
+            .is_err()
+        );
         assert_eq!(fs::read(&target).unwrap(), b"original");
         let replaced = publish(
             &job,

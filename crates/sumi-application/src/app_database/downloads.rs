@@ -20,12 +20,16 @@ impl Filter {
 
 use super::{AppDatabase, DbError};
 use crate::download::{
-    AdmissionTrack, DownloadBatch, DownloadJob, DownloadPage, Enqueued, Filter, Status,
-    StoredDownloadFile, MAX_PENDING,
+    DownloadBatch, DownloadJob, DownloadPage, Enqueued, Filter, MAX_PENDING, Status,
+    StoredDownloadFile,
 };
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, params};
 
 type DownloadResult<T> = Result<T, DownloadStorageError>;
+
+pub(crate) struct StoredDownload {
+    pub replaced_track: Option<crate::TrackId>,
+}
 
 fn sqlite(context: &'static str) -> impl FnOnce(rusqlite::Error) -> DownloadStorageError {
     move |source| DbError::sqlite(context, source).into()
@@ -100,17 +104,33 @@ impl AppDatabase {
         rows.into_iter().map(decode).collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn download_scan_roots(&self) -> DownloadResult<Vec<i64>> {
         let conn = self.read_snapshot("list download scan roots")?;
         let mut query = conn
             .prepare("SELECT root_id FROM download_scan_roots ORDER BY root_id")
             .map_err(sqlite("list download scan roots"))?;
-        let rows = query
+
+        query
             .query_map([], |r| r.get(0))
             .map_err(sqlite("list download scan roots"))?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(sqlite("list download scan roots"));
-        rows
+            .map_err(sqlite("list download scan roots"))
+    }
+
+    /// Read one durable intent; the supervisor retains only one scan waiter.
+    pub(crate) fn next_download_scan_root(
+        &self,
+        after: Option<i64>,
+    ) -> DownloadResult<Option<i64>> {
+        let conn = self.read_snapshot("next download scan root")?;
+        conn.query_row(
+            "SELECT root_id FROM download_scan_roots WHERE (?1 IS NULL OR root_id > ?1) ORDER BY root_id LIMIT 1",
+            [after],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite("next download scan root"))
     }
 
     pub(crate) fn finish_download_scan(&self, id: i64) -> DownloadResult<()> {
@@ -127,12 +147,12 @@ impl AppDatabase {
             .map_err(sqlite("invalidate download account"))?;
         let texts = {
             let mut query = tx.prepare("SELECT payload FROM download_jobs WHERE status IN ('queued','paused') AND user_id IS NOT ?1").map_err(sqlite("invalidate download account"))?;
-            let rows = query
+
+            query
                 .query_map([user], |r| r.get::<_, String>(0))
                 .map_err(sqlite("invalidate download account"))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(sqlite("invalidate download account"))?;
-            rows
+                .map_err(sqlite("invalidate download account"))?
         };
         for text in texts {
             let mut job = decode(text)?;
@@ -151,13 +171,17 @@ impl AppDatabase {
     pub(crate) fn insert_download_batch(&self, batch: DownloadBatch) -> DownloadResult<Enqueued> {
         let DownloadBatch {
             tracks,
+            already_available,
             settings,
             user_id: user,
         } = batch;
         let mut conn = self.connection("enqueue downloads")?;
         let tx = conn.transaction().map_err(sqlite("enqueue downloads"))?;
         let pending: usize = tx.query_row("SELECT count(*) FROM download_jobs WHERE status IN ('queued','downloading','paused')", [], |r|r.get(0)).map_err(sqlite("enqueue downloads"))?;
-        let mut result = Enqueued::default();
+        let mut result = Enqueued {
+            added: 0,
+            existing: already_available,
+        };
         let failures: usize = tx
             .query_row(
                 "SELECT count(*) FROM download_jobs WHERE status='failed'",
@@ -168,14 +192,7 @@ impl AppDatabase {
         if failures >= 10000 {
             return Err(DownloadStorageError::HistoryFull);
         }
-        for candidate in tracks {
-            let track = match candidate {
-                AdmissionTrack::Available => {
-                    result.existing += 1;
-                    continue;
-                }
-                AdmissionTrack::Download(track) => track,
-            };
+        for track in tracks {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM download_jobs WHERE track_id=?1 AND quality=?2 AND status IN ('queued','downloading','paused'))", params![track.track_id.to_string(), encode(&settings.quality)?], |r|r.get(0)).map_err(sqlite("enqueue downloads"))?;
             if exists {
                 result.existing += 1;
@@ -254,12 +271,12 @@ impl AppDatabase {
             let mut query = tx
                 .prepare("SELECT payload FROM download_jobs WHERE status='queued' ORDER BY id")
                 .map_err(sqlite("claim download"))?;
-            let rows = query
+
+            query
                 .query_map([], |r| r.get::<_, String>(0))
                 .map_err(sqlite("claim download"))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(sqlite("claim download"))?;
-            rows
+                .map_err(sqlite("claim download"))?
         };
         let mut claimed = None;
         for text in texts {
@@ -281,7 +298,10 @@ impl AppDatabase {
         Ok(claimed)
     }
 
-    pub(crate) fn store_download(&self, job: &DownloadJob) -> DownloadResult<bool> {
+    pub(crate) fn store_download(
+        &self,
+        job: &DownloadJob,
+    ) -> DownloadResult<Option<StoredDownload>> {
         let mut guard = self.connection("store download state")?;
         let conn = guard
             .transaction()
@@ -302,13 +322,31 @@ impl AppDatabase {
             )
             .map_err(sqlite("store download state"))?
             == 1;
-        if stored && job.status == Status::Done {
-            if let Some(audio) = job.owned_files.first() {
-                if let Some(path) = &job.file_path {
-                    let fingerprint = encode(audio)?;
-                    conn.execute("INSERT INTO downloaded_files(path,track_id,quality,fingerprint) VALUES(?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET track_id=excluded.track_id,quality=excluded.quality,fingerprint=excluded.fingerprint",
-                        params![path.to_string_lossy(), job.track.track_id.to_string(), encode(&job.actual_quality.ok_or_else(|| DbError::Invariant("Completed download has no resolved quality"))?)?, fingerprint]).map_err(sqlite("store download state"))?;
-                }
+        if !stored {
+            return Ok(None);
+        }
+        let mut replaced_track = None;
+        if job.status == Status::Done {
+            if let (Some(audio), Some(path)) = (job.owned_files.first(), &job.file_path) {
+                let path = path.to_string_lossy();
+                let track = job.track.track_id.to_string();
+                let quality = job.actual_quality.ok_or(DbError::Invariant(
+                    "Completed download has no resolved quality",
+                ))?;
+                replaced_track = conn
+                    .query_row(
+                        "SELECT track_id FROM downloaded_files WHERE path = ?1 AND track_id != ?2",
+                        params![path, track],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(sqlite("read previous downloaded file owner"))?;
+                conn.execute(
+                    "INSERT INTO downloaded_files(path,track_id,quality,fingerprint) VALUES(?1,?2,?3,?4)
+                     ON CONFLICT(path) DO UPDATE SET track_id=excluded.track_id,
+                         quality=excluded.quality,fingerprint=excluded.fingerprint",
+                    params![path, track, encode(&quality)?, encode(audio)?],
+                ).map_err(sqlite("store download state"))?;
             }
             if let Some(root) = job.root_id {
                 conn.execute(
@@ -319,7 +357,7 @@ impl AppDatabase {
             }
         }
         conn.commit().map_err(sqlite("store download state"))?;
-        Ok(stored)
+        Ok(Some(StoredDownload { replaced_track }))
     }
 
     pub(crate) fn recover_downloads(&self) -> DownloadResult<()> {
@@ -329,12 +367,11 @@ impl AppDatabase {
             let mut q = tx
                 .prepare("SELECT payload FROM download_jobs WHERE status='downloading'")
                 .map_err(sqlite("recover downloads"))?;
-            let rows = q
-                .query_map([], |r| r.get::<_, String>(0))
+
+            q.query_map([], |r| r.get::<_, String>(0))
                 .map_err(sqlite("recover downloads"))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(sqlite("recover downloads"))?;
-            rows
+                .map_err(sqlite("recover downloads"))?
         };
         for text in texts {
             let mut job = decode(text)?;
@@ -413,6 +450,34 @@ mod tests {
     }
 
     #[test]
+    fn scan_cursor_preserves_durable_intents_and_full_list_contract() {
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-download-scan-cursor-{}",
+            rand::random::<u64>()
+        ));
+        let path = directory.join("jobs.sqlite3");
+        let database = AppDatabase::open(&path).unwrap();
+        database
+            .connection("seed download scan intents")
+            .unwrap()
+            .execute_batch("INSERT OR IGNORE INTO download_scan_roots(root_id) VALUES(1),(1),(2);")
+            .unwrap();
+        database.clear_completed_downloads().unwrap();
+        drop(database);
+        let database = AppDatabase::open(&path).unwrap();
+        assert_eq!(database.download_scan_roots().unwrap(), vec![1, 2]);
+        assert_eq!(database.next_download_scan_root(None).unwrap(), Some(1));
+        assert_eq!(database.next_download_scan_root(Some(1)).unwrap(), Some(2));
+        assert_eq!(database.next_download_scan_root(Some(2)).unwrap(), None);
+        database.finish_download_scan(1).unwrap();
+        drop(database);
+        let database = AppDatabase::open(&path).unwrap();
+        assert_eq!(database.download_scan_roots().unwrap(), vec![2]);
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn corrupt_download_payload_keeps_json_source_in_database_error() {
         let error = decode("{]".to_owned()).unwrap_err();
         match error {
@@ -459,7 +524,7 @@ mod tests {
         db.recover_downloads().unwrap();
         let resumed = db.claim_download(Some(10)).unwrap().unwrap();
         assert!(resumed.generation > running.generation);
-        assert!(!db.store_download(&running).unwrap());
+        assert!(db.store_download(&running).unwrap().is_none());
         let mut done = resumed;
         done.complete();
         db.store_download(&done).unwrap();
@@ -508,13 +573,15 @@ mod tests {
         let db = AppDatabase::in_memory().unwrap();
         let mut bad = track(2);
         bad.title = "\0".into();
-        assert!(crate::application::downloads::enqueue_downloads(
-            &db,
-            vec![track(1), bad],
-            DownloadSettings::default(),
-            None
-        )
-        .is_err());
+        assert!(
+            crate::application::downloads::enqueue_downloads(
+                &db,
+                vec![track(1), bad],
+                DownloadSettings::default(),
+                None
+            )
+            .is_err()
+        );
         assert_eq!(db.download_page(Filter::Pending, 0, 100).unwrap().total, 0);
         crate::application::downloads::enqueue_downloads(
             &db,

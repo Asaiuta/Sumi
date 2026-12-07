@@ -4,9 +4,9 @@ pub use settings::{
     DownloadSettings, FileName, FolderScheme, LyricFormat, Overwrite, SettingsChange,
 };
 mod files;
+use crate::TrackId;
 use crate::stream_quality::{NcmQuality, QualityPreference, StreamQuality};
 use crate::track_metadata::ProviderTrackMetadata;
-use crate::TrackId;
 pub(crate) use files::{OwnedFile, Publication, Published};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -237,13 +237,9 @@ pub struct Progress {
     pub total: u64,
 }
 
-pub(crate) enum AdmissionTrack {
-    Available,
-    Download(DownloadTrack),
-}
-
 pub(crate) struct DownloadBatch {
-    pub tracks: Vec<AdmissionTrack>,
+    pub tracks: Vec<DownloadTrack>,
+    pub already_available: usize,
     pub settings: DownloadSettings,
     pub user_id: Option<i64>,
 }

@@ -1,17 +1,17 @@
 use super::{
+    DownloadJob, MAX_FILE_BYTES, StopIntent,
     completion::complete_publication,
     files, source,
     transfer::{self, Meter, Resume},
-    DownloadJob, StopIntent, MAX_FILE_BYTES,
 };
 use crate::{
     app_database::{LibraryRootScanStatus, LibraryRootSourceKind},
-    application::{changes::Domain, jobs::Cancellation, state::AppState, AppError, AppServices},
+    application::{AppError, changes::Domain, jobs::Cancellation, state::AppState},
 };
 use parking_lot::Mutex;
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -19,6 +19,7 @@ use std::{
 pub(crate) struct DownloadState {
     pub wake: tokio::sync::Notify,
     pub active: Mutex<Option<Active>>,
+    pub(super) files: super::snapshot::FileSnapshot,
 }
 
 pub(crate) struct Active {
@@ -75,7 +76,7 @@ async fn supervise(state: &Arc<AppState>) -> Result<(), AppError> {
     })
     .await?;
     recover_publications(state).await?;
-    let mut next_scan = tokio::time::Instant::now();
+    let mut scans = super::scans::ScanDrain::default();
     loop {
         if state.closing.is_cancelled() {
             break;
@@ -126,7 +127,7 @@ async fn supervise(state: &Arc<AppState>) -> Result<(), AppError> {
                 job.total = (total > 0).then_some(total);
                 match result {
                     Ok(published) => {
-                        complete_publication(&s.app_db, &mut job, published)?;
+                        complete_publication(&s.app_db, &s.downloads.files, &mut job, published)?;
                         s.changes.publish(&[Domain::Downloads, Domain::Catalog]);
                         return Ok((job.id, job.retains_partial_file()));
                     }
@@ -148,69 +149,16 @@ async fn supervise(state: &Arc<AppState>) -> Result<(), AppError> {
             }
             continue;
         }
-        let roots = control(state, |s| {
-            s.app_db.download_scan_roots().map_err(AppError::from)
-        })
-        .await?;
-        if !roots.is_empty() && tokio::time::Instant::now() >= next_scan {
-            let app = AppServices::from_state(state);
-            for root in roots {
-                match app.analysis().rescan_library(
-                    root,
-                    crate::application::analysis::library::LibraryScanMode::Incremental,
-                ) {
-                    Ok(ticket) => match ticket.result().await {
-                        Ok(started) => {
-                            use crate::application::analysis::tasks::{TaskKind, TaskStatus};
-                            loop {
-                                if state.closing.is_cancelled() {
-                                    return Ok(());
-                                }
-                                let status = match app
-                                    .analysis()
-                                    .task(started.task_id, TaskKind::LibraryScan)
-                                {
-                                    Ok(ticket) => ticket.result().await.map(|task| task.status),
-                                    Err(error) => Err(error),
-                                };
-                                match status {
-                                    Ok(TaskStatus::Success) => {
-                                        control(state, move |s| {
-                                            s.app_db
-                                                .finish_download_scan(root)
-                                                .map_err(AppError::from)
-                                        })
-                                        .await?;
-                                        break;
-                                    }
-                                    Ok(status) if !status.is_terminal() => {}
-                                    _ => break,
-                                }
-                                tokio::select! {
-                                    _ = state.closing.cancelled() => return Ok(()),
-                                    _ = tokio::time::sleep(Duration::from_millis(250)) => {},
-                                }
-                            }
-                        }
-                        Err(AppError::NotFound(_)) => {
-                            control(state, move |s| {
-                                s.app_db.finish_download_scan(root).map_err(AppError::from)
-                            })
-                            .await?;
-                        }
-                        Err(_) => {}
-                    },
-                    Err(AppError::Closing) => break,
-                    Err(_) => {}
-                }
-            }
-            // Retain failed intents without repeatedly scanning an unavailable
-            // root every two seconds. Queue admission remains responsive.
-            next_scan = tokio::time::Instant::now() + Duration::from_secs(60);
-        }
+        scans.admit(state).await?;
         tokio::select! {
             _ = state.closing.cancelled() => break,
             _ = state.downloads.wake.notified() => {},
+            result = scans.completed() => {
+                if let Err(error) = result {
+                    log::warn!("Download root scan: {error}");
+                }
+                scans.release();
+            },
             _ = tokio::time::sleep(Duration::from_secs(2)) => {},
         }
     }
@@ -224,13 +172,12 @@ async fn run(
     cancel: &Cancellation,
     meter: &Arc<Meter>,
 ) -> Result<crate::download::Published, AppError> {
-    if let Some(publication) = job.publication.take() {
-        if let Some(published) = tokio::task::spawn_blocking(move || publication.recover())
+    if let Some(publication) = job.publication.take()
+        && let Some(published) = tokio::task::spawn_blocking(move || publication.recover())
             .await
             .map_err(|e| AppError::Failed(e.to_string()))??
-        {
-            return Ok(published);
-        }
+    {
+        return Ok(published);
     }
     let path = part(state, job.id);
     tokio::fs::create_dir_all(
@@ -273,7 +220,7 @@ async fn run(
     let cache_path = path.clone();
     let cache_cancel = cancel.clone();
     let track = job.track.track_id;
-    let quality = job.quality.clone();
+    let quality = job.quality;
     let cached = if track.ncm().is_some() {
         tokio::task::spawn_blocking(move || {
             copy_cache(&cache, track, &quality, &cache_path, &cache_cancel, maximum)
@@ -369,10 +316,10 @@ async fn run(
                     if !active.committing {
                         active.cancel.check()?;
                     }
-                    if !s
-                        .app_db
+                    if s.app_db
                         .store_download(&checkpoint)
                         .map_err(AppError::from)?
+                        .is_none()
                     {
                         return Err(AppError::Conflict("The download task has changed".into()));
                     }
@@ -400,7 +347,7 @@ async fn recover_publications(state: &Arc<AppState>) -> Result<(), AppError> {
         control(state, move |s| {
             match recovered {
                 Ok(Some(published)) => {
-                    complete_publication(&s.app_db, &mut job, published)?;
+                    complete_publication(&s.app_db, &s.downloads.files, &mut job, published)?;
                     s.changes.publish(&[Domain::Downloads, Domain::Catalog]);
                     return Ok(());
                 }
@@ -557,6 +504,7 @@ fn copy_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::AppServices;
     use crate::stream_quality::{NcmQuality, StreamQuality};
     #[tokio::test]
     async fn quota_usage_excludes_resumed_file_and_observes_removed_parts() {
@@ -600,6 +548,14 @@ mod tests {
             )
             .unwrap();
         let app = AppServices::from_state(&state);
+        let initial_files = app
+            .downloads()
+            .downloaded_snapshot(false, Cancellation::default())
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert!(initial_files.ids.is_empty());
         app.downloads()
             .enqueue(
                 vec![super::super::DownloadTrack {
@@ -653,12 +609,23 @@ mod tests {
             Some(StreamQuality::Ncm(NcmQuality::Lossless))
         );
         assert_eq!(done.received, 10);
-        let output = done.file_path.unwrap();
-        assert!(state
-            .app_db
-            .online_track_source_for_path(&output.to_string_lossy())
+        let completed_files = app
+            .downloads()
+            .downloaded_snapshot(false, Cancellation::default())
             .unwrap()
-            .is_some());
+            .result()
+            .await
+            .unwrap();
+        assert!(completed_files.ids.contains(&crate::TrackId::Ncm(42)));
+        assert!(completed_files.revision > initial_files.revision);
+        let output = done.file_path.unwrap();
+        assert!(
+            state
+                .app_db
+                .online_track_source_for_path(&output.to_string_lossy())
+                .unwrap()
+                .is_some()
+        );
         app.downloads()
             .action(done.id, super::super::Action::Remove)
             .unwrap()
@@ -666,6 +633,15 @@ mod tests {
             .await
             .unwrap();
         assert!(!output.exists());
+        let removed_files = app
+            .downloads()
+            .downloaded_snapshot(false, Cancellation::default())
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        assert!(removed_files.ids.is_empty());
+        assert!(removed_files.revision > completed_files.revision);
         // Reusing the old path must not restore an identity after removal.
         std::fs::write(&output, b"a replacement file").unwrap();
         assert!(
@@ -679,6 +655,98 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(state.downloads.active.lock().is_none());
+        drop(app);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn pending_scan_allows_new_download_claim_and_close_retains_intent() {
+        let dir =
+            std::env::temp_dir().join(format!("sumi-download-scan-wake-{}", rand::random::<u64>()));
+        let state = crate::application::test_support::test_app_state_for_analysis(&dir, 30, 1);
+        let cache = state.runtime_paths.cache_dir.join("ncm-audio");
+        std::fs::create_dir_all(&cache).unwrap();
+        for id in [42, 43] {
+            std::fs::write(cache.join(format!("{id}_lossless.mp3")), b"ID3fixture").unwrap();
+        }
+        state
+            .download_settings
+            .change(
+                |settings| {
+                    settings.enabled = true;
+                    settings.dir = Some(dir.join("music"));
+                    settings.embed_meta = false;
+                    settings.embed_cover = false;
+                    settings.embed_lyric = false;
+                    Ok(())
+                },
+                |_| {},
+            )
+            .unwrap();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        state.library_scans.hold_next_for_test(move || {
+            let _ = entered.send(());
+            let _ = held.recv_timeout(Duration::from_secs(10));
+        });
+        let app = AppServices::from_state(&state);
+        let track = |id| super::super::DownloadTrack {
+            track_id: crate::TrackId::Ncm(id),
+            title: format!("Song {id}"),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            cover_url: None,
+            duration_secs: None,
+            download_max_level: None,
+            provider_metadata: crate::track_metadata::ProviderTrackMetadata::Ncm,
+        };
+        app.downloads()
+            .enqueue(vec![track(42)], None)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        let supervisor = spawn_supervisor(&state);
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        // Notify while the existing scan is still held in the real scan worker.
+        app.downloads()
+            .enqueue(vec![track(43)], None)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let page = app
+                    .downloads()
+                    .page(super::super::Filter::Done, 0, 20)
+                    .unwrap()
+                    .result()
+                    .await
+                    .unwrap();
+                if page.jobs.len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a held scan must not strand a newly admitted download");
+        assert_eq!(state.app_db.download_scan_roots().unwrap().len(), 1);
+        state.closing.cancel();
+        tokio::time::timeout(Duration::from_secs(1), supervisor)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state.app_db.download_scan_roots().unwrap().is_empty());
+        // The existing scan owner, rather than an extra download task, joins it.
+        state.library_scans.close();
+        let _ = release.send(());
+        state.library_scans.drain().await.unwrap();
         drop(app);
         drop(state);
         let _ = std::fs::remove_dir_all(dir);

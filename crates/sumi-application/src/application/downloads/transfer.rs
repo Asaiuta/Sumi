@@ -1,7 +1,7 @@
 use super::MAX_FILE_BYTES;
-use crate::application::{jobs::Cancellation, AppError};
+use crate::application::{AppError, jobs::Cancellation};
 use parking_lot::Mutex;
-use reqwest::{header, Client, StatusCode};
+use reqwest::{Client, StatusCode, header};
 use std::{
     path::Path,
     sync::atomic::{AtomicU64, Ordering},

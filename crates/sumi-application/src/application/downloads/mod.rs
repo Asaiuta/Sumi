@@ -9,15 +9,18 @@ mod export;
 mod files;
 mod metadata;
 mod network;
+mod scans;
 mod settings;
+mod snapshot;
+pub use snapshot::DownloadedSnapshot;
 mod source;
 mod transfer;
 mod worker;
 use crate::download::*;
 
-pub(crate) use worker::{spawn_supervisor, DownloadState};
+pub(crate) use worker::{DownloadState, spawn_supervisor};
 
-use super::{changes::Domain, jobs::Ticket, AppError, AppServices};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket};
 
 #[derive(Clone)]
 pub struct DownloadService(AppServices);
@@ -162,7 +165,12 @@ impl DownloadService {
             }
             if let Some(publication) = job.publication.clone() {
                 if let Some(published) = publication.recover()? {
-                    completion::complete_publication(&owned.app_db, &mut job, published)?;
+                    completion::complete_publication(
+                        &owned.app_db,
+                        &owned.downloads.files,
+                        &mut job,
+                        published,
+                    )?;
                     owned.changes.publish(&[Domain::Downloads, Domain::Catalog]);
                 } else {
                     job.publication = None;
@@ -193,6 +201,7 @@ impl DownloadService {
                         .app_db
                         .remove_download_record(id)
                         .map_err(AppError::from)?;
+                    owned.downloads.files.invalidate([job.track.track_id]);
                     owned.changes.publish(&[Domain::Downloads, Domain::Catalog]);
                     owned.downloads.wake.notify_one();
                     return Ok(());
@@ -205,15 +214,35 @@ impl DownloadService {
         })
     }
 
+    /// Explicit disk validation, also used by non-UI callers.
     pub fn downloaded_ids(&self) -> Result<Ticket<Vec<crate::TrackId>>, AppError> {
         let state = self.0.state()?;
         let owned = state.clone();
         state.db_jobs.spawn_blocking(move |cancel| {
-            cancel.check()?;
-            Ok(downloaded_files::available_files(&owned.app_db)?
-                .into_iter()
-                .map(|file| file.track_id)
-                .collect())
+            let snapshot =
+                owned
+                    .downloads
+                    .files
+                    .read(&owned.app_db, true, &cancel, &owned.closing)?;
+            Ok(snapshot.ids.iter().copied().collect())
+        })
+    }
+
+    /// Task notifications reuse verified facts. Startup, reactivation and manual
+    /// refresh pass `refresh=true` to observe external deletion/replacement.
+    pub fn downloaded_snapshot(
+        &self,
+        refresh: bool,
+        cancel: super::jobs::Cancellation,
+    ) -> Result<Ticket<DownloadedSnapshot>, AppError> {
+        let state = self.0.state()?;
+        let owned = state.clone();
+        state.db_jobs.spawn_blocking(move |closing| {
+            closing.check()?;
+            owned
+                .downloads
+                .files
+                .read(&owned.app_db, refresh, &cancel, &owned.closing)
         })
     }
 

@@ -1,10 +1,11 @@
 //! Durable bookkeeping after file publication. Call only on the ordered control lane.
-use super::DownloadJob;
+use super::{DownloadJob, snapshot::FileSnapshot};
 use crate::download::Published;
 use crate::{app_database::AppDatabase, application::AppError};
 
 pub(super) fn complete_publication(
     database: &AppDatabase,
+    files: &FileSnapshot,
     job: &mut DownloadJob,
     published: Published,
 ) -> Result<(), AppError> {
@@ -21,23 +22,27 @@ pub(super) fn complete_publication(
     job.file_path = Some(published.path.clone());
     job.owned_files = published.owned;
     append_warning(&mut job.warning, published.warning);
-    if !job.owned_files.is_empty() {
-        if let Err(error) = database.record_online_track_source(
+    if !job.owned_files.is_empty()
+        && let Err(error) = database.record_online_track_source(
             &published.path.to_string_lossy(),
             job.track.track_id,
             None,
-        ) {
-            append_warning(
-                &mut job.warning,
-                Some(format!(
-                    "Audio saved, but source registration failed: {error}"
-                )),
-            );
-        }
+        )
+    {
+        append_warning(
+            &mut job.warning,
+            Some(format!(
+                "Audio saved, but source registration failed: {error}"
+            )),
+        );
     }
     job.complete();
-    if !database.store_download(job).map_err(AppError::from)? {
-        return Err(AppError::Conflict("The download task has changed".into()));
+    let receipt = database
+        .store_download(job)
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::Conflict("The download task has changed".into()))?;
+    if !job.owned_files.is_empty() {
+        files.invalidate(std::iter::once(job.track.track_id).chain(receipt.replaced_track));
     }
     Ok(())
 }
@@ -117,7 +122,7 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        complete_publication(&database, &mut job, published).unwrap();
+        complete_publication(&database, &FileSnapshot::default(), &mut job, published).unwrap();
         let saved = database.download_job(job.id).unwrap().unwrap();
         assert_eq!(saved.status, Status::Done);
         assert!(saved.status.error().is_none());
@@ -130,10 +135,12 @@ mod tests {
             std::fs::read_to_string(directory.join("Song.lrc")).unwrap(),
             "user lyrics"
         );
-        assert!(database
-            .online_track_source_for_path(&output.to_string_lossy())
-            .unwrap()
-            .is_none());
+        assert!(
+            database
+                .online_track_source_for_path(&output.to_string_lossy())
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             crate::application::downloaded_files::available_files(&database)
                 .unwrap()
@@ -172,6 +179,7 @@ mod tests {
         std::fs::write(&path, b"unrelated audio").unwrap();
         complete_publication(
             &database,
+            &FileSnapshot::default(),
             &mut job,
             Published {
                 path: path.clone(),
@@ -182,10 +190,12 @@ mod tests {
         .unwrap();
         assert_eq!(job.status, Status::Done);
         assert_eq!(job.warning.as_deref(), Some("already exists"));
-        assert!(database
-            .online_track_source_for_path(&path.to_string_lossy())
-            .unwrap()
-            .is_none());
+        assert!(
+            database
+                .online_track_source_for_path(&path.to_string_lossy())
+                .unwrap()
+                .is_none()
+        );
         assert!(
             crate::application::downloaded_files::available_files(&database)
                 .unwrap()

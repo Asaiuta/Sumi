@@ -8,12 +8,15 @@ pub use view::DownloadsView;
 
 const READ_SETTINGS: u8 = 1;
 const READ_DOWNLOADS: u8 = 2;
+const VERIFY_FILES: u8 = 4;
 
 pub struct State {
     client: Arc<Client>,
     pub settings: DownloadSettings,
     pub active: usize,
-    pub completed: std::collections::HashSet<sumi_application::TrackId>,
+    pub completed: Arc<std::collections::HashSet<sumi_application::TrackId>>,
+    files_revision: u64,
+    refresh_cancel: sumi_application::application::jobs::Cancellation,
     refresh: Option<Task<()>>,
     pending_reads: u8,
     enqueue: Option<Task<()>>,
@@ -40,6 +43,8 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
             settings: DownloadSettings::default(),
             active: 0,
             completed: Default::default(),
+            files_revision: 0,
+            refresh_cancel: Default::default(),
             refresh: None,
             pending_reads: 0,
             enqueue: None,
@@ -49,7 +54,7 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
     });
     cx.set_global(Owner(entity.clone()));
     entity.update(cx, |state, cx| {
-        state.refresh(READ_SETTINGS | READ_DOWNLOADS, cx)
+        state.refresh(READ_SETTINGS | READ_DOWNLOADS | VERIFY_FILES, cx)
     });
 }
 pub fn owner(cx: &App) -> Entity<State> {
@@ -67,6 +72,16 @@ pub fn has_completed_download(id: sumi_application::TrackId, cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_some_and(|s| s.0.read(cx).completed.contains(&id))
 }
+pub fn refresh_files(cx: &mut App) {
+    owner(cx).update(cx, |state, cx| {
+        state.refresh(READ_DOWNLOADS | VERIFY_FILES, cx)
+    });
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        self.refresh_cancel.cancel();
+    }
+}
 impl State {
     fn refresh(&mut self, reads: u8, cx: &mut Context<Self>) {
         self.pending_reads |= reads;
@@ -75,6 +90,8 @@ impl State {
         }
         let reads = std::mem::take(&mut self.pending_reads);
         let app = self.client.services.clone();
+        self.refresh_cancel = Default::default();
+        let cancel = self.refresh_cancel.clone();
         let work = cx.background_executor().spawn(async move {
             let settings = if reads & READ_SETTINGS != 0 {
                 let result = async { app.downloads().settings()?.result().await }.await;
@@ -89,7 +106,11 @@ impl State {
                         .page(Filter::Pending, 0, 1)?
                         .result()
                         .await?;
-                    let completed = app.downloads().downloaded_ids()?.result().await?;
+                    let completed = app
+                        .downloads()
+                        .downloaded_snapshot(reads & VERIFY_FILES != 0, cancel)?
+                        .result()
+                        .await?;
                     Ok::<_, sumi_application::application::AppError>((page.active, completed))
                 }
                 .await;
@@ -108,7 +129,10 @@ impl State {
                 }
                 if let Some(Ok((active, completed))) = downloads {
                     s.active = active;
-                    s.completed = completed.into_iter().collect();
+                    if s.files_revision != completed.revision {
+                        s.files_revision = completed.revision;
+                        s.completed = completed.ids;
+                    }
                 }
                 if s.pending_reads != 0 {
                     let pending_reads = std::mem::take(&mut s.pending_reads);

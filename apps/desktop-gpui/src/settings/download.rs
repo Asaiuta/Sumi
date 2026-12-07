@@ -1,6 +1,6 @@
 use super::*;
 use crate::assets::Icon;
-use crate::service_config::{Configuration, ServiceConfig};
+use crate::service_config::{Configuration, EditMode, ServiceConfig};
 use crate::{controls::ActionButton, select_field::SelectField};
 use sumi_application::application::AppServices;
 use sumi_application::download::{
@@ -11,12 +11,44 @@ pub(super) type Download = ServiceConfig<DownloadSettings>;
 
 impl Configuration for DownloadSettings {
     type Change = SettingsChange;
-    const TOPIC: u16 = crate::updates::SETTINGS;
+    const TOPIC: u32 = crate::updates::SETTINGS;
+    const EDIT_MODE: EditMode = EditMode::Draft;
     async fn load(app: &AppServices) -> anyhow::Result<Self> {
         Ok(app.downloads().settings()?.result().await?)
     }
     async fn commit(&self, app: &AppServices, change: Self::Change) -> anyhow::Result<Self> {
         Ok(app.downloads().change_settings(change)?.result().await?)
+    }
+    fn apply(&mut self, change: &SettingsChange) {
+        change.clone().apply(self);
+    }
+    fn same_field(left: &SettingsChange, right: &SettingsChange) -> bool {
+        std::mem::discriminant(left) == std::mem::discriminant(right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Configuration, DownloadSettings, SettingsChange};
+
+    #[test]
+    fn directory_draft_invalidates_the_previous_resolved_path() {
+        let mut draft = DownloadSettings {
+            dir: Some("D:/old".into()),
+            resolved_dir: Some("D:/old".into()),
+            ..Default::default()
+        };
+        Configuration::apply(
+            &mut draft,
+            &SettingsChange::Directory(Some("D:/new".into())),
+        );
+        assert_eq!(draft.dir, Some("D:/new".into()));
+        assert!(draft.resolved_dir.is_none());
+
+        draft.resolved_dir = Some("D:/new".into());
+        Configuration::apply(&mut draft, &SettingsChange::Directory(None));
+        assert!(draft.dir.is_none());
+        assert!(draft.resolved_dir.is_none());
     }
 }
 
@@ -70,7 +102,7 @@ impl SettingsView {
         let model = self.download.read(cx);
         let page = DownloadPage {
             view: self,
-            values: model.value.clone().unwrap_or_default(),
+            values: model.value().cloned().unwrap_or_default(),
             disabled: model.disabled() || self.download_picker.is_some(),
         };
         let busy = model.busy();
@@ -102,7 +134,7 @@ impl DownloadPage<'_> {
                     ActionButton::labeled("download-settings-retry", crate::tr!("cloud.retry"), 32.)
                         .scaled(self.view.scale)
                         .disabled(busy)
-                        .on_click(move |_, _, cx| retry.update(cx, |m, cx| m.refresh(cx)))
+                        .on_click(move |_, _, cx| retry.update(cx, |m, cx| m.retry(cx)))
                 },
                 cx,
                 window,
@@ -521,13 +553,12 @@ describe_settings! {
 }
 
 fn download_failed(view: &SettingsView, cx: &App) -> bool {
-    view.download.read(cx).error.is_some()
+    view.download.read(cx).error().is_some()
 }
 fn download_error(view: &SettingsView, cx: &App) -> SharedString {
     view.download
         .read(cx)
-        .error
-        .as_ref()
+        .error()
         .map(ToString::to_string)
         .unwrap_or_default()
         .into()
@@ -535,8 +566,7 @@ fn download_error(view: &SettingsView, cx: &App) -> SharedString {
 fn download_directory(view: &SettingsView, cx: &App) -> SharedString {
     let model = view.download.read(cx);
     model
-        .value
-        .as_ref()
+        .value()
         .and_then(|value| value.resolved_dir.as_ref().or(value.dir.as_ref()))
         .map_or_else(
             || crate::tr!("settings.system_music_folder_sumi").into(),

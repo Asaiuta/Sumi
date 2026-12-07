@@ -2,9 +2,9 @@
 use super::AppError;
 use crate::download::StoredDownloadFile;
 use crate::{
+    TrackId,
     app_database::AppDatabase,
     stream_quality::{QualityPreference, StreamQuality},
-    TrackId,
 };
 use std::path::PathBuf;
 
@@ -32,11 +32,20 @@ fn verify(record: StoredDownloadFile) -> Result<Option<DownloadedFile>, AppError
     }))
 }
 
+#[cfg(test)]
 pub(crate) fn available_files(database: &AppDatabase) -> Result<Vec<DownloadedFile>, AppError> {
+    available_files_checked(database, &|| Ok(()))
+}
+
+pub(crate) fn available_files_checked(
+    database: &AppDatabase,
+    check: &impl Fn() -> Result<(), AppError>,
+) -> Result<Vec<DownloadedFile>, AppError> {
+    check()?;
     database
         .stored_download_files(None)?
         .into_iter()
-        .filter_map(|record| verify(record).transpose())
+        .filter_map(|record| check().and_then(|()| verify(record)).transpose())
         .collect()
 }
 
@@ -45,21 +54,31 @@ pub(crate) fn find_file(
     track: TrackId,
     requested: QualityPreference,
 ) -> Result<Option<DownloadedFile>, AppError> {
-    find_matching_file(database, track, Some(requested))
+    find_matching_file(database, track, Some(requested), &|| Ok(()))
 }
 
 pub(crate) fn find_available_file(
     database: &AppDatabase,
     track: TrackId,
 ) -> Result<Option<DownloadedFile>, AppError> {
-    find_matching_file(database, track, None)
+    find_available_file_checked(database, track, &|| Ok(()))
+}
+
+pub(crate) fn find_available_file_checked(
+    database: &AppDatabase,
+    track: TrackId,
+    check: &impl Fn() -> Result<(), AppError>,
+) -> Result<Option<DownloadedFile>, AppError> {
+    find_matching_file(database, track, None, check)
 }
 
 fn find_matching_file(
     database: &AppDatabase,
     track: TrackId,
     requested: Option<QualityPreference>,
+    check: &impl Fn() -> Result<(), AppError>,
 ) -> Result<Option<DownloadedFile>, AppError> {
+    check()?;
     let mut candidates: Vec<_> = database
         .stored_download_files(Some(track))?
         .into_iter()
@@ -71,6 +90,7 @@ fn find_matching_file(
         .collect();
     candidates.sort_by_key(|(rank, _)| *rank);
     for (_, record) in candidates {
+        check()?;
         if let Some(file) = verify(record)? {
             return Ok(Some(file));
         }

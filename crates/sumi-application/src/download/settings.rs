@@ -79,13 +79,12 @@ impl Default for DownloadSettings {
 
 impl DownloadSettings {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if let Some(path) = &self.dir {
-            if !path.is_absolute()
+        if let Some(path) = &self.dir
+            && (!path.is_absolute()
                 || path.to_string_lossy().contains('\0')
-                || path.as_os_str().len() > 4096
-            {
-                return Err("Download directory must be a bounded absolute path".into());
-            }
+                || path.as_os_str().len() > 4096)
+        {
+            return Err("Download directory must be a bounded absolute path".into());
         }
         Ok(())
     }
@@ -110,10 +109,14 @@ pub enum SettingsChange {
 }
 
 impl SettingsChange {
-    pub(crate) fn apply(self, settings: &mut DownloadSettings) {
+    /// Assign one field; validation and persistence belong to the settings service.
+    pub fn apply(self, settings: &mut DownloadSettings) {
         match self {
             Self::Enabled(v) => settings.enabled = v,
-            Self::Directory(v) => settings.dir = v,
+            Self::Directory(v) => {
+                settings.dir = v;
+                settings.resolved_dir = None;
+            }
             Self::Quality(v) => settings.quality = v,
             Self::UsePlaybackUrl(v) => settings.use_playback_url = v,
             Self::FileName(v) => settings.file_name = v,

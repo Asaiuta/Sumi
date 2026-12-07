@@ -42,7 +42,7 @@ pub(super) fn default_directory() -> Result<PathBuf, super::AppError> {
 
 #[cfg(test)]
 mod tests {
-    use crate::application::{settings_file::SettingsFile, AppServices};
+    use crate::application::{AppServices, settings_file::SettingsFile};
     use crate::download::{DownloadSettings, SettingsChange};
     use crate::stream_quality::QualityPreference;
 
@@ -85,21 +85,22 @@ mod tests {
         );
         let revision = state.changes.snapshot();
         let bytes = std::fs::read(&file).unwrap();
-        assert!(serde_json::from_value::<SettingsChange>(
-            serde_json::json!({"quality": "unknown"})
-        )
-        .is_err());
-        assert!(serde_json::from_value::<DownloadSettings>(
-            serde_json::json!({"quality": "unknown"})
-        )
-        .is_err());
-        assert!(app
-            .downloads()
-            .change_settings(SettingsChange::Directory(Some("relative".into())))
-            .unwrap()
-            .result()
-            .await
-            .is_err());
+        assert!(
+            serde_json::from_value::<SettingsChange>(serde_json::json!({"quality": "unknown"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<DownloadSettings>(serde_json::json!({"quality": "unknown"}))
+                .is_err()
+        );
+        assert!(
+            app.downloads()
+                .change_settings(SettingsChange::Directory(Some("relative".into())))
+                .unwrap()
+                .result()
+                .await
+                .is_err()
+        );
         assert_eq!(
             app.downloads().settings().unwrap().result().await.unwrap(),
             saved
