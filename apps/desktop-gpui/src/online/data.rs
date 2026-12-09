@@ -42,6 +42,21 @@ impl CollectionRoute {
         Self::Catalog { collection, albums }
     }
 
+    pub fn identity(&self) -> Option<sumi_application::application::catalog::CollectionId> {
+        use sumi_application::application::catalog::CollectionId;
+        match self {
+            Self::Ncm(route) => {
+                let kind = match route.kind {
+                    CollectionKind::Album => CatalogCollectionKind::Album,
+                    CollectionKind::Artist => CatalogCollectionKind::Artist,
+                    CollectionKind::Playlist => CatalogCollectionKind::Playlist,
+                };
+                CollectionId::new(Provider::Ncm, kind, route.id.to_string()).ok()
+            }
+            Self::Catalog { collection, .. } => Some(collection.id.clone()),
+        }
+    }
+
     pub fn kind(&self) -> CollectionKind {
         match self {
             Self::Ncm(route) => route.kind,
@@ -265,7 +280,7 @@ impl PageRequest {
                 continuation,
             } => {
                 let response = app
-                    .catalog()
+                    .public_catalog()
                     .collection_page(
                         query.clone(),
                         Some(continuation.clone()),
@@ -396,7 +411,7 @@ pub async fn load(app: &AppServices, route: CollectionRoute, generation: u64) ->
             };
             let query = CollectionQuery::new(collection.id.clone(), section, 50, generation)?;
             let page = app
-                .catalog()
+                .public_catalog()
                 .collection_page(query.clone(), None, Cancellation::default())?
                 .result()
                 .await?;
@@ -550,12 +565,7 @@ pub fn collection_key(collection: &CatalogCollection) -> u64 {
 }
 
 pub fn navigation_route(route: CollectionRoute) -> crate::navigation::Route {
-    match route {
-        CollectionRoute::Ncm(route) => crate::navigation::Route::Online(route),
-        CollectionRoute::Catalog { collection, albums } => {
-            crate::navigation::Route::CatalogCollection(collection, albums)
-        }
-    }
+    crate::navigation::Route::Collection(route)
 }
 
 #[cfg(test)]
@@ -584,7 +594,7 @@ mod collection_route_tests {
         ));
         assert_eq!(
             navigation_route(route),
-            crate::navigation::Route::CatalogCollection(qq, false)
+            crate::navigation::Route::catalog_collection(qq, false)
         );
 
         let ncm = collection(Provider::Ncm, CatalogCollectionKind::Album, "42");

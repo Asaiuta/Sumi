@@ -79,6 +79,11 @@ impl AppServices {
         super::ncm::NcmPlaylistService::new(self.clone())
     }
 
+    /// Anonymous QQ/Kugou collections and playback assets.
+    pub fn public_catalog(&self) -> super::catalog::PublicCatalogService {
+        super::catalog::PublicCatalogService::new(self.clone())
+    }
+
     pub fn catalog(&self) -> super::catalog::CatalogService {
         super::catalog::CatalogService::new(self.clone())
     }

@@ -96,30 +96,17 @@ fn reset_route_motion_for_preferences_change(
 }
 
 fn is_online_collection_route(route: &Route) -> bool {
-    matches!(route, Route::Online(_) | Route::CatalogCollection(..))
+    matches!(route, Route::Collection(_))
 }
 
 fn is_online_artist_route(route: &Route) -> bool {
-    match route {
-        Route::Online(route) => {
-            route.kind == crate::online::data::CollectionKind::Artist && route.albums
-        }
-        Route::CatalogCollection(collection, albums) => {
-            collection.id.kind() == sumi_application::application::catalog::CollectionKind::Artist
-                && *albums
-        }
-        _ => false,
-    }
+    matches!(route, Route::Collection(route)
+        if route.kind() == crate::online::data::CollectionKind::Artist && route.albums())
 }
 
 fn is_online_album_route(route: &Route) -> bool {
-    match route {
-        Route::Online(route) => route.kind == crate::online::data::CollectionKind::Album,
-        Route::CatalogCollection(collection, _) => {
-            collection.id.kind() == sumi_application::application::catalog::CollectionKind::Album
-        }
-        _ => false,
-    }
+    matches!(route, Route::Collection(route)
+        if route.kind() == crate::online::data::CollectionKind::Album)
 }
 
 fn shared_cover_pair(displayed: &Route, route: &Route) -> Option<(String, Route, Route)> {
@@ -195,6 +182,28 @@ fn shared_cover_pair(displayed: &Route, route: &Route) -> Option<(String, Route,
     }
 }
 
+fn notify_if_present<T: 'static>(view: &Option<Entity<T>>, cx: &mut Context<Shell>) {
+    if let Some(view) = view {
+        view.update(cx, |_, cx| cx.notify());
+    }
+}
+
+fn track_layout_page(route: &Route) -> Option<Page> {
+    match route {
+        Route::Daily
+        | Route::Library
+        | Route::Artist(_)
+        | Route::Album(_)
+        | Route::Playlist(_)
+        | Route::Recent
+        | Route::Liked
+        | Route::Cloud => Some(route.page()),
+        Route::Search(_, crate::ncm::Kind::Song, _) => Some(Page::Search),
+        Route::Collection(route) if !route.albums() => Some(Page::Online),
+        _ => None,
+    }
+}
+
 pub struct Shell {
     client: Arc<Client>,
     sources: Entity<crate::media_sources::Sources>,
@@ -223,12 +232,15 @@ pub struct Shell {
     shared_cover: Option<SharedRouteCover>,
     shared_cover_cleanup: Option<Task<()>>,
     _navigation: Vec<Subscription>,
-    _preferences: Subscription,
     _route_motion: Subscription,
-    _route_content: Subscription,
+    _track_layout: Subscription,
 }
 
 impl Shell {
+    pub(crate) fn root_manager(&self, cx: &App) -> Entity<crate::library::RootManager> {
+        self.library.read(cx).root_manager()
+    }
+
     pub(crate) fn focus_page_filter(&self, window: &mut Window, cx: &mut App) {
         let input = match self.displayed_route.page() {
             Page::Library => self.library.read(cx).page_filter(cx),
@@ -367,11 +379,6 @@ impl Shell {
             shared_cover: None,
             shared_cover_cleanup: None,
             _navigation: navigation,
-            _preferences: crate::preferences::observe(
-                crate::preferences::Scope::Shell,
-                cx,
-                |_, cx| cx.notify(),
-            ),
             _route_motion: crate::preferences::observe_in(
                 crate::preferences::Scope::RouteMotion,
                 window,
@@ -391,10 +398,10 @@ impl Shell {
                     cx.notify();
                 },
             ),
-            _route_content: crate::preferences::observe(
-                crate::preferences::Scope::RouteContent,
+            _track_layout: crate::preferences::observe(
+                crate::preferences::Scope::TrackLayout,
                 cx,
-                |this, cx| this.invalidate_routes(cx),
+                |this, cx| this.invalidate_displayed_track_layout(cx),
             ),
         }
     }
@@ -497,45 +504,30 @@ impl Shell {
         }
     }
 
-    fn invalidate_routes(&self, cx: &mut Context<Self>) {
-        self.library.update(cx, |_, cx| cx.notify());
-        if let Some(view) = &self.home {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.statistics {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.recent {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.liked {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.daily {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.favorites {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.cloud {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.downloads {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.media_sources {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.online {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.search {
-            view.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(view) = &self.collections {
-            view.update(cx, |_, cx| cx.notify());
+    fn invalidate_displayed_track_layout(&self, cx: &mut Context<Self>) {
+        if track_layout_page(&self.displayed_route).is_some() {
+            self.notify_displayed_route(cx);
         }
     }
+
+    fn notify_displayed_route(&self, cx: &mut Context<Self>) {
+        match self.displayed_route.page() {
+            Page::Home => notify_if_present(&self.home, cx),
+            Page::Daily => notify_if_present(&self.daily, cx),
+            Page::Library => self.library.update(cx, |_, cx| cx.notify()),
+            Page::Collections => notify_if_present(&self.collections, cx),
+            Page::Statistics => notify_if_present(&self.statistics, cx),
+            Page::Liked => notify_if_present(&self.liked, cx),
+            Page::Favorites => notify_if_present(&self.favorites, cx),
+            Page::Cloud => notify_if_present(&self.cloud, cx),
+            Page::Downloads => notify_if_present(&self.downloads, cx),
+            Page::MediaSources => notify_if_present(&self.media_sources, cx),
+            Page::Recent => notify_if_present(&self.recent, cx),
+            Page::Search => notify_if_present(&self.search, cx),
+            Page::Online => notify_if_present(&self.online, cx),
+        }
+    }
+
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.history.read(cx).current.clone();
         *self = Self::new(
@@ -742,7 +734,7 @@ impl Shell {
                 .search
                 .as_ref()?
                 .update(cx, |view, _| view.shared_anchor(key)),
-            Route::Online(_) | Route::CatalogCollection(..) => self
+            Route::Collection(_) => self
                 .online
                 .as_ref()?
                 .update(cx, |view, _| view.shared_anchor(key)),
@@ -759,9 +751,7 @@ impl Shell {
             Route::Artist(_) | Route::ArtistAlbums(_) | Route::Album(_) => {
                 Some(self.library.read(cx).shared_cover_anchor())
             }
-            Route::Online(_) | Route::CatalogCollection(..) => {
-                Some(self.online.as_ref()?.read(cx).shared_cover_anchor())
-            }
+            Route::Collection(_) => Some(self.online.as_ref()?.read(cx).shared_cover_anchor()),
             _ => None,
         }
     }
@@ -776,7 +766,7 @@ impl Shell {
             let key = shared.key;
             shared.source.set_hidden(false);
             shared.target.set_hidden(false);
-            self.invalidate_routes(cx);
+            self.notify_displayed_route(cx);
             return snapshot.map(|snapshot| (key, snapshot));
         }
         None
@@ -872,18 +862,11 @@ impl Shell {
             Route::Cloud => {}
             Route::Downloads => {}
             Route::MediaSources => {}
-            Route::Online(route) => self
+            Route::Collection(route) => self
                 .online
                 .as_ref()
                 .expect("active page initialized")
-                .update(cx, |view, cx| view.configure(route, window, cx)),
-            Route::CatalogCollection(collection, albums) => self
-                .online
-                .as_ref()
-                .expect("active page initialized")
-                .update(cx, |view, cx| {
-                    view.configure_catalog(collection, albums, window, cx)
-                }),
+                .update(cx, |view, cx| view.configure_route(route, window, cx)),
             Route::Search(query, kind, provider) => self
                 .search
                 .as_ref()
@@ -1100,6 +1083,54 @@ mod tests {
     }
 
     #[test]
+    fn track_layout_changes_target_only_routes_that_render_track_rows() {
+        use super::track_layout_page;
+        use crate::{navigation::Page, ncm::Kind};
+        use sumi_application::application::catalog::Provider;
+
+        for route in [
+            Route::Daily,
+            Route::Library,
+            Route::Artist("artist".into()),
+            Route::Album("album".into()),
+            Route::Playlist("playlist".into()),
+            Route::Recent,
+            Route::Liked,
+            Route::Cloud,
+            Route::Search("query".into(), Kind::Song, Provider::Ncm),
+        ] {
+            assert_eq!(track_layout_page(&route), Some(route.page()), "{route:?}");
+        }
+
+        let mut artist_albums =
+            crate::online::data::DetailRoute::new(crate::online::data::CollectionKind::Artist, 7);
+        artist_albums.albums = true;
+        for route in [
+            Route::Home,
+            Route::Folders,
+            Route::Artists,
+            Route::Albums,
+            Route::Statistics,
+            Route::Favorites,
+            Route::Downloads,
+            Route::Search("query".into(), Kind::Album, Provider::Ncm),
+            Route::ncm_collection(artist_albums),
+        ] {
+            assert_eq!(track_layout_page(&route), None, "{route:?}");
+        }
+
+        assert_eq!(
+            track_layout_page(&Route::ncm_collection(
+                crate::online::data::DetailRoute::new(
+                    crate::online::data::CollectionKind::Playlist,
+                    9
+                ),
+            )),
+            Some(Page::Online)
+        );
+    }
+
+    #[test]
     fn zoom_route_motion_uses_reference_entry_and_exit_scales() {
         let entering = RouteMotion {
             mode: RouteTransition::Zoom,
@@ -1156,8 +1187,8 @@ mod tests {
         let mut artist =
             crate::online::data::DetailRoute::new(crate::online::data::CollectionKind::Artist, 7);
         artist.albums = true;
-        let artist = Route::Online(artist);
-        let album = Route::CatalogCollection(
+        let artist = Route::ncm_collection(artist);
+        let album = Route::catalog_collection(
             online_collection(Provider::Ncm, CollectionKind::Album, "42"),
             false,
         );
@@ -1177,7 +1208,7 @@ mod tests {
     fn home_and_collection_detail_share_the_collection_identity() {
         use sumi_application::application::catalog::{CollectionKind, Provider};
 
-        let detail = Route::CatalogCollection(
+        let detail = Route::catalog_collection(
             online_collection(Provider::Qq, CollectionKind::Playlist, "00abc"),
             false,
         );

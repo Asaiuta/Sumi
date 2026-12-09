@@ -119,7 +119,7 @@ pub async fn resolve_track(
             "Provider stream refresh requires its catalog metadata"
         );
         return Ok(app
-            .catalog()
+            .public_catalog()
             .resolve_stream(
                 id,
                 None,

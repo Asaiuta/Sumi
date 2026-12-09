@@ -24,14 +24,23 @@ pub enum Route {
         crate::ncm::Kind,
         sumi_application::application::catalog::Provider,
     ),
-    Online(crate::online::data::DetailRoute),
-    CatalogCollection(
-        sumi_application::application::catalog::CatalogCollection,
-        bool,
-    ),
+    Collection(crate::online::data::CollectionRoute),
 }
 
 impl Route {
+    pub fn ncm_collection(route: crate::online::data::DetailRoute) -> Self {
+        Self::Collection(crate::online::data::CollectionRoute::Ncm(route))
+    }
+
+    pub fn catalog_collection(
+        collection: sumi_application::application::catalog::CatalogCollection,
+        albums: bool,
+    ) -> Self {
+        Self::Collection(crate::online::data::CollectionRoute::from_catalog(
+            collection, albums,
+        ))
+    }
+
     pub fn page(&self) -> Page {
         match self {
             Self::Home => Page::Home,
@@ -51,8 +60,7 @@ impl Route {
             Self::MediaSources => Page::MediaSources,
             Self::Recent => Page::Recent,
             Self::Search(..) => Page::Search,
-            Self::Online(_) => Page::Online,
-            Self::CatalogCollection(..) => Page::Online,
+            Self::Collection(_) => Page::Online,
         }
     }
 
@@ -71,19 +79,10 @@ impl Route {
             Self::MediaSources => Some(SidebarItem::MediaSources),
             Self::Recent => Some(SidebarItem::Recent),
             Self::Playlist(_) => None,
-            Self::Online(route) => Some(match route.kind {
+            Self::Collection(route) => Some(match route.kind() {
                 crate::online::data::CollectionKind::Album => SidebarItem::Library,
                 crate::online::data::CollectionKind::Artist
                 | crate::online::data::CollectionKind::Playlist => SidebarItem::Home,
-            }),
-            Self::CatalogCollection(collection, _) => Some(match collection.id.kind() {
-                sumi_application::application::catalog::CollectionKind::Album => {
-                    SidebarItem::Library
-                }
-                sumi_application::application::catalog::CollectionKind::Artist
-                | sumi_application::application::catalog::CollectionKind::Playlist => {
-                    SidebarItem::Home
-                }
             }),
         }
     }
@@ -91,10 +90,13 @@ impl Route {
     pub fn sidebar_selection(&self) -> Option<SidebarSelection> {
         match self {
             Self::Playlist(id) => Some(SidebarSelection::Playlist(PlaylistKey::Local(id.clone()))),
-            Self::Online(route) if route.kind == crate::online::data::CollectionKind::Playlist => {
-                Some(SidebarSelection::Playlist(PlaylistKey::Online(route.id)))
-            }
-            Self::CatalogCollection(_, _) => None,
+            Self::Collection(route) => match route.ncm_route() {
+                Some(route) if route.kind == crate::online::data::CollectionKind::Playlist => {
+                    Some(SidebarSelection::Playlist(PlaylistKey::Online(route.id)))
+                }
+                Some(_) => self.sidebar_item().map(SidebarSelection::Navigation),
+                None => None,
+            },
             _ => self.sidebar_item().map(SidebarSelection::Navigation),
         }
     }
@@ -341,7 +343,7 @@ mod tests {
                 Some(SidebarItem::Home),
             ),
             (
-                Route::Online(crate::online::data::DetailRoute {
+                Route::ncm_collection(crate::online::data::DetailRoute {
                     kind: crate::online::data::CollectionKind::Album,
                     id: 1,
                     albums: false,
@@ -349,7 +351,7 @@ mod tests {
                 Some(SidebarItem::Library),
             ),
             (
-                Route::Online(crate::online::data::DetailRoute {
+                Route::ncm_collection(crate::online::data::DetailRoute {
                     kind: crate::online::data::CollectionKind::Artist,
                     id: 1,
                     albums: false,
@@ -357,7 +359,7 @@ mod tests {
                 Some(SidebarItem::Home),
             ),
             (
-                Route::Online(crate::online::data::DetailRoute {
+                Route::ncm_collection(crate::online::data::DetailRoute {
                     kind: crate::online::data::CollectionKind::Playlist,
                     id: 1,
                     albums: false,
@@ -380,7 +382,7 @@ mod tests {
             )))
         );
         assert_eq!(
-            Route::Online(crate::online::data::DetailRoute {
+            Route::ncm_collection(crate::online::data::DetailRoute {
                 kind: crate::online::data::CollectionKind::Playlist,
                 id: 42,
                 albums: false,
@@ -423,7 +425,7 @@ mod tests {
                 Page::Search,
             ),
             (
-                Route::Online(crate::online::data::DetailRoute {
+                Route::ncm_collection(crate::online::data::DetailRoute {
                     kind: crate::online::data::CollectionKind::Playlist,
                     id: 1,
                     albums: false,

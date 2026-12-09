@@ -1,4 +1,5 @@
 //! Native measurement adapter. Excluded from ordinary builds.
+use super::data::DetailRoute;
 use super::*;
 
 pub(crate) fn load_more(view: &mut OnlineView, cx: &mut Context<OnlineView>) {

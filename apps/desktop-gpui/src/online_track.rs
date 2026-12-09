@@ -4,7 +4,6 @@ use crate::theme::tokens;
 use crate::{
     controls::tint,
     navigation::{Navigate, Route},
-    online::data::DetailRoute,
     service_adapter::Client,
     theme::*,
     track_row::{TrackRow, quality_tag as tag},
@@ -13,7 +12,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use std::sync::Arc;
 use sumi_application::{
     TrackId,
-    application::catalog::{CatalogCollection, CatalogTrack, CollectionReference, Provider},
+    application::catalog::{CatalogCollection, CatalogTrack, CollectionReference},
 };
 pub struct PresentationOptions {
     pub show_album: bool,
@@ -244,8 +243,5 @@ pub(crate) fn reference_route(reference: &CollectionReference) -> Option<Route> 
         track_count: None,
         album_count: None,
     };
-    if id.provider() == Provider::Ncm {
-        return DetailRoute::from_collection(&collection).map(Route::Online);
-    }
-    Some(Route::CatalogCollection(collection, false))
+    Some(Route::catalog_collection(collection, false))
 }

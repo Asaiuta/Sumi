@@ -1,6 +1,7 @@
 //! Provider-neutral catalog identities, bounded requests, and response parsing.
 //!
-//! Search, collection pages, and lyrics share validated provider identities.
+//! Search spans all providers; PublicCatalogService owns anonymous QQ/Kugou assets.
+//! NetEase account-bound collection and asset work stays with its NCM services.
 //! Request cancellation and response normalization stay at this application
 //! boundary; callers receive normalized metadata rather than provider payloads.
 
@@ -9,6 +10,7 @@ mod collections;
 mod kugou_variants;
 mod pagination;
 mod parsers;
+mod public;
 mod service;
 pub(crate) mod stream;
 mod types;
@@ -19,6 +21,7 @@ pub use collections::{
 };
 pub(crate) use pagination::ParsedCatalogPage;
 pub use pagination::{CatalogPage, CatalogPageRequest, CatalogPosition, Continuation};
+pub use public::PublicCatalogService;
 pub use service::CatalogService;
 pub use stream::ResolvedCatalogStream;
 pub use types::{

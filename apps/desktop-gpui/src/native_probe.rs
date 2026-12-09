@@ -71,15 +71,19 @@ impl From<ProbeRoute> for crate::navigation::Route {
                 crate::ncm::Kind::Song,
                 sumi_application::application::catalog::Provider::Ncm,
             ),
-            ProbeRoute::OnlineArtist => Self::Online(crate::online::data::DetailRoute::new(
-                crate::online::data::CollectionKind::Artist,
-                1,
-            )),
-            ProbeRoute::OnlinePlaylist => Self::Online(crate::online::data::DetailRoute::new(
-                crate::online::data::CollectionKind::Playlist,
-                78,
-            )),
-            ProbeRoute::OnlineAlbum => Self::Online(crate::online::data::DetailRoute::new(
+            ProbeRoute::OnlineArtist => {
+                Self::ncm_collection(crate::online::data::DetailRoute::new(
+                    crate::online::data::CollectionKind::Artist,
+                    1,
+                ))
+            }
+            ProbeRoute::OnlinePlaylist => {
+                Self::ncm_collection(crate::online::data::DetailRoute::new(
+                    crate::online::data::CollectionKind::Playlist,
+                    78,
+                ))
+            }
+            ProbeRoute::OnlineAlbum => Self::ncm_collection(crate::online::data::DetailRoute::new(
                 crate::online::data::CollectionKind::Album,
                 801,
             )),
@@ -591,7 +595,7 @@ fn visual(
             };
             shell.update(cx, |shell, cx| {
                 shell.navigate(
-                    crate::navigation::Route::CatalogCollection(collection, albums),
+                    crate::navigation::Route::catalog_collection(collection, albums),
                     window,
                     cx,
                 )

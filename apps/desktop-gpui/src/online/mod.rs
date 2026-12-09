@@ -10,7 +10,7 @@ use crate::{
     navigation::{Navigate, Route},
     service_adapter::Client,
 };
-use data::{CollectionKind, CollectionRoute, Detail, DetailRoute, PageRequest};
+use data::{CollectionKind, CollectionRoute, Detail, PageRequest};
 use gpui_kit::{component::input::InputState, *};
 use std::sync::Arc;
 
@@ -218,25 +218,7 @@ impl OnlineView {
     pub fn shared_cover_anchor(&self) -> crate::shared_cover::Anchor {
         self.shared_cover_anchor.clone()
     }
-    pub fn configure(&mut self, route: DetailRoute, window: &mut Window, cx: &mut Context<Self>) {
-        self.configure_route(CollectionRoute::Ncm(route), window, cx);
-    }
-
-    pub fn configure_catalog(
-        &mut self,
-        collection: sumi_application::application::catalog::CatalogCollection,
-        albums: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.configure_route(
-            CollectionRoute::from_catalog(collection, albums),
-            window,
-            cx,
-        );
-    }
-
-    fn configure_route(
+    pub fn configure_route(
         &mut self,
         route: CollectionRoute,
         window: &mut Window,
