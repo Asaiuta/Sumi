@@ -357,22 +357,9 @@ pub fn key_for_route(route: &crate::navigation::Route) -> Option<String> {
             Some(format!("artist:{name}"))
         }
         crate::navigation::Route::Album(name) => Some(format!("album:{name}")),
-        crate::navigation::Route::Online(route) => {
-            use sumi_application::application::catalog::{CollectionKind, Provider};
-
-            let kind = match route.kind {
-                crate::online::data::CollectionKind::Album => CollectionKind::Album,
-                crate::online::data::CollectionKind::Artist => CollectionKind::Artist,
-                crate::online::data::CollectionKind::Playlist => CollectionKind::Playlist,
-            };
-            Some(key_for_collection(
-                Provider::Ncm,
-                kind,
-                &route.id.to_string(),
-            ))
-        }
-        crate::navigation::Route::CatalogCollection(collection, _) => {
-            Some(key_for_catalog_collection(collection))
+        crate::navigation::Route::Collection(route) => {
+            let id = route.identity()?;
+            Some(key_for_collection(id.provider(), id.kind(), id.native_id()))
         }
         _ => None,
     }
@@ -506,13 +493,25 @@ mod tests {
                     id: 42,
                     albums,
                 };
-                assert_eq!(key_for_route(&Route::Online(detail)), Some(key.clone()));
                 assert_eq!(
-                    key_for_route(&Route::CatalogCollection(collection.clone(), albums)),
+                    key_for_route(&Route::ncm_collection(detail)),
+                    Some(key.clone())
+                );
+                assert_eq!(
+                    key_for_route(&Route::catalog_collection(collection.clone(), albums)),
                     Some(key.clone()),
                 );
             }
         }
+    }
+
+    #[test]
+    fn invalid_ncm_collection_has_no_shared_cover_key() {
+        let route = Route::ncm_collection(DetailRoute::new(
+            crate::online::data::CollectionKind::Album,
+            0,
+        ));
+        assert_eq!(key_for_route(&route), None);
     }
 
     #[test]
@@ -529,7 +528,7 @@ mod tests {
                     let key = key_for_catalog_collection(&collection);
                     assert!(keys.insert(key.clone()));
                     assert_eq!(
-                        key_for_route(&Route::CatalogCollection(collection, false)),
+                        key_for_route(&Route::catalog_collection(collection, false)),
                         Some(key),
                     );
                 }

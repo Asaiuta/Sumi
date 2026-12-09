@@ -14,6 +14,7 @@ mod actions;
 mod bar;
 mod comments;
 mod copy_lyrics;
+mod dialogs;
 mod equalizer;
 mod fluid;
 mod fm;
@@ -66,7 +67,7 @@ fn delete_target(
 ) -> Option<(String, String)> {
     let media_id = media_id.filter(|id| !id.is_empty())?;
     let path = path?;
-    if path.trim().is_empty() || path.starts_with("http://") || path.starts_with("https://") {
+    if path.trim().is_empty() || sumi_application::library_catalog::looks_like_http_url(&path) {
         return None;
     }
     Some((media_id, title))
@@ -156,17 +157,14 @@ pub struct PlayerView {
     player_layout: PlayerLayout,
     layout_picker: full::LayoutPicker,
     viewport_size: Size<Pixels>,
+    viewport_scale: f32,
     visible: bool,
     _visibility: Vec<Subscription>,
     _preferences: Subscription,
     full_hovered: bool,
     offset: Entity<offset::OffsetControl>,
     copy_lyrics: Entity<copy_lyrics::CopyLyrics>,
-    playlist_picker: Option<Entity<crate::playlist_picker::PlaylistPicker>>,
-    comments: Entity<comments::CommentsDialog>,
-    delete_target: Option<(String, String)>,
-    delete_restore: crate::modal::FocusRestore,
-    delete_work: Option<Task<()>>,
+    dialogs: Entity<dialogs::PlayerDialogs>,
     toolbox: toolbox::Toolbox,
     settings: Entity<crate::settings::SettingsView>,
     _offset: Subscription,
@@ -411,13 +409,9 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = self.playlist_picker.get_or_insert_with(|| {
-            cx.new(|cx| {
-                crate::playlist_picker::PlaylistPicker::new(self.client.clone(), window, cx)
-            })
+        self.dialogs.update(cx, |dialogs, cx| {
+            dialogs.add_to_playlist(ids, user, window, cx)
         });
-        picker.update(cx, |picker, cx| picker.open(ids, user, window, cx));
-        cx.notify();
     }
 
     pub fn dismiss_toolbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -428,8 +422,8 @@ impl PlayerView {
     }
     fn open_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_toolbox(window, cx);
-        self.comments.update(cx, |dialog, cx| {
-            dialog.open(
+        self.dialogs.update(cx, |dialogs, cx| {
+            dialogs.open_comments(
                 &self.snapshot.playback.title,
                 &self.snapshot.playback.artist,
                 self.snapshot.playback.track_id,
@@ -447,8 +441,8 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_toolbox(window, cx);
-        self.comments.update(cx, |dialog, cx| {
-            dialog.open(title, artist, track_id, window, cx)
+        self.dialogs.update(cx, |dialogs, cx| {
+            dialogs.open_comments(title, artist, track_id, window, cx)
         });
     }
     fn confirm_delete_file(
@@ -459,66 +453,9 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.delete_work.is_none()
-            && let Some(target) = delete_target(media_id, path, title)
-        {
-            self.delete_restore.capture(window, cx);
-            self.delete_target = Some(target);
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
-    }
-    fn delete_confirmation(&self, cx: &mut Context<Self>) -> crate::confirmation::Confirmation {
-        let view = cx.entity().downgrade();
-        crate::confirmation::Confirmation::new(
-            "player-delete-file",
-            self.delete_target.is_some(),
-            crate::tr!("assets.delete_file"),
-            crate::tf!(
-                "liked.delete_from_disk_this_cannot_be_undone",
-                a0 = self
-                    .delete_target
-                    .as_ref()
-                    .map(|(_, title)| title.as_str())
-                    .unwrap_or_default()
-            ),
-            self.focus.clone(),
-            move |confirmed, window, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    let target = this.delete_target.take();
-                    this.delete_restore
-                        .restore_if_owned_by(&this.focus, window, cx);
-                    if confirmed
-                        && this.delete_work.is_none()
-                        && let Some((media_id, title)) = target
-                    {
-                        let client = this.client.clone();
-                        let work = cx.background_executor().spawn(async move {
-                            crate::local_actions::execute_and_refresh(
-                                &client,
-                                crate::local_actions::Operation::DeleteFiles,
-                                vec![(media_id, title)],
-                            )
-                            .await
-                            .failures
-                        });
-                        this.delete_work = Some(cx.spawn(async move |this, cx| {
-                            let result = work.await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.delete_work = None;
-                                if !result.is_empty() {
-                                    crate::feedback::show(result.join("\n"), true, cx);
-                                }
-                                cx.notify();
-                            });
-                        }));
-                    }
-                    cx.notify();
-                });
-            },
-        )
-        .layer(3, true)
-        .confirm_label(crate::tr!("downloads.delete"))
+        self.dialogs.update(cx, |dialogs, cx| {
+            dialogs.confirm_delete_file(media_id, path, title, window, cx)
+        });
     }
     pub fn new(
         client: Arc<Client>,
@@ -528,7 +465,8 @@ impl PlayerView {
     ) -> Self {
         let offset = cx.new(|cx| offset::OffsetControl::new(window, cx));
         let copy_lyrics = cx.new(copy_lyrics::CopyLyrics::new);
-        let comments = cx.new(|cx| comments::CommentsDialog::new(client.clone(), cx));
+        let focus = cx.focus_handle();
+        let dialogs = cx.new(|cx| dialogs::PlayerDialogs::new(client.clone(), focus.clone(), cx));
         let toolbox = toolbox::Toolbox::new(client.clone(), window, cx);
         let offset_subscription = cx.observe(&offset, |_, _, cx| cx.notify());
         let seek = cx.new(|cx| seek::SeekState::new(client.clone(), cx));
@@ -661,6 +599,7 @@ impl PlayerView {
             compact: compact_layout(window.viewport_size().width.into()),
             _bounds: cx.observe_window_bounds(window, |this, window, cx| {
                 this.viewport_size = window.viewport_size();
+                this.viewport_scale = window.scale_factor();
                 let compact = compact_layout(window.viewport_size().width.into());
                 this.compact = compact;
                 this.sync_controls(cx);
@@ -679,7 +618,7 @@ impl PlayerView {
             pure: false,
             immersive,
             _immersive: immersive_subscription,
-            focus: cx.focus_handle(),
+            focus,
             _updates: updates_task,
             full_visible: false,
             shell_covered: false,
@@ -692,16 +631,13 @@ impl PlayerView {
             player_layout,
             layout_picker: full::LayoutPicker::new(cx),
             viewport_size: window.viewport_size(),
+            viewport_scale: window.scale_factor(),
             visible: crate::visibility::is_visible(window, cx),
             _visibility: visibility,
             full_hovered: false,
             offset,
             copy_lyrics,
-            playlist_picker: None,
-            comments,
-            delete_target: None,
-            delete_restore: crate::modal::FocusRestore::default(),
-            delete_work: None,
+            dialogs,
             toolbox,
             settings,
             _offset: offset_subscription,
@@ -740,6 +676,7 @@ impl PlayerView {
             self.clear_shared_cover_motion();
             self.bar_cover.invalidate();
             self.full_cover.invalidate();
+            self.full_visuals.update(cx, |view, cx| view.clear(cx));
             self.layout_motion = None;
         }
         let library_changed = !Arc::ptr_eq(&next.catalog.library, &self.snapshot.catalog.library);
@@ -755,7 +692,7 @@ impl PlayerView {
         }
         let art = &self.snapshot.artwork;
         if art.revision != self.images.read(cx).revision() {
-            let keep_background = self.snapshot.playback.file_path.is_some();
+            let keep_background = self.full || self.snapshot.playback.file_path.is_some();
             self.images.update(cx, |images, cx| {
                 images.replace_artwork(art, keep_background, cx);
             });
@@ -883,11 +820,19 @@ impl PlayerView {
         let full_visible = self.full_visible && self.visible;
         let viewport_size = self.viewport_size;
         self.images.update(cx, |images, cx| {
+            images.set_full_player_visible(
+                full_visible,
+                viewport_size.width.into(),
+                viewport_size.height.into(),
+                self.viewport_scale,
+                cx,
+            );
             if full_visible && uses_background {
                 images.request_background(
                     viewport_size.width.into(),
                     viewport_size.height.into(),
                     fullscreen_cover,
+                    self.viewport_scale,
                     cx,
                 );
             } else if uses_background {
@@ -971,7 +916,13 @@ impl PlayerView {
             )
         });
         self.heading.update(cx, |view, cx| {
-            view.configure(compact, colors.accent, colors.muted, cx)
+            view.configure(
+                self.visible && !self.full,
+                compact,
+                colors.accent,
+                colors.muted,
+                cx,
+            )
         });
         self.bar_slider
             .update(cx, |slider, cx| slider.set_active(!self.full, cx));
@@ -1024,14 +975,15 @@ impl PlayerView {
                 (&self.full_transport, column.width, column.button_size())
             }
         };
-        view.clone()
-            .cached(
-                StyleRefinement::default()
-                    .w(px(width))
-                    .h(px(height))
-                    .flex_shrink_0(),
-            )
-            .into_any_element()
+        let style = StyleRefinement::default()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0();
+        if matches!(layout, TransportLayout::Full | TransportLayout::Apple(_)) {
+            view.clone().independently_cached(style).into_any_element()
+        } else {
+            view.clone().cached(style).into_any_element()
+        }
     }
     fn utility(&self, full: bool, cx: &mut Context<Self>) -> Div {
         let ink = if full {
@@ -1247,9 +1199,7 @@ impl Render for PlayerView {
         )
         .child(self.copy_lyrics.clone())
         .children(self.toolbox.elements())
-        .children(self.playlist_picker.clone())
-        .child(self.comments.clone())
-        .child(self.delete_confirmation(cx))
+        .child(self.dialogs.clone())
     }
 }
 

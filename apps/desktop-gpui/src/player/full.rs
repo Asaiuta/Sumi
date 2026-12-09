@@ -71,8 +71,7 @@ impl PlayerView {
         );
         let control_regions = immersive::ControlRegions::default();
         let images = self.images.read(cx).frame(cx.reduce_motion());
-        let scene_alpha = images.scene_alpha;
-        if scene_alpha < 1. {
+        if images.animating() {
             window.request_animation_frame();
         }
         let cover = layout.cover.map(|mut cover| {
@@ -168,34 +167,39 @@ impl PlayerView {
         );
         let player = cx.entity().downgrade();
         let apple_metadata = (mode == PlayerLayout::Apple).then(|| metadata.clone());
-        self.full_visuals.update(cx, |view, cx| {
-            view.configure(
-                VisualFrame {
-                    key: VisualKey {
-                        artwork: presentation.cover,
-                        layout_moving,
-                        cover_hidden: self.full_cover.is_hidden(),
-                        info,
-                        info_style,
-                        scene_alpha,
-                        controls_alpha,
-                        solid: solid.0,
-                        background,
-                        mode,
-                        ink,
-                        title: self.snapshot.playback.title.clone(),
-                        metadata,
-                    },
-                    player: player.clone(),
-                    #[cfg(windows)]
-                    motion_cover: self.motion_cover.clone(),
-                    shared_cover: self.full_cover.clone(),
-                    fluid_background: self.fluid_background.clone(),
-                    images: images.images,
+        let visuals_changed = self.full_visuals.update(cx, |view, _| {
+            view.configure(VisualFrame {
+                key: VisualKey {
+                    artwork: presentation.cover,
+                    layout_moving,
+                    cover_hidden: self.full_cover.is_hidden(),
+                    info,
+                    info_style,
+                    controls_alpha,
+                    solid: solid.0,
+                    background,
+                    mode,
+                    ink,
+                    title: self.snapshot.playback.title.clone(),
+                    metadata,
                 },
-                cx,
-            )
+                player: player.clone(),
+                #[cfg(windows)]
+                motion_cover: self.motion_cover.clone(),
+                shared_cover: self.full_cover.clone(),
+                fluid_background: self.fluid_background.clone(),
+                images,
+            })
         });
+        let visuals_style = StyleRefinement::default().absolute().size_full();
+        // This frame's transition and artwork inputs are sampled during the parent draw.
+        let visuals = if visuals_changed {
+            self.full_visuals.clone().cached(visuals_style)
+        } else {
+            self.full_visuals
+                .clone()
+                .independently_cached(visuals_style)
+        };
         let mut view = div()
             .id("full-player-surface")
             .font(app_font(cx))
@@ -204,11 +208,7 @@ impl PlayerView {
             .overflow_hidden()
             .bg(solid.0)
             .text_color(rgb(ink))
-            .child(
-                self.full_visuals
-                    .clone()
-                    .cached(StyleRefinement::default().absolute().size_full()),
-            )
+            .child(visuals)
             .child(
                 div()
                     .absolute()
@@ -622,7 +622,7 @@ impl PlayerView {
             .global::<crate::preferences::Preferences>()
             .lyric_offsets
             .get(&self.snapshot.playback);
-        slider.update(cx, |slider, cx| {
+        let style_changed = slider.update(cx, |slider, cx| {
             slider.set_lyrics(self.snapshot.lyrics.lines.clone(), offset);
             slider.configure(
                 None,
@@ -646,10 +646,20 @@ impl PlayerView {
                 cx,
             )
         });
-        div()
-            .w(px(rail.width))
-            .h(px(rail.height))
-            .child(slider.clone())
+        let width = px(rail.width);
+        let height = px(rail.height);
+        let container = div().w(width).h(height);
+        if slider != &self.full_slider {
+            return container.child(slider.clone());
+        }
+        let style = StyleRefinement::default().w(width).h(height);
+        // Rebuild in this draw when the parent supplies a new rail style.
+        let slider = if style_changed {
+            slider.clone().cached(style)
+        } else {
+            slider.clone().independently_cached(style)
+        };
+        container.child(slider)
     }
 }
 
@@ -774,7 +784,6 @@ struct VisualKey {
     cover_hidden: bool,
     info: Option<InfoPlacement>,
     info_style: TrackInfoStyle,
-    scene_alpha: f32,
     controls_alpha: f32,
     solid: Rgba,
     background: crate::preferences::PlayerBackground,
@@ -790,31 +799,25 @@ struct VisualFrame {
     shared_cover: crate::shared_cover::Anchor,
     fluid_background: Entity<super::fluid::Fluid>,
     key: VisualKey,
-    images: [Option<Arc<RenderImage>>; 4],
+    images: super::images::Frame,
 }
 impl VisualFrame {
     fn same(&self, other: &Self) -> bool {
-        self.key == other.key
-            && self
-                .images
-                .iter()
-                .zip(&other.images)
-                .all(|(a, b)| match (a, b) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                    _ => false,
-                })
+        self.key == other.key && self.images.same(&other.images)
     }
 
     fn artwork(&self, cover: CoverPresentation) -> Div {
         let bounds = cover.bounds;
         let radius = px(cover.radius);
         let square = cover.mask == 0. && !self.key.layout_moving;
-        let masked = self.images[2].as_ref().filter(|_| cover.mask > 0.);
-        let raw = self.images[3].as_ref();
-        if !square || raw.is_none() {
+        let current = self.images.cover.current.as_ref();
+        let previous = self.images.cover.previous.as_ref();
+        let current_mask = self.images.masked_cover.current.as_ref();
+        let previous_mask = self.images.masked_cover.previous.as_ref();
+        if !square || current.is_none() || previous.is_some() {
             self.shared_cover.invalidate();
         }
+
         let mut artwork = div()
             .absolute()
             .left(bounds.origin.x)
@@ -837,25 +840,68 @@ impl VisualFrame {
                 spread_radius: px(spread),
             }]);
         }
+
+        let mask_weight = if current_mask.is_some() {
+            cover.mask
+        } else {
+            0.
+        };
+        let raw_weight = 1. - mask_weight;
+        let mask_alpha = self.images.masked_cover.progress;
+        let cover_alpha = self.images.cover.progress;
         let mut image = div().relative().size_full().overflow_hidden();
-        if let Some(masked) = masked {
-            image = image.child(
-                img(masked.clone())
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Fill),
-            );
+        if mask_weight > 0. {
+            if let Some(previous) = previous_mask {
+                image = image.child(
+                    img(previous.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(radius)
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(mask_weight * (1. - mask_alpha)),
+                );
+            }
+            if let Some(current) = current_mask {
+                let alpha = if previous_mask.is_some() {
+                    mask_alpha
+                } else {
+                    1.
+                };
+                image = image.child(
+                    img(current.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(radius)
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(mask_weight * alpha),
+                );
+            }
         }
-        let unmasked_opacity = 1. - cover.mask;
-        if unmasked_opacity > 0. {
-            let raw = match raw {
-                Some(raw) if square => {
-                    anchored_cover(self.shared_cover.clone(), raw.clone(), cover.radius)
+
+        if raw_weight > 0. {
+            if let Some(previous) = previous {
+                image = image.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(raw_weight * (1. - cover_alpha))
+                        .child(
+                            img(previous.clone())
+                                .size_full()
+                                .rounded(radius)
+                                .object_fit(ObjectFit::Cover),
+                        ),
+                );
+            }
+            let current_alpha = if previous.is_some() { cover_alpha } else { 1. };
+            let current_image = match current {
+                Some(current) if square && previous.is_none() => {
+                    anchored_cover(self.shared_cover.clone(), current.clone(), cover.radius)
                         .into_any_element()
                 }
-                Some(raw) => img(raw.clone())
+                Some(current) => img(current.clone())
                     .size_full()
                     .rounded(radius)
                     .object_fit(ObjectFit::Cover)
@@ -870,8 +916,8 @@ impl VisualFrame {
                 div()
                     .absolute()
                     .inset_0()
-                    .opacity(unmasked_opacity)
-                    .child(raw),
+                    .opacity(raw_weight * current_alpha)
+                    .child(current_image),
             );
         }
         #[cfg(windows)]
@@ -953,11 +999,12 @@ pub(super) struct FullVisuals {
     frame: Option<VisualFrame>,
 }
 impl FullVisuals {
-    fn configure(&mut self, frame: VisualFrame, cx: &mut Context<Self>) {
-        if self.frame.as_ref().is_none_or(|old| !old.same(&frame)) {
+    fn configure(&mut self, frame: VisualFrame) -> bool {
+        let changed = self.frame.as_ref().is_none_or(|old| !old.same(&frame));
+        if changed {
             self.frame = Some(frame);
-            cx.notify();
         }
+        changed
     }
     pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
         if self.frame.take().is_some() {
@@ -970,11 +1017,7 @@ impl Render for FullVisuals {
         let Some(frame) = &self.frame else {
             return div();
         };
-        let VisualKey {
-            scene_alpha,
-            controls_alpha,
-            ..
-        } = frame.key;
+        let controls_alpha = frame.key.controls_alpha;
         let mut view = div().size_full().absolute().inset_0().bg(frame.key.solid);
         if frame.key.background == crate::preferences::PlayerBackground::Fluid {
             view = view
@@ -987,7 +1030,12 @@ impl Render for FullVisuals {
                 );
         }
         if frame.key.background == crate::preferences::PlayerBackground::Blur {
-            if let Some(image) = frame.images[0].as_ref().filter(|_| scene_alpha < 1.) {
+            let background = &frame.images.background;
+            if let Some(image) = background
+                .previous
+                .as_ref()
+                .filter(|_| background.progress < 1.)
+            {
                 view = view.child(
                     img(image.clone())
                         .absolute()
@@ -996,14 +1044,14 @@ impl Render for FullVisuals {
                         .object_fit(ObjectFit::Fill),
                 );
             }
-            if let Some(image) = &frame.images[1] {
+            if let Some(image) = &background.current {
                 view = view.child(
                     img(image.clone())
                         .absolute()
                         .inset_0()
                         .size_full()
                         .object_fit(ObjectFit::Fill)
-                        .opacity(scene_alpha),
+                        .opacity(background.progress),
                 );
             }
         }

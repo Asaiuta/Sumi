@@ -67,11 +67,22 @@ impl Default for Playback {
 }
 
 impl Playback {
+    pub fn local_path(&self) -> Option<&str> {
+        self.file_path.as_deref().filter(|path| {
+            !path.trim().is_empty() && !sumi_application::library_catalog::looks_like_http_url(path)
+        })
+    }
+
+    pub fn is_stream(&self) -> bool {
+        self.file_path
+            .as_deref()
+            .is_some_and(sumi_application::library_catalog::looks_like_http_url)
+    }
+
     /// Accept a snapshot read from the service projection worker.
     ///
-    /// Playback snapshots have one writer. Events and command completions only
-    /// invalidate that worker, so replies never merge with independently mutated
-    /// UI state.
+    /// Playback snapshots have one writer, invalidated by domain revisions.
+    /// Command replies never merge with independently mutated UI state.
     pub fn apply_snapshot(&mut self, state: &PlaybackSnapshot, now: Instant) -> bool {
         let mut next = self.clone();
         next.project_snapshot(state, now);

@@ -1,15 +1,15 @@
-//! Bounded, off-thread thumbnails shared by virtual lists. UI misses never wait on I/O.
+//! Bounded, coalesced thumbnails shared by virtual lists. UI misses never wait on I/O.
 use gpui_kit::{App, Context, ElementId, EntityId, RenderImage, Task, Window};
+use std::future::Future;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
-    thread,
     time::{Duration, Instant},
 };
+use sumi_application::application::jobs::Cancellation;
 
 const CAPACITY: usize = 128;
 const PENDING: usize = 24;
@@ -150,28 +150,40 @@ impl State {
 
 pub struct CoverCache {
     state: Arc<Mutex<State>>,
-    sender: mpsc::SyncSender<(String, u64, u32)>,
+    sender: async_channel::Sender<(String, u64, u32)>,
     stop: Arc<AtomicBool>,
+    cancellation: Cancellation,
     wake: async_channel::Sender<()>,
     notifications: async_channel::Receiver<()>,
-    worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
 impl CoverCache {
-    pub fn new(
-        load: impl Fn(&str) -> anyhow::Result<Option<Arc<[u8]>>> + Send + 'static,
-    ) -> anyhow::Result<Self> {
+    pub fn new<F, Fut>(workers: &crate::workers::Workers, load: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Option<Arc<[u8]>>>> + Send + 'static,
+    {
         let state = Arc::new(Mutex::new(State::default()));
         let worker_state = state.clone();
-        let (sender, receiver) = mpsc::sync_channel::<(String, u64, u32)>(PENDING);
+        let (sender, receiver) = async_channel::bounded::<(String, u64, u32)>(PENDING);
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
+        let cancellation = Cancellation::default();
+        let worker_cancellation = cancellation.clone();
+        let shutdown_cancellation = cancellation.clone();
         let (wake, notifications) = async_channel::bounded(1);
+        let shutdown_stop = stop.clone();
+        let shutdown_sender = sender.clone();
+        let shutdown_wake = wake.clone();
+        workers.on_shutdown(move || {
+            shutdown_stop.store(true, Ordering::Release);
+            shutdown_cancellation.cancel();
+            shutdown_sender.close();
+            shutdown_wake.close();
+        });
         let worker_wake = wake.clone();
-        let worker = thread::Builder::new()
-            .name("native-thumbnails".into())
-            .spawn(move || {
-                while !cancelled.load(Ordering::Acquire) {
-                    let deadline = worker_state.lock().ok().and_then(|mut state| {
+        workers.spawn_task(async move {
+            while !cancelled.load(Ordering::Acquire) {
+                let deadline = worker_state.lock().ok().and_then(|mut state| {
                         let revision = state.revision;
                         state.expire_failures(Instant::now());
                         if state.revision != revision {
@@ -186,85 +198,86 @@ impl CoverCache {
                             })
                             .min()
                     });
-                    let next = match deadline {
-                        Some(at) => {
-                            receiver.recv_timeout(at.saturating_duration_since(Instant::now()))
+                let next = tokio::select! {
+                    biased;
+                    _ = async {
+                        match deadline {
+                            Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+                            None => std::future::pending().await,
                         }
-                        None => receiver
-                            .recv()
-                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                    };
-                    let (id, request, edge) = match next {
-                        Ok(job) => job,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if let Ok(mut state) = worker_state.lock() {
-                                state.expire_failures(Instant::now());
-                            }
-                            let _ = worker_wake.try_send(());
-                            continue;
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    };
-                    if let Ok(mut state) = worker_state.lock()
-                        && !state.waiting_for_worker.is_empty()
-                    {
-                        let waiting = std::mem::take(&mut state.waiting_for_worker);
-                        state.changed.extend(waiting);
-                        let _ = worker_wake.try_send(());
+                    } => None,
+                    job = receiver.recv() => job.ok(),
+                };
+                let Some((id, request, edge)) = next else {
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
                     }
-                    // Invalidation/eviction must skip queued work before network or decode.
-                    if cancelled.load(Ordering::Acquire)
-                        || !worker_state.lock().is_ok_and(|s| {
-                            s.entries
-                                .get(&id)
-                                .is_some_and(|entry| entry.request == request)
-                        })
-                    {
-                        continue;
-                    }
-                    let bytes = load(&id);
-                    if cancelled.load(Ordering::Acquire)
-                        || !worker_state.lock().is_ok_and(|s| {
-                            s.entries
-                                .get(&id)
-                                .is_some_and(|entry| entry.request == request)
-                        })
-                    {
-                        continue;
-                    }
-                    let thumbnail = bytes.and_then(|bytes| {
-                        bytes
-                            .map(|bytes| decode_thumbnail(&bytes, edge))
-                            .transpose()
-                    });
                     if let Ok(mut state) = worker_state.lock() {
-                        state.complete(&id, request, thumbnail, Instant::now());
+                        state.expire_failures(Instant::now());
                     }
                     let _ = worker_wake.try_send(());
+                    continue;
+                };
+                if let Ok(mut state) = worker_state.lock()
+                    && !state.waiting_for_worker.is_empty()
+                {
+                    let waiting = std::mem::take(&mut state.waiting_for_worker);
+                    state.changed.extend(waiting);
+                    let _ = worker_wake.try_send(());
                 }
-            })?;
-        Ok(Self {
+                // Invalidation/eviction must skip queued work before network or decode.
+                if cancelled.load(Ordering::Acquire)
+                    || !worker_state.lock().is_ok_and(|s| {
+                        s.entries
+                            .get(&id)
+                            .is_some_and(|entry| entry.request == request)
+                    })
+                {
+                    continue;
+                }
+                let result = tokio::select! {
+                    biased;
+                    _ = worker_cancellation.cancelled() => break,
+                    result = load(id.clone()) => result,
+                };
+                if cancelled.load(Ordering::Acquire)
+                    || !worker_state.lock().is_ok_and(|s| {
+                        s.entries
+                            .get(&id)
+                            .is_some_and(|entry| entry.request == request)
+                    })
+                {
+                    continue;
+                }
+                let thumbnail = match result {
+                    Ok(bytes) => tokio::task::spawn_blocking(move || {
+                        bytes.map(|bytes| decode_thumbnail(&bytes, edge)).transpose()
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result),
+                    Err(error) => Err(error),
+                };
+                if let Ok(mut state) = worker_state.lock() {
+                    state.complete(&id, request, thumbnail, Instant::now());
+                }
+                let _ = worker_wake.try_send(());
+            }
+        });
+        Self {
             state,
             sender,
             stop,
+            cancellation,
             wake,
             notifications,
-            worker: Mutex::new(Some(worker)),
-        })
+        }
     }
     pub fn request_shutdown(&self) {
         self.stop.store(true, Ordering::Release);
+        self.cancellation.cancel();
         self.wake.close();
-        let _ = self.sender.try_send((String::new(), 0, 0));
-    }
-    pub fn join(&self) -> anyhow::Result<()> {
-        self.request_shutdown();
-        if let Some(worker) = self.worker.lock().expect("cover worker poisoned").take() {
-            worker
-                .join()
-                .map_err(|_| anyhow::anyhow!("Artwork worker failed"))?;
-        }
-        Ok(())
+        self.sender.close();
     }
     #[cfg(all(windows, feature = "native-probe"))]
     pub(crate) fn revision(&self) -> u64 {
@@ -411,9 +424,7 @@ impl CoverCache {
 
 impl Drop for CoverCache {
     fn drop(&mut self) {
-        if let Err(error) = self.join() {
-            log::error!("{error}");
-        }
+        self.request_shutdown();
     }
 }
 
@@ -426,7 +437,7 @@ fn decode_thumbnail(bytes: &[u8], edge: u32) -> anyhow::Result<Arc<RenderImage>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::{io::Cursor, sync::mpsc, thread};
 
     #[test]
     fn cover_completion_only_notifies_live_readers_of_that_key() {
@@ -468,15 +479,15 @@ mod tests {
     }
     #[test]
     fn missing_images_do_not_retry_or_upgrade_until_invalidated() {
-        let (sender, jobs) = mpsc::sync_channel(1);
+        let (sender, jobs) = async_channel::bounded(1);
         let (wake, notifications) = async_channel::bounded(1);
         let cache = CoverCache {
             state: Arc::new(Mutex::new(State::default())),
             sender,
             stop: Arc::new(AtomicBool::new(false)),
+            cancellation: Cancellation::default(),
             wake,
             notifications,
-            worker: Mutex::new(None),
         };
         cache.get_pixels("missing", 64);
         let (_, request, _) = jobs.try_recv().unwrap();
@@ -504,15 +515,15 @@ mod tests {
 
     #[test]
     fn upgrades_keep_visible_pixels_and_reject_superseded_completions() {
-        let (sender, jobs) = mpsc::sync_channel(1);
+        let (sender, jobs) = async_channel::bounded(1);
         let (wake, notifications) = async_channel::bounded(1);
         let cache = CoverCache {
             state: Arc::new(Mutex::new(State::default())),
             sender,
             stop: Arc::new(AtomicBool::new(false)),
+            cancellation: Cancellation::default(),
             wake,
             notifications,
-            worker: Mutex::new(None),
         };
         assert!(cache.get_pixels("cover", 64).is_none());
         let (_, first, edge) = jobs.try_recv().unwrap();
@@ -581,15 +592,20 @@ mod tests {
     #[test]
     fn invalidation_skips_queued_io_and_worker_retries_without_view_polling() {
         let (started, observed) = mpsc::channel();
-        let (resume, blocked) = mpsc::channel();
-        let cache = CoverCache::new(move |id| {
-            started.send(id.to_owned()).unwrap();
-            if id == "running" {
-                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (resume, blocked) = async_channel::bounded::<()>(1);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let workers = crate::workers::Workers::new(runtime.handle().clone());
+        let cache = CoverCache::new(&workers, move |id| {
+            let started = started.clone();
+            let blocked = blocked.clone();
+            async move {
+                started.send(id.to_owned()).unwrap();
+                if id == "running" {
+                    blocked.recv().await.unwrap();
+                }
+                anyhow::bail!("fixture failure")
             }
-            anyhow::bail!("fixture failure")
-        })
-        .unwrap();
+        });
         let events = cache.notifications.clone();
         cache.get_pixels("running", 64);
         assert_eq!(
@@ -600,7 +616,7 @@ mod tests {
             cache.get_pixels(&format!("obsolete-{index}"), 64);
         }
         cache.invalidate();
-        resume.send(()).unwrap();
+        resume.try_send(()).unwrap();
         let start = Instant::now();
         loop {
             cache.get_pixels("current", 64);
@@ -632,6 +648,34 @@ mod tests {
             "current"
         );
         assert!(observed.try_recv().is_err());
+        cache.request_shutdown();
+        workers.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_cancels_an_in_flight_async_thumbnail_request() {
+        let (started, observed) = mpsc::channel();
+        let (_release, blocked) = async_channel::bounded::<()>(1);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let workers = crate::workers::Workers::new(runtime.handle().clone());
+        let cache = CoverCache::new(&workers, move |id| {
+            let started = started.clone();
+            let blocked = blocked.clone();
+            async move {
+                started.send(id).unwrap();
+                blocked.recv().await.unwrap();
+                Ok(None)
+            }
+        });
+        cache.get_pixels("held", 64);
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "held"
+        );
+        let started = Instant::now();
+        workers.request_shutdown();
+        workers.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

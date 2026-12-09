@@ -161,7 +161,7 @@ impl PlayerView {
             Some(TrackId::Ncm(_)) => crate::tr!("player.comments_netease"),
             Some(TrackId::Qq(_)) => crate::tr!("player.comments_qq"),
             Some(TrackId::Kugou(_)) => crate::tr!("player.comments_kugou"),
-            None if playback.file_path.as_deref().is_some_and(is_stream) => {
+            None if playback.is_stream() => {
                 if local.is_some() {
                     "WebDAV"
                 } else {
@@ -193,14 +193,6 @@ impl PlayerView {
             lyric: self.snapshot.lyrics.format,
         }
     }
-}
-
-fn is_stream(path: &str) -> bool {
-    path.get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-        || path
-            .get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
 }
 
 fn quality_label(quality: StreamQuality) -> (&'static str, bool) {

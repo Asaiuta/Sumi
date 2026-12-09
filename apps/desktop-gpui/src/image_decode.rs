@@ -20,7 +20,7 @@ fn validate(width: u32, height: u32, decoded_bytes: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn decode(bytes: &[u8], edge: u32) -> Result<image::RgbaImage> {
+fn decode_source(bytes: &[u8]) -> Result<image::DynamicImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(SOURCE_EDGE);
@@ -33,12 +33,39 @@ pub fn decode(bytes: &[u8], edge: u32) -> Result<image::RgbaImage> {
     let orientation = decoder.orientation()?;
     let mut decoded = image::DynamicImage::from_decoder(decoder)?;
     decoded.apply_orientation(orientation);
-    let decoded = if decoded.width() > edge || decoded.height() > edge {
-        decoded.thumbnail(edge, edge)
+    Ok(decoded)
+}
+
+fn thumbnail(decoded: image::DynamicImage, edge: u32) -> image::RgbaImage {
+    if decoded.width() > edge || decoded.height() > edge {
+        decoded.thumbnail(edge, edge).into_rgba8()
     } else {
-        decoded
-    };
-    Ok(decoded.into_rgba8())
+        decoded.into_rgba8()
+    }
+}
+
+pub fn decode(bytes: &[u8], edge: u32) -> Result<image::RgbaImage> {
+    Ok(thumbnail(decode_source(bytes)?, edge))
+}
+
+/// Decode one source for both the bounded player artwork and its larger full-player view.
+pub fn decode_with_detail(
+    bytes: &[u8],
+    base_edge: u32,
+    detail_edge: u32,
+) -> Result<(image::RgbaImage, Option<image::RgbaImage>)> {
+    anyhow::ensure!(
+        detail_edge >= base_edge,
+        "Detail edge must not be smaller than base edge"
+    );
+    let detail = thumbnail(decode_source(bytes)?, detail_edge);
+    if detail.width() <= base_edge && detail.height() <= base_edge {
+        return Ok((detail, None));
+    }
+    let base = image::DynamicImage::ImageRgba8(detail.clone())
+        .thumbnail(base_edge, base_edge)
+        .into_rgba8();
+    Ok((base, Some(detail)))
 }
 
 pub fn render_image(mut pixels: image::RgbaImage) -> std::sync::Arc<gpui_kit::RenderImage> {
@@ -63,5 +90,25 @@ mod tests {
             .write_to(&mut encoded, image::ImageFormat::Png)
             .unwrap();
         assert!(decode(encoded.get_ref(), 320).is_err());
+    }
+
+    #[test]
+    fn detail_decode_reuses_one_source_and_avoids_duplicate_small_rasters() {
+        let pixels = image::RgbaImage::from_pixel(128, 64, image::Rgba([20, 40, 60, 255]));
+        let mut encoded = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+
+        let (base, detail) = decode_with_detail(encoded.get_ref(), 32, 64).unwrap();
+        assert_eq!((base.width(), base.height()), (32, 16));
+        assert_eq!(
+            detail.map(|image| (image.width(), image.height())),
+            Some((64, 32))
+        );
+
+        let (base, detail) = decode_with_detail(encoded.get_ref(), 128, 256).unwrap();
+        assert_eq!((base.width(), base.height()), (128, 64));
+        assert!(detail.is_none());
     }
 }
