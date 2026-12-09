@@ -167,6 +167,14 @@ fn read_local_playlist_by_id(
 
 impl AppDatabase {
     pub fn list_local_playlists(&self) -> DbResult<Vec<LocalPlaylistRecord>> {
+        self.list_local_playlists_with_limit(-1)
+    }
+
+    pub(crate) fn list_local_playlist_preview(&self) -> DbResult<Vec<LocalPlaylistRecord>> {
+        self.list_local_playlists_with_limit(51)
+    }
+
+    fn list_local_playlists_with_limit(&self, limit: i64) -> DbResult<Vec<LocalPlaylistRecord>> {
         let conn = self.read_snapshot("listing local playlists")?;
         let mut stmt = conn
             .prepare(
@@ -204,12 +212,13 @@ impl AppDatabase {
                     )
                 )
                 ORDER BY p.updated_at DESC, lower(p.name), p.playlist_id
+                LIMIT ?1
                 "#,
             )
             .map_err(|source| DbError::sqlite("listing local playlists", source))?;
 
         let rows = stmt
-            .query_map([], local_playlist_from_row)
+            .query_map([limit], local_playlist_from_row)
             .map_err(|source| DbError::sqlite("querying local playlists", source))?;
 
         rows.collect::<Result<Vec<_>, _>>()
