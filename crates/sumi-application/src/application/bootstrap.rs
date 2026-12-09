@@ -12,9 +12,7 @@ use crate::{
     settings::SharedSettingsManager, webdav::WebDavConfig,
 };
 use parking_lot::Mutex;
-use std::{
-    sync::{Arc, atomic::AtomicU64},
-};
+use std::sync::{Arc, atomic::AtomicU64};
 
 pub(crate) fn create_state(
     engine_settings: &EngineSettings,

@@ -240,10 +240,16 @@ mod tests {
         let after = state.app_db.list_queue_entries("active").unwrap();
 
         assert_eq!(snapshot.file_path.as_deref(), before[1].source.path());
-        assert_eq!(state.player_shared.current_queue_entry_id(), Some(before[1].entry_id));
+        assert_eq!(
+            state.player_shared.current_queue_entry_id(),
+            Some(before[1].entry_id)
+        );
         assert_eq!(
             after.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
-            before.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+            before
+                .iter()
+                .map(|entry| entry.entry_id)
+                .collect::<Vec<_>>(),
         );
 
         drop((queue, services));

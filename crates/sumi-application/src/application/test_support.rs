@@ -6,9 +6,7 @@ use crate::{
     runtime::RuntimePaths, webdav::WebDavConfig,
 };
 use parking_lot::Mutex;
-use std::{
-    sync::{Arc, atomic::AtomicU64},
-};
+use std::sync::{Arc, atomic::AtomicU64};
 
 pub(crate) fn test_app_state_for_analysis(
     temp_dir: &std::path::Path,

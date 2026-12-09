@@ -197,10 +197,15 @@ impl Shell {
             )
             .when(update_available, |bar| {
                 bar.child(
-                    button("software-update", "settings.update_dialog_title", Icon::Download, 20.)
-                        .on_click(move |_, window, cx| {
-                            update_dialog.update(cx, |this, cx| this.open(window, cx));
-                        }),
+                    button(
+                        "software-update",
+                        "settings.update_dialog_title",
+                        Icon::Download,
+                        20.,
+                    )
+                    .on_click(move |_, window, cx| {
+                        update_dialog.update(cx, |this, cx| this.open(window, cx));
+                    }),
                 )
             })
             .child(

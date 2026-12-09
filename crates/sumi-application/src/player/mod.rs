@@ -52,8 +52,8 @@ pub(crate) use state::{
     GaplessCompletion, GaplessTrackPublicationAttempt, PendingPreloadReadiness,
 };
 
-pub(crate) use state::EVENT_TRANSPORT_INVALIDATED;
 pub(crate) use state::EVENT_PRELOAD_FAILED;
+pub(crate) use state::EVENT_TRANSPORT_INVALIDATED;
 #[cfg(test)]
 pub(crate) use state::RetiredAudioResource;
 pub use state::{

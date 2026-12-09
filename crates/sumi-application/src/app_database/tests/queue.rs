@@ -588,7 +588,10 @@ fn queue_next_keeps_an_existing_successor_and_requeues_a_played_entry() {
     assert_eq!(result.entry_ids, [before[1].entry_id]);
     assert_eq!(
         after.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
-        before.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+        before
+            .iter()
+            .map(|entry| entry.entry_id)
+            .collect::<Vec<_>>(),
     );
     assert_eq!(after[1].status, QueueEntryStatus::Queued);
 }
