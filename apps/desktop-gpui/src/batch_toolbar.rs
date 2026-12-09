@@ -3,123 +3,164 @@ use crate::assets::Icon;
 use crate::theme::tokens;
 use crate::{
     controls::{ActionButton, tint},
+    selection::SelectionCommand,
     typography::label,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    SelectAll,
-    Invert,
-    EnqueueNext,
-    AddToPlaylist,
-    EditTags,
-    Delete,
-    RemoveLibrary,
-    RemovePlaylist,
-    Exit,
-    Download,
+pub enum ToolbarCommand<A> {
+    Selection(SelectionCommand),
+    Action(A),
 }
 
 #[derive(Clone, Copy)]
-pub struct BatchAction {
+pub struct BatchAction<A> {
     pub id: &'static str,
     pub label: &'static str,
     pub glyph: Option<Icon>,
-    pub action: Action,
+    pub action: A,
     pub destructive: bool,
 }
 
-pub const TRACK_ACTIONS: [BatchAction; 2] = [
+pub const fn enqueue_next<A>(action: A) -> BatchAction<A> {
     BatchAction {
         id: "batch-enqueue",
         label: "assets.add_to_queue",
         glyph: Some(Icon::ListEnd),
-        action: Action::EnqueueNext,
+        action,
         destructive: false,
-    },
+    }
+}
+
+pub const fn add_to_playlist<A>(action: A) -> BatchAction<A> {
     BatchAction {
         id: "batch-playlist",
         label: "assets.add_to_playlist",
         glyph: Some(Icon::ListPlus),
-        action: Action::AddToPlaylist,
+        action,
         destructive: false,
-    },
-];
+    }
+}
 
-pub const DOWNLOAD: BatchAction = BatchAction {
-    id: "batch-download",
-    label: "batch_toolbar.batch_download",
-    glyph: Some(Icon::Download),
-    action: Action::Download,
-    destructive: false,
-};
+pub const fn download<A>(action: A) -> BatchAction<A> {
+    BatchAction {
+        id: "batch-download",
+        label: "batch_toolbar.batch_download",
+        glyph: Some(Icon::Download),
+        action,
+        destructive: false,
+    }
+}
 
-pub const LOCAL_ACTIONS: [BatchAction; 5] = [
-    TRACK_ACTIONS[0],
-    TRACK_ACTIONS[1],
+pub const fn remove_from_library<A>(action: A) -> BatchAction<A> {
     BatchAction {
         id: "batch-remove-library",
         label: "batch_toolbar.remove_from_library",
         glyph: Some(Icon::Trash),
-        action: Action::RemoveLibrary,
+        action,
         destructive: true,
-    },
+    }
+}
+
+pub const fn delete_file<A>(action: A) -> BatchAction<A> {
     BatchAction {
         id: "batch-delete",
         label: "assets.delete_file",
         glyph: Some(Icon::Trash),
-        action: Action::Delete,
+        action,
         destructive: true,
-    },
-    BatchAction {
-        id: "batch-tags",
-        label: "batch_toolbar.edit_metadata",
-        glyph: None,
-        action: Action::EditTags,
-        destructive: false,
-    },
-];
+    }
+}
 
-pub const CLOUD_ACTIONS: [BatchAction; 3] = [
-    TRACK_ACTIONS[0],
-    TRACK_ACTIONS[1],
+pub const fn delete_cloud<A>(action: A) -> BatchAction<A> {
     BatchAction {
         id: "batch-delete",
         label: "assets.remove_from_cloud",
         glyph: Some(Icon::CloudOff),
-        action: Action::Delete,
+        action,
         destructive: true,
-    },
-];
+    }
+}
 
-pub const PLAYLIST_ACTIONS: [BatchAction; 6] = [
-    TRACK_ACTIONS[0],
-    TRACK_ACTIONS[1],
+pub const fn remove_from_playlist<A>(action: A) -> BatchAction<A> {
     BatchAction {
         id: "batch-remove-playlist",
         label: "batch_toolbar.remove_from_playlist",
         glyph: Some(Icon::Trash),
-        action: Action::RemovePlaylist,
+        action,
         destructive: true,
-    },
-    LOCAL_ACTIONS[2],
-    LOCAL_ACTIONS[3],
-    LOCAL_ACTIONS[4],
-];
+    }
+}
 
-pub struct BatchToolbar<'a> {
+pub const fn edit_tags<A>(action: A) -> BatchAction<A> {
+    BatchAction {
+        id: "batch-tags",
+        label: "batch_toolbar.edit_metadata",
+        glyph: None,
+        action,
+        destructive: false,
+    }
+}
+
+pub const fn track_actions<A>(enqueue: A, playlist: A) -> [BatchAction<A>; 2] {
+    [enqueue_next(enqueue), add_to_playlist(playlist)]
+}
+
+pub const fn local_actions<A>(
+    enqueue: A,
+    playlist: A,
+    remove_library: A,
+    delete: A,
+    edit: A,
+) -> [BatchAction<A>; 5] {
+    [
+        enqueue_next(enqueue),
+        add_to_playlist(playlist),
+        remove_from_library(remove_library),
+        delete_file(delete),
+        edit_tags(edit),
+    ]
+}
+
+pub const fn playlist_actions<A>(
+    enqueue: A,
+    playlist: A,
+    remove_playlist: A,
+    remove_library: A,
+    delete: A,
+    edit: A,
+) -> [BatchAction<A>; 6] {
+    [
+        enqueue_next(enqueue),
+        add_to_playlist(playlist),
+        remove_from_playlist(remove_playlist),
+        remove_from_library(remove_library),
+        delete_file(delete),
+        edit_tags(edit),
+    ]
+}
+
+pub const fn cloud_actions<A>(enqueue: A, playlist: A, delete: A) -> [BatchAction<A>; 3] {
+    [
+        enqueue_next(enqueue),
+        add_to_playlist(playlist),
+        delete_cloud(delete),
+    ]
+}
+
+pub struct BatchToolbar<'a, A> {
     pub count: usize,
     pub all: bool,
     pub busy: bool,
-    pub actions: &'a [BatchAction],
+    pub actions: &'a [BatchAction<A>],
 }
-impl BatchToolbar<'_> {
+impl<A: Copy + 'static> BatchToolbar<'_, A> {
     pub fn render<T: 'static>(
         self,
         window: &mut Window,
         cx: &mut Context<T>,
-        handle: fn(&mut T, Action, &mut Window, &mut Context<T>),
+        handle: fn(&mut T, ToolbarCommand<A>, &mut Window, &mut Context<T>),
     ) -> Div {
         let colors = crate::theme::colors(cx);
         let view = cx.entity().downgrade();
@@ -140,10 +181,17 @@ impl BatchToolbar<'_> {
             cx,
         )
         .on_change(move |_, _, window, cx| {
-            let _ = view.update(cx, |this, cx| handle(this, Action::SelectAll, window, cx));
+            let _ = view.update(cx, |this, cx| {
+                handle(
+                    this,
+                    ToolbarCommand::Selection(SelectionCommand::SelectAll),
+                    window,
+                    cx,
+                )
+            });
             cx.stop_propagation();
         });
-        let button = |id, text, glyph: Option<Icon>, action| {
+        let button = |id, text, glyph: Option<Icon>, action: ToolbarCommand<A>| {
             ActionButton::labeled(id, text, 32.)
                 .when_some(glyph, |button, icon| button.icon(icon))
                 .glyph(16.)
@@ -189,7 +237,7 @@ impl BatchToolbar<'_> {
                             "batch-invert",
                             crate::tr!("assets.invert"),
                             Some(Icon::ArrowLeftRight),
-                            Action::Invert,
+                            ToolbarCommand::Selection(SelectionCommand::Invert),
                         )
                         .disabled(disabled),
                     )
@@ -198,7 +246,7 @@ impl BatchToolbar<'_> {
                             item.id,
                             crate::i18n::text(item.label),
                             item.glyph,
-                            item.action,
+                            ToolbarCommand::Action(item.action),
                         )
                         .when(item.destructive, |button| {
                             button.tonal(tokens::ERROR).fill(0.).hover_fill(0.1)
@@ -211,7 +259,83 @@ impl BatchToolbar<'_> {
                 "batch-exit",
                 crate::tr!("batch_toolbar.exit"),
                 Some(Icon::Close),
-                Action::Exit,
+                ToolbarCommand::Selection(SelectionCommand::Exit),
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cloud_actions, local_actions, playlist_actions, track_actions};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum TestAction {
+        Enqueue,
+        Playlist,
+        RemovePlaylist,
+        RemoveLibrary,
+        Delete,
+        Edit,
+    }
+
+    #[test]
+    fn each_toolbar_surface_lists_only_its_supported_actions_in_order() {
+        let tracks = track_actions(TestAction::Enqueue, TestAction::Playlist);
+        assert_eq!(
+            tracks.map(|action| action.action),
+            [TestAction::Enqueue, TestAction::Playlist]
+        );
+
+        let local = local_actions(
+            TestAction::Enqueue,
+            TestAction::Playlist,
+            TestAction::RemoveLibrary,
+            TestAction::Delete,
+            TestAction::Edit,
+        );
+        assert_eq!(
+            local.map(|action| action.action),
+            [
+                TestAction::Enqueue,
+                TestAction::Playlist,
+                TestAction::RemoveLibrary,
+                TestAction::Delete,
+                TestAction::Edit,
+            ]
+        );
+
+        let playlist = playlist_actions(
+            TestAction::Enqueue,
+            TestAction::Playlist,
+            TestAction::RemovePlaylist,
+            TestAction::RemoveLibrary,
+            TestAction::Delete,
+            TestAction::Edit,
+        );
+        assert_eq!(
+            playlist.map(|action| action.action),
+            [
+                TestAction::Enqueue,
+                TestAction::Playlist,
+                TestAction::RemovePlaylist,
+                TestAction::RemoveLibrary,
+                TestAction::Delete,
+                TestAction::Edit,
+            ]
+        );
+
+        let cloud = cloud_actions(
+            TestAction::Enqueue,
+            TestAction::Playlist,
+            TestAction::Delete,
+        );
+        assert_eq!(
+            cloud.map(|action| action.action),
+            [
+                TestAction::Enqueue,
+                TestAction::Playlist,
+                TestAction::Delete
+            ]
+        );
     }
 }

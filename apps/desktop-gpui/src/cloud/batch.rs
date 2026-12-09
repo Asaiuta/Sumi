@@ -1,8 +1,16 @@
 use super::*;
 use crate::{
-    batch_toolbar::{Action, BatchToolbar},
+    batch_toolbar::{BatchToolbar, ToolbarCommand},
     selection::TrackRef,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloudBatchAction {
+    EnqueueNext,
+    AddToPlaylist,
+    Delete,
+    Download,
+}
 
 impl CloudView {
     pub(super) fn summarize_selection(&mut self) {
@@ -32,9 +40,14 @@ impl CloudView {
         cx.notify();
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut actions = crate::batch_toolbar::CLOUD_ACTIONS.to_vec();
+        let mut actions = crate::batch_toolbar::cloud_actions(
+            CloudBatchAction::EnqueueNext,
+            CloudBatchAction::AddToPlaylist,
+            CloudBatchAction::Delete,
+        )
+        .to_vec();
         if crate::downloads::enabled(cx) {
-            actions.push(crate::batch_toolbar::DOWNLOAD);
+            actions.push(crate::batch_toolbar::download(CloudBatchAction::Download));
         }
         BatchToolbar {
             count: self.selection.len(),
@@ -44,9 +57,18 @@ impl CloudView {
         }
         .render(window, cx, Self::batch_action)
     }
-    fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        match action {
-            Action::Download => {
+    fn batch_action(
+        &mut self,
+        command: ToolbarCommand<CloudBatchAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            ToolbarCommand::Selection(command) => {
+                let keys = self.visible.iter().map(|&i| self.tracks[i].id);
+                self.selection.apply_visible_command(command, keys);
+            }
+            ToolbarCommand::Action(CloudBatchAction::Download) => {
                 let tracks = self
                     .visible
                     .iter()
@@ -56,16 +78,8 @@ impl CloudView {
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
             }
-            Action::SelectAll | Action::Invert => {
-                let keys = self.visible.iter().map(|&i| self.tracks[i].id);
-                if action == Action::SelectAll {
-                    self.selection.toggle_all(keys);
-                } else {
-                    self.selection.invert(keys);
-                }
-            }
-            Action::EnqueueNext => self.enqueue_selected_next(cx),
-            Action::AddToPlaylist => {
+            ToolbarCommand::Action(CloudBatchAction::EnqueueNext) => self.enqueue_selected_next(cx),
+            ToolbarCommand::Action(CloudBatchAction::AddToPlaylist) => {
                 let ids = self
                     .selected_ids()
                     .into_iter()
@@ -75,7 +89,7 @@ impl CloudView {
                     actions.add_to_playlist(ids, self.user, window, cx)
                 });
             }
-            Action::Delete => {
+            ToolbarCommand::Action(CloudBatchAction::Delete) => {
                 let targets = self
                     .visible
                     .iter()
@@ -85,8 +99,6 @@ impl CloudView {
                     .collect();
                 self.deletion.open(targets, window, cx);
             }
-            Action::RemoveLibrary | Action::RemovePlaylist | Action::EditTags => {}
-            Action::Exit => self.selection.exit(),
         }
         cx.notify();
     }

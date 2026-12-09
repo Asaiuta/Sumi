@@ -29,6 +29,13 @@ struct PlaybackAction {
     play_all: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DailyBatchAction {
+    EnqueueNext,
+    AddToPlaylist,
+    Download,
+}
+
 impl DailySnapshot {
     fn is_current_data(&self, identity: DailyIdentity, data: &Arc<DailyRecommendations>) -> bool {
         self.identity == identity && Arc::ptr_eq(&self.data, data)
@@ -353,32 +360,28 @@ impl DailyView {
     }
     fn batch_action(
         &mut self,
-        action: crate::batch_toolbar::Action,
+        command: crate::batch_toolbar::ToolbarCommand<DailyBatchAction>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::batch_toolbar::Action;
         use sumi_application::application::queue::QueueAction;
-        match action {
-            Action::SelectAll | Action::Invert => {
+        match command {
+            crate::batch_toolbar::ToolbarCommand::Selection(command) => {
                 let keys = self
                     .data
                     .iter()
                     .flat_map(|d| &d.tracks)
                     .map(|track| track.id);
-                if action == Action::SelectAll {
-                    self.selection.toggle_all(keys);
-                } else {
-                    self.selection.invert(keys);
-                }
+                self.selection.apply_visible_command(command, keys);
             }
-            Action::EnqueueNext => self.play(QueueAction::BatchNext, true, cx),
-            Action::AddToPlaylist => {
+            crate::batch_toolbar::ToolbarCommand::Action(DailyBatchAction::EnqueueNext) => {
+                self.play(QueueAction::BatchNext, true, cx)
+            }
+            crate::batch_toolbar::ToolbarCommand::Action(DailyBatchAction::AddToPlaylist) => {
                 let ids = self.ids(true);
                 self.add_to_playlist(ids, self.identity.user_id, window, cx);
             }
-            Action::Exit => self.selection.exit(),
-            Action::Download => {
+            crate::batch_toolbar::ToolbarCommand::Action(DailyBatchAction::Download) => {
                 let tracks = self
                     .data
                     .iter()
@@ -388,7 +391,6 @@ impl DailyView {
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
             }
-            Action::Delete | Action::RemoveLibrary | Action::RemovePlaylist | Action::EditTags => {}
         }
         cx.notify();
     }

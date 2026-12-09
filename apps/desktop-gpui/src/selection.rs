@@ -22,6 +22,13 @@ pub enum SelectionKey {
     Online(TrackId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionCommand {
+    SelectAll,
+    Invert,
+    Exit,
+}
+
 pub struct Selection<K> {
     pub active: bool,
     pub epoch: u64,
@@ -94,6 +101,18 @@ impl<K: Copy + Eq + Hash> Selection<K> {
         self.selected = visible.filter(|id| !self.contains(*id)).collect();
         self.selected_visible = self.len();
     }
+    /// Apply the toolbar's visible-projection command at the selection owner.
+    pub fn apply_visible_command(
+        &mut self,
+        command: SelectionCommand,
+        visible: impl Iterator<Item = K> + Clone,
+    ) {
+        match command {
+            SelectionCommand::SelectAll => self.toggle_all(visible),
+            SelectionCommand::Invert => self.invert(visible),
+            SelectionCommand::Exit => self.exit(),
+        }
+    }
     /// Reconcile a changed collection without allocating a full membership index.
     /// The caller summarizes the new visible projection after reconciliation.
     pub fn retain_available(&mut self, available: impl Iterator<Item = K>) {
@@ -163,6 +182,22 @@ mod tests {
         selection.toggle_all(std::iter::empty());
         assert_eq!(selection.len(), 0);
         assert!(!selection.all_visible(0));
+    }
+
+    #[test]
+    fn visible_commands_share_selection_ownership_and_exit_epoch() {
+        let mut selection = Selection::<u64>::default();
+        selection.enter();
+        selection.apply_visible_command(SelectionCommand::SelectAll, [1, 2].into_iter());
+        assert_eq!(selection.len(), 2);
+        selection.apply_visible_command(SelectionCommand::Invert, [2, 3].into_iter());
+        assert_eq!(selection.len(), 1);
+        assert!(selection.contains(3));
+        let epoch = selection.epoch;
+        selection.apply_visible_command(SelectionCommand::Exit, std::iter::empty());
+        assert!(!selection.active);
+        assert_eq!(selection.epoch, epoch.wrapping_add(1));
+        assert_eq!(selection.len(), 0);
     }
 
     #[test]

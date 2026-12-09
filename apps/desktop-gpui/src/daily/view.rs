@@ -443,9 +443,15 @@ impl Render for DailyView {
         }
         let opacity = ContentState::Results.opacity(window, cx);
         let heading = if self.selection.active {
-            let mut actions = crate::batch_toolbar::TRACK_ACTIONS.to_vec();
+            let mut actions = crate::batch_toolbar::track_actions(
+                super::DailyBatchAction::EnqueueNext,
+                super::DailyBatchAction::AddToPlaylist,
+            )
+            .to_vec();
             if crate::downloads::enabled(cx) {
-                actions.push(crate::batch_toolbar::DOWNLOAD);
+                actions.push(crate::batch_toolbar::download(
+                    super::DailyBatchAction::Download,
+                ));
             }
             crate::batch_toolbar::BatchToolbar {
                 count: self.selection.len(),

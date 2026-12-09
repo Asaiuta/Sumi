@@ -1,9 +1,19 @@
 use super::*;
 use crate::local_catalog::TrackPresentation as _;
 use crate::{
-    batch_toolbar::{Action, BatchToolbar},
+    batch_toolbar::{BatchToolbar, ToolbarCommand},
     selection::{SelectionKey, TrackRef},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LikedBatchAction {
+    EnqueueNext,
+    AddToPlaylist,
+    Download,
+    RemoveLibrary,
+    Delete,
+    EditTags,
+}
 
 impl LikedView {
     pub(super) fn summarize_selection(&mut self) {
@@ -192,12 +202,23 @@ impl LikedView {
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut actions = if self.online {
-            crate::batch_toolbar::TRACK_ACTIONS.to_vec()
+            crate::batch_toolbar::track_actions(
+                LikedBatchAction::EnqueueNext,
+                LikedBatchAction::AddToPlaylist,
+            )
+            .to_vec()
         } else {
-            crate::batch_toolbar::LOCAL_ACTIONS.to_vec()
+            crate::batch_toolbar::local_actions(
+                LikedBatchAction::EnqueueNext,
+                LikedBatchAction::AddToPlaylist,
+                LikedBatchAction::RemoveLibrary,
+                LikedBatchAction::Delete,
+                LikedBatchAction::EditTags,
+            )
+            .to_vec()
         };
         if self.online && crate::downloads::enabled(cx) {
-            actions.push(crate::batch_toolbar::DOWNLOAD);
+            actions.push(crate::batch_toolbar::download(LikedBatchAction::Download));
         }
         let editable = !self.online
             && self.visible.iter().any(|&i| {
@@ -206,7 +227,7 @@ impl LikedView {
                     .contains(SelectionKey::Local(track.track_key))
                     && crate::metadata_editor::supports_file(&track.source_path)
             });
-        actions.retain(|action| action.action != Action::EditTags || editable);
+        actions.retain(|action| action.action != LikedBatchAction::EditTags || editable);
         BatchToolbar {
             count: self.selection.len(),
             all: self.selection.all_visible(self.visible.len()),
@@ -215,9 +236,24 @@ impl LikedView {
         }
         .render(window, cx, Self::batch_action)
     }
-    fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        match action {
-            Action::Download => {
+    fn batch_action(
+        &mut self,
+        command: ToolbarCommand<LikedBatchAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            ToolbarCommand::Selection(command) => {
+                let keys = self.visible.iter().map(|&index| {
+                    if self.online {
+                        SelectionKey::Online(self.remote[index].id)
+                    } else {
+                        SelectionKey::Local(self.snapshot.catalog.library.tracks[index].track_key)
+                    }
+                });
+                self.selection.apply_visible_command(command, keys);
+            }
+            ToolbarCommand::Action(LikedBatchAction::Download) => {
                 if self.online {
                     let tracks = (0..self.visible.len())
                         .filter(|&row| self.row_selected(row))
@@ -226,31 +262,16 @@ impl LikedView {
                     crate::downloads::enqueue(tracks, None, cx);
                 }
             }
-            Action::SelectAll | Action::Invert => {
-                let keys = self.visible.iter().map(|&index| {
-                    if self.online {
-                        SelectionKey::Online(self.remote[index].id)
-                    } else {
-                        SelectionKey::Local(self.snapshot.catalog.library.tracks[index].track_key)
-                    }
-                });
-                if action == Action::SelectAll {
-                    self.selection.toggle_all(keys);
-                } else {
-                    self.selection.invert(keys);
-                }
-            }
-            Action::EnqueueNext => self.enqueue_selected_next(cx),
-            Action::AddToPlaylist => {
+            ToolbarCommand::Action(LikedBatchAction::EnqueueNext) => self.enqueue_selected_next(cx),
+            ToolbarCommand::Action(LikedBatchAction::AddToPlaylist) => {
                 let ids = self.selected_ids();
                 self.row_actions.update(cx, |actions, cx| {
                     actions.add_to_playlist(ids, self.user, window, cx)
                 });
             }
-            Action::Delete => self.request_delete(window, cx),
-            Action::RemoveLibrary => self.remove_from_library(cx),
-            Action::RemovePlaylist => {}
-            Action::EditTags => {
+            ToolbarCommand::Action(LikedBatchAction::Delete) => self.request_delete(window, cx),
+            ToolbarCommand::Action(LikedBatchAction::RemoveLibrary) => self.remove_from_library(cx),
+            ToolbarCommand::Action(LikedBatchAction::EditTags) => {
                 if !self.online {
                     let ids = self
                         .selected_local_files()
@@ -261,7 +282,6 @@ impl LikedView {
                         .update(cx, |actions, cx| actions.edit_tags(ids, window, cx));
                 }
             }
-            Action::Exit => self.selection.exit(),
         }
         cx.notify();
     }

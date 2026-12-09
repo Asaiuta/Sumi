@@ -1,9 +1,17 @@
 use super::*;
 use crate::assets::Icon;
 use crate::{
-    batch_toolbar::{Action, BatchToolbar},
+    batch_toolbar::{BatchToolbar, ToolbarCommand},
     selection::TrackRef,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnlineBatchAction {
+    EnqueueNext,
+    AddToPlaylist,
+    Download,
+    RemovePlaylist,
+}
 
 impl OnlineView {
     fn play_track(
@@ -63,12 +71,18 @@ impl OnlineView {
         self.selection.summarize(count);
     }
     pub(super) fn batch_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut actions = crate::batch_toolbar::TRACK_ACTIONS.to_vec();
+        let mut actions = crate::batch_toolbar::track_actions(
+            OnlineBatchAction::EnqueueNext,
+            OnlineBatchAction::AddToPlaylist,
+        )
+        .to_vec();
         if crate::downloads::enabled(cx) {
-            actions.push(crate::batch_toolbar::DOWNLOAD);
+            actions.push(crate::batch_toolbar::download(OnlineBatchAction::Download));
         }
         if self.owned_playlist().is_some() {
-            actions.push(crate::batch_toolbar::PLAYLIST_ACTIONS[2]);
+            actions.push(crate::batch_toolbar::remove_from_playlist(
+                OnlineBatchAction::RemovePlaylist,
+            ));
         }
         BatchToolbar {
             count: self.selection.len(),
@@ -78,13 +92,21 @@ impl OnlineView {
         }
         .render(window, cx, Self::batch_action)
     }
-    fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn batch_action(
+        &mut self,
+        command: ToolbarCommand<OnlineBatchAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(detail) = &self.detail else {
             return;
         };
         let keys = self.visible.iter().map(|&i| detail.tracks[i].id);
-        match action {
-            Action::Download => {
+        match command {
+            ToolbarCommand::Selection(command) => {
+                self.selection.apply_visible_command(command, keys)
+            }
+            ToolbarCommand::Action(OnlineBatchAction::Download) => {
                 let tracks: Vec<_> = self
                     .visible
                     .iter()
@@ -98,10 +120,7 @@ impl OnlineView {
                     .collect();
                 crate::downloads::enqueue(tracks, None, cx);
             }
-            Action::SelectAll => self.selection.toggle_all(keys),
-            Action::Invert => self.selection.invert(keys),
-            Action::Exit => self.selection.exit(),
-            Action::AddToPlaylist => {
+            ToolbarCommand::Action(OnlineBatchAction::AddToPlaylist) => {
                 let ids = keys
                     .filter(|&id| self.selection.contains(id))
                     .map(TrackRef::Online)
@@ -115,7 +134,7 @@ impl OnlineView {
                     actions.add_to_playlist(ids, user, window, cx)
                 });
             }
-            Action::EnqueueNext => {
+            ToolbarCommand::Action(OnlineBatchAction::EnqueueNext) => {
                 if self.prepare.is_some() {
                     return;
                 }
@@ -155,11 +174,10 @@ impl OnlineView {
                     },
                 );
             }
-            Action::RemovePlaylist => {
+            ToolbarCommand::Action(OnlineBatchAction::RemovePlaylist) => {
                 let ids = keys.filter(|&id| self.selection.contains(id)).collect();
                 self.open_playlist_editor(editor::Intent::Remove(ids), window, cx);
             }
-            Action::RemoveLibrary | Action::Delete | Action::EditTags => {}
         }
         cx.notify();
     }

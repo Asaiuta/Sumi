@@ -1,11 +1,21 @@
 use super::*;
 use crate::local_catalog::TrackPresentation as _;
 use crate::{
-    batch_toolbar::{Action, BatchToolbar},
+    batch_toolbar::{BatchToolbar, ToolbarCommand},
     local_actions::Operation,
     selection::TrackRef,
     service_adapter::Catalog,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TracksBatchAction {
+    EnqueueNext,
+    AddToPlaylist,
+    EditTags,
+    Delete,
+    RemoveLibrary,
+    RemovePlaylist,
+}
 
 pub(super) struct PendingConfirmation {
     operation: Operation,
@@ -78,14 +88,29 @@ impl Tracks {
                 && crate::metadata_editor::supports_file(&track.source_path)
         });
         let actions = if matches!(self.route, Route::Playlist(_)) {
-            crate::batch_toolbar::PLAYLIST_ACTIONS.as_slice()
+            crate::batch_toolbar::playlist_actions(
+                TracksBatchAction::EnqueueNext,
+                TracksBatchAction::AddToPlaylist,
+                TracksBatchAction::RemovePlaylist,
+                TracksBatchAction::RemoveLibrary,
+                TracksBatchAction::Delete,
+                TracksBatchAction::EditTags,
+            )
+            .to_vec()
         } else {
-            crate::batch_toolbar::LOCAL_ACTIONS.as_slice()
+            crate::batch_toolbar::local_actions(
+                TracksBatchAction::EnqueueNext,
+                TracksBatchAction::AddToPlaylist,
+                TracksBatchAction::RemoveLibrary,
+                TracksBatchAction::Delete,
+                TracksBatchAction::EditTags,
+            )
+            .to_vec()
         };
         let actions: Vec<_> = actions
             .iter()
             .copied()
-            .filter(|action| action.action != Action::EditTags || editable)
+            .filter(|action| action.action != TracksBatchAction::EditTags || editable)
             .collect();
         BatchToolbar {
             count: self.selection.len(),
@@ -95,26 +120,26 @@ impl Tracks {
         }
         .render(window, cx, Self::batch_action)
     }
-    fn batch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        match action {
-            Action::SelectAll | Action::Invert => {
+    fn batch_action(
+        &mut self,
+        command: ToolbarCommand<TracksBatchAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            ToolbarCommand::Selection(command) => {
                 let keys = self
                     .visible
                     .iter()
                     .map(|&i| self.snapshot.catalog.library.tracks[i].track_key);
-                if action == Action::SelectAll {
-                    self.selection.toggle_all(keys);
-                } else {
-                    self.selection.invert(keys);
-                }
+                self.selection.apply_visible_command(command, keys);
             }
-            Action::Exit => self.selection.exit(),
-            Action::EditTags => {
+            ToolbarCommand::Action(TracksBatchAction::EditTags) => {
                 let ids = self.file_targets().into_iter().map(|(id, _)| id).collect();
                 self.row_actions
                     .update(cx, |actions, cx| actions.edit_tags(ids, window, cx));
             }
-            Action::EnqueueNext => {
+            ToolbarCommand::Action(TracksBatchAction::EnqueueNext) => {
                 if self.mutation.is_some() {
                     return;
                 }
@@ -137,7 +162,7 @@ impl Tracks {
                     },
                 ));
             }
-            Action::AddToPlaylist => {
+            ToolbarCommand::Action(TracksBatchAction::AddToPlaylist) => {
                 let ids = self
                     .targets()
                     .into_iter()
@@ -147,7 +172,7 @@ impl Tracks {
                     actions.add_to_playlist(ids, None, window, cx)
                 });
             }
-            Action::Delete => {
+            ToolbarCommand::Action(TracksBatchAction::Delete) => {
                 let all = self.targets();
                 let files = self.file_targets();
                 if files.len() != all.len() {
@@ -159,11 +184,10 @@ impl Tracks {
                 }
                 self.request_delete(files, window, cx);
             }
-            Action::Download => {}
-            Action::RemoveLibrary => {
+            ToolbarCommand::Action(TracksBatchAction::RemoveLibrary) => {
                 self.mutate_local(Operation::RemoveLibrary, self.targets(), cx)
             }
-            Action::RemovePlaylist => {
+            ToolbarCommand::Action(TracksBatchAction::RemovePlaylist) => {
                 if let Route::Playlist(id) = &self.route {
                     let operation = Operation::RemovePlaylist(id.clone());
                     self.request_confirmation(operation, self.targets(), window, cx);
