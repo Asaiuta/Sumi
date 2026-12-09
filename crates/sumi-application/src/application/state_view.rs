@@ -11,10 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::app_database::{AppDatabase, PlaybackRuntimeSnapshot};
-use crate::config::{NormalizationMode, normalization_mode_to_string};
-use crate::player::{
-    AudioPlayer, OutputInfo, PlayerState, PreloadClaimPhase, RepeatMode, SharedState, ShuffleMode,
-};
+use crate::player::{AudioPlayer, OutputInfo, PlayerState, RepeatMode, ShuffleMode};
 
 use super::state::AppState;
 
@@ -48,33 +45,18 @@ pub struct PlaybackSnapshot {
     pub output: Option<OutputInfo>,
     pub eq_type: String,
     pub dither_enabled: bool,
-    /// Compatibility read field derived from `NormalizationMode`; it has no
-    /// independent runtime owner.
-    pub replaygain_enabled: bool,
     pub loudness_enabled: bool,
     // Loudness normalization extended fields
-    pub loudness_mode: String,
-    pub target_lufs: f64,
     pub preamp_db: f64,
     // ReplayGain fields
     pub rg_track_gain: Option<f64>,
     pub rg_album_gain: Option<f64>,
     pub rg_track_peak: Option<f64>,
     pub rg_album_peak: Option<f64>,
-    // Saturation fields
-    pub saturation_enabled: bool,
-    pub saturation_drive: f64,
-    pub saturation_mix: f64,
-    // Crossfeed fields
-    pub crossfeed_enabled: bool,
-    pub crossfeed_mix: f64,
     // Dynamic Loudness fields
     pub dynamic_loudness_enabled: bool,
-    pub dynamic_loudness_strength: f64,
-    pub dynamic_loudness_factor: f64,
     // Noise shaper fields
     pub output_bits: u32,
-    pub noise_shaper_curve: String,
     // Resampling fields
     pub target_samplerate: Option<u32>,
     pub resample_quality: String,
@@ -112,25 +94,14 @@ pub(crate) struct RawPlaybackSnapshot {
     pub output: Option<OutputInfo>,
     pub eq_type: String,
     pub dither_enabled: bool,
-    pub replaygain_enabled: bool,
     pub loudness_enabled: bool,
-    pub loudness_mode: String,
-    pub target_lufs: f64,
     pub preamp_db: f64,
     pub rg_track_gain: Option<f64>,
     pub rg_album_gain: Option<f64>,
     pub rg_track_peak: Option<f64>,
     pub rg_album_peak: Option<f64>,
-    pub saturation_enabled: bool,
-    pub saturation_drive: f64,
-    pub saturation_mix: f64,
-    pub crossfeed_enabled: bool,
-    pub crossfeed_mix: f64,
     pub dynamic_loudness_enabled: bool,
-    pub dynamic_loudness_strength: f64,
-    pub dynamic_loudness_factor: f64,
     pub output_bits: u32,
-    pub noise_shaper_curve: String,
     pub target_samplerate: Option<u32>,
     pub resample_quality: String,
     pub preemptive_resample: bool,
@@ -148,7 +119,7 @@ pub(crate) struct RawPlaybackSnapshot {
 
 pub(crate) fn capture_player_state(player: &AudioPlayer) -> RawPlaybackSnapshot {
     let shared = player.shared_state();
-    let identity_pending_before = track_identity_transition_pending(&shared);
+    let identity_pending_before = shared.preload_swap_claimed();
     let state = player.get_state();
 
     // Get real values from SharedState
@@ -164,22 +135,6 @@ pub(crate) fn capture_player_state(player: &AudioPlayer) -> RawPlaybackSnapshot 
 
     // Get loudness normalization info
     let loudness_info = player.get_loudness_info();
-    let normalization_mode = player.get_normalization_mode();
-    let loudness_mode = normalization_mode_to_string(normalization_mode);
-    let replaygain_enabled = matches!(
-        normalization_mode,
-        NormalizationMode::ReplayGainTrack | NormalizationMode::ReplayGainAlbum
-    );
-
-    // Get saturation info
-    let saturation_info = player.get_saturation_info();
-
-    // Get crossfeed info
-    let crossfeed_info = player.get_crossfeed_info();
-
-    // Get noise shaper info
-    let noise_shaper_curve = player.get_noise_shaper_curve();
-
     let mut snapshot = RawPlaybackSnapshot {
         is_playing: state == PlayerState::Playing,
         is_paused: state == PlayerState::Paused,
@@ -210,31 +165,18 @@ pub(crate) fn capture_player_state(player: &AudioPlayer) -> RawPlaybackSnapshot 
         output,
         eq_type,
         dither_enabled: player.settings().dither.enabled,
-        replaygain_enabled,
         loudness_enabled: player.settings().loudness.enabled,
         // Loudness normalization extended fields
-        loudness_mode,
-        target_lufs: player.get_target_lufs(),
         preamp_db: loudness_info.preamp_db,
         // ReplayGain fields
         rg_track_gain: metadata.rg_track_gain,
         rg_album_gain: metadata.rg_album_gain,
         rg_track_peak: metadata.rg_track_peak,
         rg_album_peak: metadata.rg_album_peak,
-        // Saturation fields
-        saturation_enabled: saturation_info.enabled,
-        saturation_drive: saturation_info.drive,
-        saturation_mix: saturation_info.mix,
-        // Crossfeed fields
-        crossfeed_enabled: crossfeed_info.enabled,
-        crossfeed_mix: crossfeed_info.mix,
         // Dynamic Loudness fields
         dynamic_loudness_enabled: player.is_dynamic_loudness_enabled(),
-        dynamic_loudness_strength: player.get_dynamic_loudness_strength(),
-        dynamic_loudness_factor: player.get_dynamic_loudness_factor(),
         // Noise shaper fields
         output_bits: player.get_output_bits(),
-        noise_shaper_curve,
         // Resampling fields
         target_samplerate: player.get_target_sample_rate(),
         resample_quality: player.get_resample_quality(),
@@ -251,24 +193,11 @@ pub(crate) fn capture_player_state(player: &AudioPlayer) -> RawPlaybackSnapshot 
         repeat_mode: shared.repeat_mode(),
         shuffle_mode: shared.shuffle_mode(),
     };
-    let identity_pending_after = track_identity_transition_pending(&shared);
+    let identity_pending_after = shared.preload_swap_claimed();
     if identity_pending_before || identity_pending_after {
         suppress_track_identity(&mut snapshot);
     }
     snapshot
-}
-
-fn track_identity_transition_pending(shared: &SharedState) -> bool {
-    shared.gapless_identity_publication_pending()
-        || matches!(
-            shared.preload_claim_snapshot().1,
-            PreloadClaimPhase::ClaimedNatural
-                | PreloadClaimPhase::ClaimedManual
-                | PreloadClaimPhase::SwappedNatural
-                | PreloadClaimPhase::SwappedManual
-                | PreloadClaimPhase::InstalledNatural
-                | PreloadClaimPhase::InstalledManual
-        )
 }
 
 fn suppress_track_identity(snapshot: &mut RawPlaybackSnapshot) {
@@ -331,25 +260,14 @@ pub(crate) fn enrich_player_state(app: &AppState, raw: RawPlaybackSnapshot) -> P
         output: raw.output,
         eq_type: raw.eq_type,
         dither_enabled: raw.dither_enabled,
-        replaygain_enabled: raw.replaygain_enabled,
         loudness_enabled: raw.loudness_enabled,
-        loudness_mode: raw.loudness_mode,
-        target_lufs: raw.target_lufs,
         preamp_db: raw.preamp_db,
         rg_track_gain: raw.rg_track_gain,
         rg_album_gain: raw.rg_album_gain,
         rg_track_peak: raw.rg_track_peak,
         rg_album_peak: raw.rg_album_peak,
-        saturation_enabled: raw.saturation_enabled,
-        saturation_drive: raw.saturation_drive,
-        saturation_mix: raw.saturation_mix,
-        crossfeed_enabled: raw.crossfeed_enabled,
-        crossfeed_mix: raw.crossfeed_mix,
         dynamic_loudness_enabled: raw.dynamic_loudness_enabled,
-        dynamic_loudness_strength: raw.dynamic_loudness_strength,
-        dynamic_loudness_factor: raw.dynamic_loudness_factor,
         output_bits: raw.output_bits,
-        noise_shaper_curve: raw.noise_shaper_curve,
         target_samplerate: raw.target_samplerate,
         resample_quality: raw.resample_quality,
         preemptive_resample: raw.preemptive_resample,
@@ -549,25 +467,14 @@ mod tests {
             output: None,
             eq_type: "IIR".to_string(),
             dither_enabled: false,
-            replaygain_enabled: false,
             loudness_enabled: false,
-            loudness_mode: "track".to_string(),
-            target_lufs: -14.0,
             preamp_db: 0.0,
             rg_track_gain: None,
             rg_album_gain: None,
             rg_track_peak: None,
             rg_album_peak: None,
-            saturation_enabled: false,
-            saturation_drive: 0.0,
-            saturation_mix: 0.0,
-            crossfeed_enabled: false,
-            crossfeed_mix: 0.0,
             dynamic_loudness_enabled: false,
-            dynamic_loudness_strength: 0.0,
-            dynamic_loudness_factor: 1.0,
             output_bits: 24,
-            noise_shaper_curve: "Lipshitz5".to_string(),
             target_samplerate: None,
             resample_quality: "standard".to_string(),
             preemptive_resample: false,
@@ -835,28 +742,5 @@ mod tests {
 
         assert_eq!(state.track_id, Some(track_id));
         assert_eq!(state.provider_metadata, Some(metadata));
-    }
-
-    #[test]
-    fn replaygain_state_is_derived_from_normalization_mode() {
-        let mut player =
-            AudioPlayer::new(crate::config::EngineSettings::default()).expect("player");
-
-        for mode in [
-            NormalizationMode::Track,
-            NormalizationMode::Album,
-            NormalizationMode::Streaming,
-        ] {
-            player.set_normalization_mode(mode);
-            assert!(!capture_player_state(&player).replaygain_enabled);
-        }
-
-        for mode in [
-            NormalizationMode::ReplayGainTrack,
-            NormalizationMode::ReplayGainAlbum,
-        ] {
-            player.set_normalization_mode(mode);
-            assert!(capture_player_state(&player).replaygain_enabled);
-        }
     }
 }

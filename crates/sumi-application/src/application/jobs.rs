@@ -81,6 +81,10 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    pub(crate) fn executor(&self) -> Handle {
+        self.runtime.clone()
+    }
+
     pub fn new(runtime: Handle, capacity: usize) -> Self {
         Self {
             runtime,
