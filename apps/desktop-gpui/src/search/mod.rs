@@ -458,7 +458,7 @@ impl SearchView {
             }
             CatalogEntry::Collection(collection) => {
                 self.close(window, cx);
-                cx.emit(Navigate(Route::CatalogCollection(collection, false)));
+                cx.emit(Navigate(Route::catalog_collection(collection, false)));
             }
         }
     }

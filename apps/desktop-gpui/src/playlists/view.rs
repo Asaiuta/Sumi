@@ -158,7 +158,7 @@ impl PlaylistSidebar {
                 .expect("normalized provider playlist identity");
             (
                 PlaylistKey::Online(id),
-                Route::Online(crate::online::data::DetailRoute::new(
+                Route::ncm_collection(crate::online::data::DetailRoute::new(
                     crate::online::data::CollectionKind::Playlist,
                     id,
                 )),

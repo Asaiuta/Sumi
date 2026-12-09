@@ -239,7 +239,7 @@ impl PlaylistPicker {
                                 this._likes = None;
                                 this.restore_focus.defer();
                                 let route = if user.is_some() {
-                                    crate::navigation::Route::Online(
+                                    crate::navigation::Route::ncm_collection(
                                         crate::online::data::DetailRoute::new(
                                             crate::online::data::CollectionKind::Playlist,
                                             id.parse().expect("normalized created ID"),

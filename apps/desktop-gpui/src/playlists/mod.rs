@@ -155,7 +155,7 @@ impl PlaylistSidebar {
             });
             self._subscriptions
                 .push(cx.subscribe(&creator, |this, _, event: &Navigate, cx| {
-                    this.online = matches!(event.0, crate::navigation::Route::Online(_));
+                    this.online = matches!(&event.0, crate::navigation::Route::Collection(route) if route.ncm_route().is_some());
                     crate::preferences::change(cx, |p| p.online_playlists = this.online);
                     this.refresh(cx);
                     cx.emit(Navigate(event.0.clone()));

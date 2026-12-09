@@ -386,7 +386,7 @@ fn catalog_stream(
     requested_level: Option<sumi_application::stream_quality::QualityPreference>,
 ) -> Result<Value> {
     let stream = app
-        .catalog()
+        .public_catalog()
         .resolve_stream(
             track_id,
             Some(provider_metadata),
@@ -410,7 +410,7 @@ fn catalog_lyrics(
     duration_secs: Option<f64>,
 ) -> Result<Value> {
     let lyrics = app
-        .catalog()
+        .public_catalog()
         .lyrics(
             track_id,
             Some(provider_metadata),
