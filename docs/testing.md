@@ -85,7 +85,8 @@ pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --test wasapi_c
 | 类型 | 包 / target | 测试选择器 | 前提与结果边界 |
 |---|---|---|---|
 | 嵌入式音频 | `sumi-desktop-gpui` 默认 target | `integration::` | 两项真实输出设备测试；使用上面的 `build.cmd integration` |
-| MCP 音频接线 | `sumi-desktop-gpui` 默认 target | `fixture_search_play_pause_seek_and_release` | 真实设备、本地静音 PCM 与 loopback MCP |
+| MCP 音频接线 | `sumi-desktop-gpui` 默认 target | `fixture_search_play_pause_seek_and_release` | 真实设备、本地静音 PCM、队列替换与插入、分页和歌词封面 Resources |
+| VCP 节点与授权 | `sumi-vcp` 与 `sumi-desktop-gpui` | `registers_allowed_commands_and_correlates_results_across_reconnect`、`grants_gate_replacement_independently_and_keep_search_readable` | Loopback 注册、重复请求、重连与宿主权限 |
 | 播放中标签替换 | `sumi-application --lib` | `playing_and_paused_tracks_resume_position_after_file_replacement` | 真实输出设备；本地临时夹具 |
 | WASAPI 周期 | `sumi-application --test wasapi_cadence` | `repeated_exclusive_streams_deliver_at_device_rate` | 默认设备支持 44.1/48/96 kHz 双声道独占；可设置 `SUMI_WASAPI_CADENCE_REPORT` |
 | DWM 封面 | `sumi-desktop-gpui` 默认 target | `iconic_messages_submit_cached_cover_bitmaps_to_dwm` | Windows DWM；测试拥有的隐藏 HWND |

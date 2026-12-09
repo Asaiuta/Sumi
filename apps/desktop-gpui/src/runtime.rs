@@ -32,7 +32,7 @@ impl Runtime {
         Self::launch_with_options(options)
     }
     fn launch_with_options(options: AppOptions) -> Result<(Self, Readiness)> {
-        let mcp_directory = options.paths.app_data_dir.clone();
+        let integration_directory = options.paths.app_data_dir.clone();
         #[cfg(all(windows, feature = "native-probe"))]
         let probe = if cfg!(test) {
             None
@@ -61,7 +61,8 @@ impl Runtime {
                         .context("Application startup interrupted")??;
                     cancel.check()?;
                     let client = Client::new(services)?;
-                    client.mcp.open(mcp_directory)?;
+                    client.mcp.open(integration_directory.clone())?;
+                    client.vcp.open(&integration_directory);
                     #[cfg(all(windows, feature = "native-probe"))]
                     let probe = probe
                         .map(|directory| crate::service_adapter::probe::start(&client, directory))
