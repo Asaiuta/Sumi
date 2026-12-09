@@ -1,12 +1,20 @@
 use super::{
-    lyric_motion::{LineMotion, MotionFrame, Row, row_positions},
-    lyric_text::{MAIN_LINE_HEIGHT, SECONDARY_LINE_HEIGHT},
+    lyric_motion::{LineMotion, MotionFrame, Row, blur_radius_half_pixels, row_positions},
+    lyric_text::{self, MAX_DISPLAY_BYTES},
     *,
 };
 use crate::lyric_timing::Wake;
 use crate::{lyric_content::LyricLine, service_adapter::Lyrics};
+use std::collections::HashMap;
 
 type RowSample = (usize, f32, f32, f32, f32);
+mod layout;
+mod timing;
+
+use layout::{
+    PartLayout, RowText, SpeakerLayout, WrapPlans, lane, measure_rows, row_text, speakers,
+};
+use timing::{ActiveRows, LineTimeline};
 
 struct Frame<'a> {
     panel_width: f32,
@@ -20,7 +28,6 @@ struct Frame<'a> {
     offset: i32,
     clock: crate::lyric_clock::LyricClock<'a>,
     position: f64,
-    active: Option<usize>,
 }
 
 #[derive(Default)]
@@ -39,27 +46,33 @@ struct Layout {
     moving: Vec<usize>,
     samples: Vec<RowSample>,
     samples_dirty: bool,
-    active: Option<usize>,
+    timeline: LineTimeline,
+    active: ActiveRows,
     frame: Option<Instant>,
     position: f64,
     offset_ms: i32,
     seek_revision: u64,
     scroll: f32,
+    scroll_extent: f32,
     scrolled: Option<Instant>,
+    hovering: bool,
     dirty: bool,
     reset: Option<Task<()>>,
     style: crate::preferences::LyricStyle,
-    karaoke: super::lyric_text::Cache,
-    plain: Vec<[super::lyric_text::PlainCache; 3]>,
+    karaoke: HashMap<(usize, usize), super::lyric_text::Cache>,
+    wraps: WrapPlans,
+    plain: HashMap<(usize, usize), super::lyric_text::PlainCache>,
     font_revision: u64,
     measured_sizes: (f32, f32),
+    speakers: SpeakerLayout,
+    parts: Vec<Vec<PartLayout>>,
 }
 
 impl Layout {
     fn advance_frame(
         &mut self,
         dt: f32,
-        active: Option<usize>,
+        active: ActiveRows,
         seek: bool,
         reduced: bool,
         height: f32,
@@ -69,35 +82,57 @@ impl Layout {
             self.height = height;
             self.dirty = true;
         }
-        if active != self.active || self.dirty || seek {
+        if active.changed_from(self.active) || self.dirty || seek {
             self.retarget(active, seek || reduced);
             self.advance_motion(0.);
         }
+        self.active = active;
         self.sample_visible_rows();
         !self.moving.is_empty()
     }
 
-    fn retarget(&mut self, active: Option<usize>, immediate: bool) {
+    fn retarget(&mut self, active: ActiveRows, immediate: bool) {
+        let first = active.layout_anchor();
+        let rows = &self.rows;
+        let timeline = &self.timeline;
+        let anchors = first.into_iter().flat_map(|first| {
+            (first..=active.anchor.unwrap_or(first)).filter(move |&index| {
+                rows[index].group == rows[first].group
+                    && (index == first || active.contains(index, timeline))
+            })
+        });
         let targets = row_positions(
             &self.rows,
-            active,
+            anchors,
             self.height * self.style.align_position,
             self.scroll,
         );
         let mut delay = 0.;
         let mut step = if self.scrolled.is_some() { 0. } else { 0.05 };
+        let mut previous_group = None;
+        let mut group_delay = 0.;
         for (i, (motion, y)) in self.motion.iter_mut().zip(targets).enumerate() {
-            if immediate {
-                *motion = LineMotion::new(y, active == Some(i), self.style.inactive_opacity);
-            } else {
-                motion.retarget(y, active == Some(i), delay);
+            let group = self.rows[i].group;
+            let new_group = previous_group != Some(group);
+            if new_group {
+                group_delay = delay;
             }
-            if y + self.rows[i].height >= 0. {
+            let singing = active.contains(i, &self.timeline);
+            if immediate {
+                *motion = LineMotion::new(y, singing, self.style.inactive_opacity);
+            } else {
+                motion.retarget(y, singing, group_delay);
+            }
+            if new_group && y + self.rows[i].height >= 0. {
                 delay += step;
-                if active.is_some_and(|index| i >= index) {
+                if active
+                    .anchor
+                    .is_some_and(|index| group >= self.rows[index].group)
+                {
                     step /= 1.05;
                 }
             }
+            previous_group = Some(group);
         }
         self.active = active;
         self.dirty = false;
@@ -115,7 +150,7 @@ impl Layout {
             self.moving.retain(|&i| {
                 self.motion[i].advance(
                     &frame,
-                    self.active == Some(i),
+                    self.active.contains(i, &self.timeline),
                     !self.lines[i].words.is_empty(),
                 )
             });
@@ -133,6 +168,13 @@ impl Layout {
                         .push((i, y, height, motion.scale(), motion.alpha));
                 }
             }
+            let visible = |index: usize| {
+                self.samples
+                    .binary_search_by_key(&index, |sample| sample.0)
+                    .is_ok()
+            };
+            self.plain.retain(|&(index, _), _| visible(index));
+            self.karaoke.retain(|&(index, _), _| visible(index));
             self.samples_dirty = false;
         }
     }
@@ -225,7 +267,7 @@ impl LyricView {
                 }
             }),
             _preferences: crate::preferences::observe(
-                crate::preferences::Scope::Player,
+                crate::preferences::Scope::PlayerLyrics,
                 cx,
                 |this, cx| {
                     this.wake = None;
@@ -326,7 +368,6 @@ impl LyricView {
             offset,
             clock,
             position,
-            active: active_line(&self.lyrics.lines, position),
         }
     }
 
@@ -337,12 +378,6 @@ impl LyricView {
         cx: &mut Context<Self>,
     ) -> (Vec<RowSample>, Wake) {
         let layout = &self.layout;
-        let mut wake = line_wake(
-            &self.lyrics.lines,
-            frame.position,
-            frame.clock.end(),
-            self.playback.playing,
-        );
         let changed = !Arc::ptr_eq(&layout.read(cx).lines, &self.lyrics.lines)
             || layout.read(cx).width != frame.text_width
             || layout.read(cx).measured_sizes != (frame.font_size, frame.secondary_size)
@@ -351,17 +386,18 @@ impl LyricView {
             || layout.read(cx).style.balanced_wrap != frame.style.balanced_wrap
             || layout.read(cx).style.translation != frame.style.translation
             || layout.read(cx).style.romanization != frame.style.romanization
+            || layout.read(cx).style.show_ruby != frame.style.show_ruby
+            || layout.read(cx).style.show_word_romanization != frame.style.show_word_romanization
+            || layout.read(cx).style.background_always_below != frame.style.background_always_below
             || layout.read(cx).font_revision != frame.font_revision;
         if changed {
-            let rows = layout_rows(
-                &self.lyrics.lines,
-                frame.text_width,
-                frame.font_size,
-                frame.secondary_size,
-                frame.style,
-                &frame.fonts,
-                window,
-            );
+            let lines = &self.lyrics.lines;
+            let timeline = LineTimeline::new(lines);
+            let speakers = speakers(lines);
+            let (rows, wraps, parts) = measure_rows(lines, &timeline, frame, speakers, window);
+            let scroll_extent = rows
+                .iter()
+                .fold(0f32, |end, row| end.max(row.top + row.height));
             layout.update(cx, |layout, _| {
                 *layout = Layout {
                     lines: self.lyrics.lines.clone(),
@@ -371,20 +407,25 @@ impl LyricView {
                         .iter()
                         .map(|_| LineMotion::new(0., false, 0.2))
                         .collect(),
-                    plain: rows.iter().map(|_| Default::default()).collect(),
+                    wraps,
                     rows,
+                    scroll_extent,
                     position: frame.position,
                     offset_ms: frame.offset,
                     seek_revision: self.playback.seek_revision,
                     style: frame.style,
                     font_revision: frame.font_revision,
                     measured_sizes: (frame.font_size, frame.secondary_size),
+                    speakers,
+                    parts,
+                    timeline,
                     ..Default::default()
                 };
-                layout.retarget(frame.active, true);
+                let active = layout.timeline.at(&layout.lines, frame.position);
+                layout.retarget(active, true);
             });
         }
-        let samples = layout.update(cx, |layout, cx| {
+        layout.update(cx, |layout, cx| {
             if layout.style != frame.style {
                 layout.dirty = true;
                 layout.style = frame.style;
@@ -401,36 +442,46 @@ impl LyricView {
             layout.offset_ms = frame.offset;
             layout.seek_revision = self.playback.seek_revision;
             layout.position = frame.position;
-            if layout.advance_frame(
-                dt,
-                frame.active,
-                seek,
-                cx.reduce_motion(),
-                frame.panel_height,
-            ) {
+            let active = layout.timeline.at(&layout.lines, frame.position);
+            let mut wake = active.wake(&layout.lines, frame.clock.end(), self.playback.playing);
+            if layout.advance_frame(dt, active, seek, cx.reduce_motion(), frame.panel_height) {
                 wake = Wake::Frame;
             }
-            std::mem::take(&mut layout.samples)
-        });
-        (samples, wake)
+            (std::mem::take(&mut layout.samples), wake)
+        })
     }
 
-    fn scroll_panel(&self, frame: &Frame<'_>) -> Div {
+    fn scroll_panel(&self, frame: &Frame<'_>) -> Stateful<Div> {
         let scroll_layout = self.layout.clone();
+        let hover_layout = self.layout.clone();
+        let hover_exit_layout = hover_layout.clone();
         let font_size = frame.font_size;
         div()
+            .id("player-lyrics-scroll-panel")
             .relative()
             .w(px(frame.panel_width))
             .h(px(frame.panel_height))
             .overflow_hidden()
+            .on_mouse_move(move |_, _, cx| {
+                hover_layout.update(cx, |layout, cx| {
+                    if !layout.hovering {
+                        layout.hovering = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_exit(move |_, _, cx| {
+                hover_exit_layout.update(cx, |layout, cx| {
+                    if layout.hovering {
+                        layout.hovering = false;
+                        cx.notify();
+                    }
+                });
+            })
             .on_scroll(move |event, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(font_size)).y);
                 scroll_layout.update(cx, |layout, cx| {
-                    let limit = layout
-                        .rows
-                        .last()
-                        .map(|row| row.top + row.height)
-                        .unwrap_or(0.);
+                    let limit = layout.scroll_extent;
                     layout.scroll = (layout.scroll - delta).clamp(-limit, limit);
                     let stamp = Instant::now();
                     layout.scrolled = Some(stamp);
@@ -468,9 +519,44 @@ impl LyricView {
             1.
         };
         let line = &self.lyrics.lines[index];
-        let content_width = layout.read(cx).rows[index].width;
-        let anchor = match frame.style.alignment {
-            crate::preferences::LyricAlignment::Left => 0.,
+        let (
+            lane_count,
+            lane_left,
+            lane_width,
+            content_width,
+            active,
+            active_anchor,
+            blur_suppressed,
+            row_top,
+            part_layouts,
+        ) = {
+            let measured = layout.read(cx);
+            let speakers = measured.speakers;
+            let (lane_left, lane_width) = lane(line.speaker, speakers, frame.text_width);
+            (
+                speakers.count,
+                lane_left,
+                lane_width,
+                measured.rows[index].width,
+                measured.active.contains(index, &measured.timeline),
+                measured.active.layout_anchor().unwrap_or(index),
+                measured.scrolled.is_some() || measured.hovering,
+                measured.rows[index].top,
+                measured.parts[index].clone(),
+            )
+        };
+        let alignment = if lane_count > 2
+            && line.speaker.is_some()
+            && frame.style.alignment == crate::preferences::LyricAlignment::Auto
+        {
+            crate::preferences::LyricAlignment::Left
+        } else {
+            crate::lyric_content::alignment(line, frame.style.alignment)
+        };
+        let anchor = match alignment {
+            crate::preferences::LyricAlignment::Auto | crate::preferences::LyricAlignment::Left => {
+                0.
+            }
             crate::preferences::LyricAlignment::Center => 0.5,
             crate::preferences::LyricAlignment::Right => 1.,
         };
@@ -498,94 +584,149 @@ impl LyricView {
         let down = hover.clone();
         let up = hover.clone();
         let outside = hover.clone();
-        let content_left = frame.font_size + (frame.text_width - content_width) * anchor;
+        let content_left = frame.font_size + lane_left + (lane_width - content_width) * anchor;
         let hover_left = content_left - frame.font_size * 0.45;
         let hover_top = frame.font_size * 0.31;
         let hover_width = content_width + frame.font_size * 0.9;
         let hover_height = row_height - frame.font_size * 0.5;
         let fade = edge_alpha((y + row_height / 2.) / frame.panel_height);
         let time = frame.clock.seek(line.time);
+        let blur_half_pixels = if frame.style.blur && !blur_suppressed && !active {
+            blur_radius_half_pixels(index.abs_diff(active_anchor))
+        } else {
+            0
+        };
+        let blend_mode = frame.style.blend_mode.index() as u8;
         let text_style = super::lyric_text::TextStyle {
             fonts: &frame.fonts,
-            width: frame.text_width,
+            width: lane_width,
             size: frame.font_size,
             weight: frame.style.weight,
             ink: self.ink,
             opacity: fade,
             inactive: frame.style.inactive_opacity,
-            alignment: frame.style.alignment,
+            alignment,
             fade_width: frame.style.word_fade_width,
-            balanced_wrap: frame.style.balanced_wrap,
+            wrap: &[],
             word_highlight: frame.style.word_highlight,
             float_animation: frame.style.float_animation,
             emphasize_effect: frame.style.emphasize_effect,
+            show_ruby: frame.style.show_ruby,
+            show_word_romanization: frame.style.show_word_romanization,
             reduced_motion: cx.reduce_motion(),
         };
-        let text = div()
+        let mut text = div()
             .absolute()
             .left(px(frame.font_size))
-            .top(px(frame.font_size * 0.4))
+            .top(px(0.))
             .w(px(frame.text_width))
-            .child(
-                if uses_karaoke(frame.style, frame.active == Some(index), line) {
-                    let (element, word_wake) = layout.update(cx, |layout, _| {
-                        super::lyric_text::karaoke(
-                            &mut layout.karaoke,
-                            index,
-                            line,
-                            frame.style.auto_timing.then(|| {
-                                self.lyrics
-                                    .lines
-                                    .get(index + 1)
-                                    .map_or(self.playback.duration, |next| next.time)
-                            }),
-                            frame.position,
-                            text_style,
-                            window,
-                        )
-                    });
-                    if self.playback.playing && frame.position < frame.clock.end() {
-                        wake = wake.merge(word_wake);
-                    }
-                    element
+            .h(px(row_height))
+            .relative();
+        let animate = self.playback.playing && frame.position < frame.clock.end();
+        for (part_index, part) in row_text(line, frame.style).enumerate() {
+            let (size, line_height) = part.metrics(frame.font_size, frame.secondary_size);
+            let (timed, estimate_end, opacity, effects) = match part {
+                RowText::Main(line) => (
+                    uses_karaoke(frame.style, active, line).then_some(line.into()),
+                    frame.style.auto_timing.then(|| {
+                        self.lyrics
+                            .lines
+                            .get(index + 1)
+                            .map_or(self.playback.duration, |next| next.time)
+                    }),
+                    if active { fade } else { alpha * fade },
+                    active,
+                ),
+                RowText::Background(subline, _) => (
+                    uses_timed_subline(frame.style, subline)
+                        .then(|| lyric_text::TimedText::from_subline(subline)),
+                    None,
+                    alpha * frame.style.inactive_opacity * fade,
+                    true,
+                ),
+                RowText::Auxiliary(_, _) => (
+                    None,
+                    None,
+                    alpha * frame.style.inactive_opacity * fade,
+                    false,
+                ),
+            };
+            let (element, part_wake) = layout.update(cx, |layout, _| {
+                let key = (index, part_index);
+                // Plain main text follows the whole-line motion when the
+                // active row has no timed rendering.
+                let opacity = if timed.is_none() && matches!(part, RowText::Main(_)) {
+                    alpha * fade
                 } else {
-                    layout.update(cx, |layout, _| {
-                        super::lyric_text::plain(
-                            &mut layout.plain[index][0],
-                            &line.text,
-                            super::lyric_text::TextStyle {
-                                opacity: alpha * fade,
-                                ..text_style
-                            },
-                            MAIN_LINE_HEIGHT,
+                    opacity
+                };
+                let part_alignment = if lane_count > 2
+                    && part.speaker().is_some()
+                    && frame.style.alignment == crate::preferences::LyricAlignment::Auto
+                {
+                    crate::preferences::LyricAlignment::Left
+                } else {
+                    crate::lyric_content::alignment_for_speaker(
+                        part.speaker(),
+                        frame.style.alignment,
+                    )
+                };
+                let style = lyric_text::TextStyle {
+                    wrap: layout.wraps.get(&key).map_or(&[], Vec::as_slice),
+                    width: part_layouts[part_index].width,
+                    size,
+                    opacity,
+                    alignment: part_alignment,
+                    word_highlight: effects && text_style.word_highlight,
+                    float_animation: effects && text_style.float_animation,
+                    emphasize_effect: effects && text_style.emphasize_effect,
+                    ..text_style
+                };
+                if let Some(timed) = timed {
+                    let (element, wake) = lyric_text::karaoke(
+                        layout.karaoke.entry(key).or_default(),
+                        index,
+                        timed,
+                        estimate_end,
+                        frame.position,
+                        style,
+                        line_height,
+                        window,
+                    );
+                    let animates =
+                        style.word_highlight || style.float_animation || style.emphasize_effect;
+                    (element, if animates { wake } else { Wake::Idle })
+                } else {
+                    (
+                        lyric_text::plain(
+                            layout.plain.entry(key).or_default(),
+                            part.text(),
+                            style,
+                            line_height,
                             window,
-                        )
-                    })
-                },
-            )
-            .children(
-                crate::lyric_content::secondary_lines(
-                    line,
-                    frame.style.translation,
-                    frame.style.romanization,
-                )
-                .enumerate()
-                .map(|(secondary, (_, text))| {
-                    layout.update(cx, |layout, _| {
-                        super::lyric_text::plain(
-                            &mut layout.plain[index][secondary + 1],
-                            text,
-                            super::lyric_text::TextStyle {
-                                size: frame.secondary_size,
-                                opacity: frame.style.inactive_opacity * fade,
-                                ..text_style
-                            },
-                            SECONDARY_LINE_HEIGHT,
-                            window,
-                        )
-                    })
-                }),
+                        ),
+                        Wake::Idle,
+                    )
+                }
+            });
+            let part_layout = part_layouts[part_index];
+            text = text.child(
+                div()
+                    .absolute()
+                    .left(px(part_layout.left))
+                    .top(px(part_layout.top - row_top))
+                    .w(px(part_layout.width))
+                    .h(px(part_layout.height))
+                    .child(crate::player::lyric_glyph_effects::apply(
+                        element,
+                        blend_mode,
+                        blur_half_pixels,
+                    )),
             );
+            if animate {
+                wake = wake.merge(part_wake);
+            }
+        }
         let hit_target = div()
             .id(("lyric", index))
             .absolute()
@@ -649,12 +790,13 @@ impl LyricView {
         (row, wake)
     }
 
-    fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Wake) {
+    fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> (Stateful<Div>, Wake) {
         let frame = self.frame(cx);
         let (samples, mut wake) = self.prepare_layout(&frame, window, cx);
         let mut panel = self.scroll_panel(&frame);
         for &sample in &samples {
-            if frame.style.hide_played && frame.active.is_some_and(|active| sample.0 < active) {
+            let layout = self.layout.read(cx);
+            if frame.style.hide_played && layout.active.played(sample.0, &layout.timeline) {
                 continue;
             }
             let (line, line_wake) = self.line(sample, &frame, window, cx);
@@ -671,7 +813,7 @@ impl Render for LyricView {
         crate::render_probe::record(crate::render_probe::LYRIC);
         if !crate::visibility::is_visible(window, cx) {
             self.wake = None;
-            return div();
+            return div().id("player-lyrics-scroll-panel");
         }
         let (panel, wake) = self.panel(window, cx);
         self.schedule(wake, window, cx);
@@ -707,16 +849,6 @@ impl PlayerView {
     }
 }
 
-fn line_wake(lines: &[LyricLine], position: f64, end: f64, playing: bool) -> Wake {
-    if !playing || position >= end {
-        return Wake::Idle;
-    }
-    lines
-        .get(lines.partition_point(|line| line.time <= position))
-        .filter(|line| line.time < end)
-        .map_or(Wake::Idle, |line| Wake::At(line.time))
-}
-
 fn edge_alpha(position: f32) -> f32 {
     match position {
         p if p < 0.05 => (p / 0.05 * 0.6).max(0.),
@@ -728,57 +860,102 @@ fn edge_alpha(position: f32) -> f32 {
 }
 
 fn uses_karaoke(style: crate::preferences::LyricStyle, active: bool, line: &LyricLine) -> bool {
-    active
+    if line.text.len() > MAX_DISPLAY_BYTES {
+        return false;
+    }
+    let has_annotations = !line.words.is_empty()
+        && ((style.show_ruby
+            && line
+                .words
+                .iter()
+                .any(|word| word.ruby.as_deref().is_some_and(|text| !text.is_empty())))
+            || (style.show_word_romanization
+                && line
+                    .words
+                    .iter()
+                    .any(|word| word.roman.as_deref().is_some_and(|text| !text.is_empty()))));
+    let timed_effect = active
         && (style.word_highlight || style.float_animation || style.emphasize_effect)
-        && (!line.words.is_empty() || style.auto_timing)
+        && (!line.words.is_empty() || style.auto_timing);
+    has_annotations || timed_effect
 }
 
-fn layout_rows(
-    lines: &[LyricLine],
-    width: f32,
-    font_size: f32,
-    secondary_size: f32,
+fn uses_timed_subline(
     style: crate::preferences::LyricStyle,
-    fonts: &crate::preferences::fonts::LyricFonts,
-    window: &Window,
-) -> Vec<Row> {
-    let measure = |text: &str, size: f32, line_height: f32| {
-        super::lyric_text::measure(
-            text,
-            fonts,
-            size,
-            width,
-            style.balanced_wrap,
-            line_height,
-            window,
-        )
+    subline: &sumi_application::application::lyrics::LyricSubline,
+) -> bool {
+    if subline.text.len() > MAX_DISPLAY_BYTES {
+        return false;
+    }
+    let Some(words) = subline.words.as_deref().filter(|words| !words.is_empty()) else {
+        return false;
     };
-    let mut top = 0.;
-    lines
-        .iter()
-        .map(|line| {
-            let (mut width, mut height) = measure(&line.text, font_size, MAIN_LINE_HEIGHT);
-            height += font_size * 0.8;
-            for (_, text) in
-                crate::lyric_content::secondary_lines(line, style.translation, style.romanization)
-            {
-                let (secondary_width, secondary_height) =
-                    measure(text, secondary_size, SECONDARY_LINE_HEIGHT);
-                width = width.max(secondary_width);
-                height += secondary_height;
-            }
-            // DOM offsetHeight rounds the measured row to a whole CSS pixel.
-            let height = height.round();
-            let row = Row { top, height, width };
-            top += height;
-            row
-        })
-        .collect()
+    let has_annotations = (style.show_ruby
+        && words
+            .iter()
+            .any(|word| word.ruby.as_deref().is_some_and(|text| !text.is_empty())))
+        || (style.show_word_romanization
+            && words
+                .iter()
+                .any(|word| word.roman.as_deref().is_some_and(|text| !text.is_empty())));
+    has_annotations || style.word_highlight || style.float_animation || style.emphasize_effect
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Layout, LineMotion, LyricLine, Row, row_positions, uses_karaoke};
+
+    #[test]
+    fn scrolling_tracks_active_hosts_even_when_layout_groups_span_many_rows() {
+        let lines: Arc<Vec<_>> = Arc::new(
+            (0..60)
+                .map(|i| LyricLine {
+                    time: i as f64 * 2.,
+                    end_time: Some(i as f64 * 2. + 3.),
+                    text: String::new(),
+                    translated: None,
+                    roman: None,
+                    words: vec![],
+                    speaker: Some((i % 3) as u8),
+                    background: vec![],
+                })
+                .collect(),
+        );
+        let mut layout = Layout {
+            timeline: super::LineTimeline::new(&lines),
+            lines,
+            rows: (0..60)
+                .map(|i| Row {
+                    top: i as f32 * 100.,
+                    height: 180.,
+                    anchor_top: i as f32 * 100.,
+                    anchor_height: 70.,
+                    group: 0,
+                    ..Default::default()
+                })
+                .collect(),
+            motion: (0..60).map(|_| LineMotion::new(0., false, 0.2)).collect(),
+            height: 600.,
+            ..Default::default()
+        };
+        // Includes early/late seeks, a backward seek, and the earlier singer
+        // ending while the latest-started line stays the same.
+        for position in [0.5, 60.5, 61.5, 118.5, 20.5] {
+            let active = layout.timeline.at(&layout.lines, position);
+            layout.retarget(active, true);
+            let singing: Vec<_> = (0..60)
+                .filter(|&i| active.contains(i, &layout.timeline))
+                .collect();
+            let first = singing[0];
+            let last = *singing.last().unwrap();
+            let top = layout.motion[first].y();
+            let bottom = layout.motion[last].y() + layout.rows[last].anchor_height;
+            assert!(top >= 0. && bottom < layout.height, "position {position}");
+            assert!(
+                ((top + bottom) / 2. - layout.height * layout.style.align_position).abs() < 0.001
+            );
+        }
+    }
 
     #[test]
     fn per_word_effects_reuse_the_timed_glyph_path() {
@@ -792,7 +969,11 @@ mod tests {
                 start_time: 0.,
                 end_time: 1.,
                 text: "hello".into(),
+                roman: None,
+                ruby: None,
             }],
+            speaker: None,
+            background: vec![],
         };
         let mut style = crate::preferences::LyricStyle {
             word_highlight: false,
@@ -809,6 +990,52 @@ mod tests {
     }
 
     #[test]
+    fn rich_annotations_render_on_non_active_word_timed_lines() {
+        let line = LyricLine {
+            time: 0.,
+            end_time: Some(2.),
+            text: "漢字".into(),
+            translated: None,
+            roman: None,
+            words: vec![crate::lyric_content::Word {
+                start_time: 0.,
+                end_time: 2.,
+                text: "漢字".into(),
+                roman: Some("kanji".into()),
+                ruby: Some("かんじ".into()),
+            }],
+            speaker: None,
+            background: vec![],
+        };
+        let mut style = crate::preferences::LyricStyle {
+            word_highlight: false,
+            ..Default::default()
+        };
+        assert!(uses_karaoke(style, false, &line));
+        style.show_ruby = false;
+        assert!(uses_karaoke(style, false, &line));
+        style.show_word_romanization = false;
+        assert!(!uses_karaoke(style, false, &line));
+
+        let background = sumi_application::application::lyrics::LyricSubline {
+            time: 0.5,
+            end_time: Some(1.5),
+            text: "la".into(),
+            speaker: Some(1),
+            words: Some(vec![crate::lyric_content::Word {
+                start_time: 0.5,
+                end_time: 1.5,
+                text: "la".into(),
+                roman: None,
+                ruby: None,
+            }]),
+        };
+        assert!(!super::uses_timed_subline(style, &background));
+        style.word_highlight = true;
+        assert!(super::uses_timed_subline(style, &background));
+    }
+
+    #[test]
     fn plain_line_deadlines_handle_intro_pause_end_and_backward_seek() {
         use crate::lyric_timing::Wake;
         let lines = [2., 5., 8.].map(|time| LyricLine {
@@ -818,21 +1045,26 @@ mod tests {
             translated: None,
             roman: None,
             words: Vec::new(),
+            speaker: None,
+            background: vec![],
         });
-        assert_eq!(super::line_wake(&lines, -0.5, 10., true), Wake::At(2.));
-        assert_eq!(super::line_wake(&lines, 2., 10., true), Wake::At(5.));
-        assert_eq!(super::line_wake(&lines, 8., 10., true), Wake::Idle);
-        assert_eq!(super::line_wake(&lines, 4.9, 10., true), Wake::At(5.));
-        assert_eq!(super::line_wake(&lines, 4.9, 10., false), Wake::Idle);
-        assert_eq!(super::line_wake(&lines, 5., 8., true), Wake::Idle);
-        assert_eq!(super::line_wake(&lines, 10., 10., true), Wake::Idle);
+        let timeline = super::LineTimeline::new(&lines);
+        let wake =
+            |position, end, playing| timeline.at(&lines, position).wake(&lines, end, playing);
+        assert_eq!(wake(-0.5, 10., true), Wake::At(2.));
+        assert_eq!(wake(2., 10., true), Wake::At(5.));
+        assert_eq!(wake(8., 10., true), Wake::Idle);
+        assert_eq!(wake(4.9, 10., true), Wake::At(5.));
+        assert_eq!(wake(4.9, 10., false), Wake::Idle);
+        assert_eq!(wake(5., 8., true), Wake::Idle);
+        assert_eq!(wake(10., 10., true), Wake::Idle);
     }
     use std::sync::Arc;
 
     #[test]
     fn settled_lyrics_reuse_visible_samples_and_cascade_matches_full_integration() {
         let count = 1000;
-        let lines = Arc::new(
+        let lines: Arc<Vec<LyricLine>> = Arc::new(
             (0..count)
                 .map(|i| LyricLine {
                     time: i as f64,
@@ -841,16 +1073,21 @@ mod tests {
                     translated: None,
                     roman: None,
                     words: vec![],
+                    speaker: None,
+                    background: vec![],
                 })
                 .collect(),
         );
         let mut layout = Layout {
+            timeline: super::LineTimeline::new(&lines),
             lines,
             rows: (0..count)
                 .map(|i| Row {
                     top: i as f32 * 70.,
                     height: 70.,
                     width: 400.,
+                    group: i,
+                    ..Default::default()
                 })
                 .collect(),
             motion: (0..count)
@@ -859,7 +1096,7 @@ mod tests {
             height: 600.,
             ..Default::default()
         };
-        layout.retarget(Some(5), true);
+        layout.retarget(layout.timeline.at(&layout.lines, 5.), true);
         assert!(!layout.advance_frame(0., layout.active, false, false, layout.height));
         assert!(layout.samples.len() <= 14);
         let ptr = layout.samples.as_ptr();
@@ -874,7 +1111,7 @@ mod tests {
             .iter()
             .map(|m| LineMotion::new(m.y(), m.scale() == 1., 0.2))
             .collect();
-        layout.retarget(Some(6), false);
+        layout.retarget(layout.timeline.at(&layout.lines, 6.), false);
         let targets = row_positions(&layout.rows, Some(6), layout.height * 0.35, 0.);
         let (mut delay, mut step) = (0., 0.05);
         for (i, (motion, y)) in expected.iter_mut().zip(targets).enumerate() {
@@ -904,7 +1141,7 @@ mod tests {
                 assert!(!moving);
             }
         }
-        layout.retarget(Some(900), true);
+        layout.retarget(layout.timeline.at(&layout.lines, 900.), true);
         assert!(!layout.advance_frame(0., layout.active, false, false, layout.height));
         assert!(layout.samples.iter().any(|s| s.0 == 900));
         assert!(layout.samples.len() <= 14);
@@ -913,7 +1150,7 @@ mod tests {
     fn new_target_does_not_consume_time_spent_idle() {
         // `advance` reads `lines[i].words` to decide whether a row animates per
         // word, so the fixture has to carry the same number of lines as rows.
-        let lines = Arc::new(
+        let lines: Arc<Vec<LyricLine>> = Arc::new(
             (0..2)
                 .map(|i| LyricLine {
                     time: i as f64,
@@ -922,21 +1159,28 @@ mod tests {
                     translated: None,
                     roman: None,
                     words: vec![],
+                    speaker: None,
+                    background: vec![],
                 })
                 .collect(),
         );
         let mut layout = Layout {
+            timeline: super::LineTimeline::new(&lines),
             lines,
             rows: vec![
                 Row {
                     top: 0.,
                     height: 70.,
                     width: 400.,
+                    group: 0,
+                    ..Default::default()
                 },
                 Row {
                     top: 70.,
                     height: 70.,
                     width: 400.,
+                    group: 1,
+                    ..Default::default()
                 },
             ],
             motion: vec![
@@ -946,11 +1190,23 @@ mod tests {
             height: 600.,
             ..Default::default()
         };
-        layout.retarget(Some(0), true);
+        layout.retarget(layout.timeline.at(&layout.lines, 0.), true);
         let before = layout.motion[0].y();
-        assert!(layout.advance_frame(30., Some(1), false, false, 600.));
+        assert!(layout.advance_frame(
+            30.,
+            layout.timeline.at(&layout.lines, 1.),
+            false,
+            false,
+            600.
+        ));
         assert!((layout.motion[0].y() - before).abs() < 0.001);
-        layout.advance_frame(1. / 60., Some(1), false, false, 600.);
+        layout.advance_frame(
+            1. / 60.,
+            layout.timeline.at(&layout.lines, 1.),
+            false,
+            false,
+            600.,
+        );
         assert!((layout.motion[0].y() - before).abs() > 0.001);
     }
 }

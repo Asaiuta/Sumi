@@ -165,7 +165,31 @@ impl SettingsView {
                 ),
                 self.lyric_range(Range::Secondary, window, cx),
                 self.lyric_range(Range::Weight, window, cx),
-                unavailable::row("settings.option_lyric_blend_mode"),
+                self.row(
+                    settings::LYRIC_BLEND_MODE,
+                    |_window, cx| {
+                        crate::select_field::SelectField::new(
+                            "lyric-blend-mode",
+                            crate::i18n::text(settings::LYRIC_BLEND_MODE.key),
+                            &[
+                                crate::tr!("settings.lyric_blend_normal"),
+                                crate::tr!("settings.lyric_blend_screen"),
+                                crate::tr!("settings.lyric_blend_plus_lighter"),
+                            ],
+                            cx.global::<Preferences>().lyrics.blend_mode.index(),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            if let Some(mode) =
+                                crate::preferences::LyricBlendMode::from_index(index)
+                            {
+                                preferences::change(cx, |p| p.lyrics.blend_mode = mode);
+                            }
+                        })
+                    },
+                    cx,
+                    window,
+                ),
                 self.toggle(
                     "lyric-translation",
                     settings::SHOW_TRANSLATION,
@@ -174,7 +198,14 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_show_ruby"),
+                self.toggle(
+                    "lyric-show-ruby",
+                    settings::SHOW_RUBY,
+                    |p| p.lyrics.show_ruby,
+                    |p, visible| p.lyrics.show_ruby = visible,
+                    window,
+                    cx,
+                ),
                 self.toggle(
                     "lyric-romanization",
                     settings::SHOW_LINE_ROMANIZATION,
@@ -183,7 +214,14 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_show_word_romanization"),
+                self.toggle(
+                    "lyric-word-romanization",
+                    settings::SHOW_WORD_ROMANIZATION,
+                    |p| p.lyrics.show_word_romanization,
+                    |p, visible| p.lyrics.show_word_romanization = visible,
+                    window,
+                    cx,
+                ),
             ],
             cx,
         );
@@ -194,6 +232,7 @@ impl SettingsView {
                     "lyric-align",
                     crate::i18n::text(settings::LYRIC_ALIGNMENT.key),
                     &[
+                        crate::tr!("settings.auto"),
                         crate::tr!("settings.left_aligned"),
                         crate::tr!("settings.center"),
                         crate::tr!("settings.right_aligned"),
@@ -214,7 +253,6 @@ impl SettingsView {
             "settings.display_effects",
             [
                 alignment,
-                unavailable::row("settings.option_auto_lyric_align"),
                 self.toggle(
                     "lyric-scale",
                     settings::LYRIC_SCALE,
@@ -223,8 +261,22 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_bg_always_below"),
-                unavailable::row("settings.option_enable_balanced_wrap"),
+                self.toggle(
+                    "lyric-background-always-below",
+                    settings::BACKGROUND_ALWAYS_BELOW,
+                    |p| p.lyrics.background_always_below,
+                    |p, enabled| p.lyrics.background_always_below = enabled,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "lyric-balanced-wrap",
+                    settings::BALANCED_WRAP,
+                    |p| p.lyrics.balanced_wrap,
+                    |p, enabled| p.lyrics.balanced_wrap = enabled,
+                    window,
+                    cx,
+                ),
                 self.toggle(
                     "main-auto-timing",
                     settings::MAIN_AUTO_TIMING,
@@ -241,9 +293,30 @@ impl SettingsView {
                     window,
                     cx,
                 ),
-                unavailable::row("settings.option_enable_float_animation"),
-                unavailable::row("settings.option_enable_emphasize_effect"),
-                unavailable::row("settings.option_enable_blur"),
+                self.toggle(
+                    "lyric-float-animation",
+                    settings::FLOAT_ANIMATION,
+                    |p| p.lyrics.float_animation,
+                    |p, enabled| p.lyrics.float_animation = enabled,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "lyric-emphasize-effect",
+                    settings::EMPHASIZE_EFFECT,
+                    |p| p.lyrics.emphasize_effect,
+                    |p, enabled| p.lyrics.emphasize_effect = enabled,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "lyric-blur",
+                    settings::ENABLE_BLUR,
+                    |p| p.lyrics.blur,
+                    |p, enabled| p.lyrics.blur = enabled,
+                    window,
+                    cx,
+                ),
                 self.toggle(
                     "lyric-hide",
                     settings::HIDE_PASSED_LINES,
@@ -298,14 +371,70 @@ impl SettingsView {
             ],
             cx,
         );
-        let lyric_content = unavailable::section_with_keys(
+        let resolution_dialog = self.lyric_resolution.clone();
+        let lyric_sources = self.section(
             "settings.group_sources",
+            [
+                self.toggle(
+                    "lyric-prefer-online",
+                    settings::LYRIC_PREFER_ONLINE,
+                    |p| p.lyric_resolution.prefer_online,
+                    |p, enabled| p.lyric_resolution.prefer_online = enabled,
+                    window,
+                    cx,
+                ),
+                self.row(
+                    settings::LYRIC_SOURCE_ORDER,
+                    |_window, _cx| {
+                        crate::controls::ActionButton::labeled(
+                            "configure-lyric-source-order",
+                            crate::tr!("settings.configure"),
+                            32.,
+                        )
+                        .icon(crate::assets::Icon::Sort)
+                        .scaled(self.scale)
+                        .on_click({
+                            let dialog = resolution_dialog.clone();
+                            move |_, window, cx| {
+                                dialog.update(cx, |dialog, cx| {
+                                    dialog.open(lyric_resolution::Page::Sources, window, cx)
+                                });
+                            }
+                        })
+                    },
+                    cx,
+                    window,
+                ),
+                self.row(
+                    settings::LYRIC_FORMAT_ORDER,
+                    |_window, _cx| {
+                        crate::controls::ActionButton::labeled(
+                            "configure-lyric-format-order",
+                            crate::tr!("settings.configure"),
+                            32.,
+                        )
+                        .icon(crate::assets::Icon::ListChecks)
+                        .scaled(self.scale)
+                        .on_click({
+                            let dialog = resolution_dialog.clone();
+                            move |_, window, cx| {
+                                dialog.update(cx, |dialog, cx| {
+                                    dialog.open(lyric_resolution::Page::Formats, window, cx)
+                                });
+                            }
+                        })
+                    },
+                    cx,
+                    window,
+                ),
+            ],
+            cx,
+        );
+        let lyric_content = unavailable::section_with_keys(
+            "settings.group_lyric_content",
             &[
                 "settings.option_lyric_source_preference",
-                "settings.option_smart_prefer_online",
                 "settings.option_prefer_plugin_lyric",
-                "settings.option_lyric_source_order",
-                "settings.option_lyric_format_order",
                 "settings.option_detect_background_lyrics",
                 "settings.option_cjk_transform",
             ],
@@ -345,6 +474,7 @@ impl SettingsView {
             cx,
         );
         vec![
+            lyric_sources,
             lyric_content,
             self.lyric_repository(window, cx),
             lyric_exclude,
@@ -357,6 +487,21 @@ impl SettingsView {
 }
 
 describe_settings! {
+    LYRIC_PREFER_ONLINE = Setting::text(
+        Category::Lyrics,
+        "settings.option_smart_prefer_online",
+        "settings.lyric_prefer_online_help",
+    );
+    LYRIC_SOURCE_ORDER = Setting::text(
+        Category::Lyrics,
+        "settings.option_lyric_source_order",
+        "settings.lyric_source_order_help",
+    );
+    LYRIC_FORMAT_ORDER = Setting::text(
+        Category::Lyrics,
+        "settings.option_lyric_format_order",
+        "settings.lyric_format_order_help",
+    );
     ENABLE_EXCLUSION = Setting::text(Category::Lyrics, "settings.option_enable_exclude_lyrics", "settings.lyric_exclusion_help");
     EXCLUSION_RULES = Setting::text(Category::Lyrics, "settings.option_exclude_lyrics_rules", "settings.lyric_exclusion_rules_help");
     MAIN_AUTO_TIMING = Setting::text(Category::Lyrics, "settings.main_auto_timing", "settings.main_auto_timing_help").with_status(Status::Beta);
@@ -386,6 +531,23 @@ describe_settings! {
         "settings.font_weight_928",
         "settings.lyric_text_weight",
     );
+    LYRIC_BLEND_MODE = Setting::text(Category::Lyrics, "settings.option_lyric_blend_mode", "settings.lyric_blend_help");
+    ENABLE_BLUR = Setting::text(Category::Lyrics, "settings.option_enable_blur", "settings.lyric_blur_help");
+    BALANCED_WRAP = Setting::text(
+        Category::Lyrics,
+        "settings.option_enable_balanced_wrap",
+        "settings.lyric_balanced_wrap_help",
+    );
+    FLOAT_ANIMATION = Setting::text(
+        Category::Lyrics,
+        "settings.option_enable_float_animation",
+        "settings.lyric_float_animation_help",
+    );
+    EMPHASIZE_EFFECT = Setting::text(
+        Category::Lyrics,
+        "settings.option_enable_emphasize_effect",
+        "settings.lyric_emphasize_effect_help",
+    );
     SHOW_TRANSLATION = Setting::text(
         Category::Lyrics,
         "settings.show_translation",
@@ -395,6 +557,21 @@ describe_settings! {
         Category::Lyrics,
         "settings.show_line_romanization",
         "settings.display_romanized_lyrics_for_each_line",
+    );
+    SHOW_RUBY = Setting::text(
+        Category::Lyrics,
+        "settings.option_show_ruby",
+        "settings.lyric_show_ruby_help",
+    );
+    SHOW_WORD_ROMANIZATION = Setting::text(
+        Category::Lyrics,
+        "settings.option_show_word_romanization",
+        "settings.lyric_word_romanization_help",
+    );
+    BACKGROUND_ALWAYS_BELOW = Setting::text(
+        Category::Lyrics,
+        "settings.option_bg_always_below",
+        "settings.lyric_background_below_help",
     );
     LYRIC_ALIGNMENT = Setting::text(
         Category::Lyrics,

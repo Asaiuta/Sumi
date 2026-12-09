@@ -179,7 +179,7 @@ impl Stage {
                 continue;
             }
             let anchor = match row.item.alignment {
-                preferences::LyricAlignment::Left => 24.,
+                preferences::LyricAlignment::Auto | preferences::LyricAlignment::Left => 24.,
                 preferences::LyricAlignment::Center => width / 2.,
                 preferences::LyricAlignment::Right => width - 24.,
             };
@@ -209,7 +209,7 @@ impl Stage {
                     )
             } else {
                 match row.item.alignment {
-                    preferences::LyricAlignment::Left => 0.,
+                    preferences::LyricAlignment::Auto | preferences::LyricAlignment::Left => 0.,
                     preferences::LyricAlignment::Center => (available - row.geometry.width) / 2.,
                     preferences::LyricAlignment::Right => available - row.geometry.width,
                 }

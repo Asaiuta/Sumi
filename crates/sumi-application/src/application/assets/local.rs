@@ -167,19 +167,26 @@ fn read_sidecar_lyrics(path: &str) -> Result<Option<(String, String)>, String> {
             return Ok(Some((content, EXTENSIONS[0].to_owned())));
         }
     }
-    if let Ok(entries) = std::fs::read_dir(parent) {
+    if candidates.iter().any(Option::is_none)
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
         for entry in entries.filter_map(Result::ok) {
-            let candidate = entry.path();
-            let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
+            let name = entry.file_name();
+            let Some((candidate_stem, candidate_extension)) =
+                name.to_str().and_then(|name| name.rsplit_once('.'))
+            else {
                 continue;
             };
-            for (position, extension) in EXTENSIONS.iter().enumerate() {
-                if candidates[position].is_none()
-                    && name.eq_ignore_ascii_case(&format!("{stem}.{extension}"))
-                    && entry.file_type().is_ok_and(|kind| kind.is_file())
-                {
-                    candidates[position] = Some(candidate.clone());
-                }
+            if !candidate_stem.eq_ignore_ascii_case(stem) {
+                continue;
+            }
+            if let Some(position) = EXTENSIONS
+                .iter()
+                .position(|extension| candidate_extension.eq_ignore_ascii_case(extension))
+                && candidates[position].is_none()
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                candidates[position] = Some(parent.join(name));
             }
         }
     }

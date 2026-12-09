@@ -23,7 +23,7 @@ pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
-pub use lyrics::{LyricAlignment, LyricExclusion, LyricStyle};
+pub use lyrics::{LyricAlignment, LyricBlendMode, LyricExclusion, LyricStyle};
 pub use sumi_application::application::assets::LyricResolutionOptions;
 
 // Each persisted field declares its default and its consumer notification in one place.
@@ -211,6 +211,7 @@ impl Preferences {
         self.lyrics.normalize();
         self.fluid_background.normalize();
         self.local_lyrics.normalize();
+        self.lyric_resolution.normalize();
         self.lyric_offsets.normalize();
         self.desktop_lyric.normalize();
         self.sidebar.normalize();

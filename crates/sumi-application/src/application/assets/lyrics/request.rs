@@ -1,11 +1,12 @@
 //! Publication, cancellation and source dependencies of one lyric request.
 use super::CurrentLyrics;
 use crate::application::{AppError, jobs::Cancellation, state::AppState};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
 };
+use tokio::sync::Notify;
 
 #[derive(Clone, Default)]
 enum Dependency {
@@ -48,7 +49,7 @@ struct Request {
     cancel: Cancellation,
     fetch_cancel: Cancellation,
     state: Mutex<RequestState>,
-    changed: Condvar,
+    changed: Notify,
 }
 
 /// Each control belongs to one request and its publications. A local baseline
@@ -62,19 +63,26 @@ impl LyricsRequestControl {
         let _state = self.0.state.lock();
         self.0.cancel.cancel();
         self.0.fetch_cancel.cancel();
-        self.0.changed.notify_all();
+        self.0.changed.notify_waiters();
     }
 
-    /// For background adapters only. Cancellation also wakes the reader.
-    pub fn wait_update(&self, after: u64) -> LyricsUpdate {
-        let mut state = self.0.state.lock();
-        while state.publication.version <= after
-            && !state.publication.finished
-            && !self.is_cancelled()
-        {
-            self.0.changed.wait(&mut state);
+    /// Await a newer publication or terminal state without occupying a thread.
+    pub async fn wait_update(&self, after: u64) -> LyricsUpdate {
+        loop {
+            let changed = self.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.0.state.lock();
+                if state.publication.version > after
+                    || state.publication.finished
+                    || self.is_cancelled()
+                {
+                    return state.publication.clone();
+                }
+            }
+            changed.await;
         }
-        state.publication.clone()
     }
 
     pub(super) fn publish(&self, value: CurrentLyrics, online: bool) {
@@ -89,12 +97,12 @@ impl LyricsRequestControl {
         };
         state.publication.version = state.publication.version.wrapping_add(1);
         state.publication.value = Some(value);
-        self.0.changed.notify_all();
+        self.0.changed.notify_waiters();
     }
 
     pub(super) fn finish(&self) {
         self.0.state.lock().publication.finished = true;
-        self.0.changed.notify_all();
+        self.0.changed.notify_waiters();
     }
 
     pub fn is_cancelled(&self) -> bool {

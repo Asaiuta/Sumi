@@ -273,8 +273,36 @@ impl SettingsView {
         self.section(
             "settings.lyric_repository",
             [
-                unavailable::row("settings.option_enable_online_ttmllyric"),
-                unavailable::row("settings.option_amll_db_server"),
+                self.toggle(
+                    "online-amll-lyrics",
+                    settings::AMLL_ENABLED,
+                    |p| p.lyric_resolution.amll_enabled,
+                    |p, enabled| p.lyric_resolution.amll_enabled = enabled,
+                    window,
+                    cx,
+                ),
+                self.row(
+                    settings::AMLL_SERVER,
+                    |_window, _cx| {
+                        ActionButton::labeled(
+                            "configure-amll-server",
+                            crate::tr!("settings.configure"),
+                            32.,
+                        )
+                        .icon(Icon::Settings2)
+                        .scaled(self.scale)
+                        .on_click({
+                            let dialog = self.lyric_resolution.clone();
+                            move |_, window, cx| {
+                                dialog.update(cx, |dialog, cx| {
+                                    dialog.open(lyric_resolution::Page::AmllServer, window, cx)
+                                });
+                            }
+                        })
+                    },
+                    cx,
+                    window,
+                ),
                 self.toggle(
                     "local-lyric-library",
                     settings::LYRIC_REPOSITORY_ENABLED,
@@ -312,6 +340,17 @@ impl SettingsView {
 }
 
 describe_settings! {
+    AMLL_ENABLED = Setting::text(
+        Category::Lyrics,
+        "settings.option_enable_online_ttmllyric",
+        "settings.amll_enabled_help",
+    )
+    .with_status(Status::Beta);
+    AMLL_SERVER = Setting::text(
+        Category::Lyrics,
+        "settings.option_amll_db_server",
+        "settings.amll_server_description",
+    );
     LYRIC_REPOSITORY_ENABLED = Setting::text(
         Category::Lyrics,
         "settings.lyric_repository_enabled",

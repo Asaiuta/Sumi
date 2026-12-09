@@ -54,11 +54,23 @@ pub(super) fn paint_scale(scale: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Copy)]
+/// Match lyric-dom's row-distance blur: 1.5 px for the nearest inactive row,
+/// increasing to 6 px at three or more rows. The native pass packs half-pixel
+/// increments into the monochrome glyph primitive.
+pub(super) fn blur_radius_half_pixels(row_distance: usize) -> u8 {
+    ((row_distance.min(3) + 1) * 3) as u8
+}
+
+#[derive(Clone, Copy, Default)]
 pub(super) struct Row {
     pub top: f32,
     pub height: f32,
     pub width: f32,
+    /// Main/auxiliary host bounds used to anchor the active lyric. Nested
+    /// background vocals extend `height` but not the reference host anchor.
+    pub anchor_top: f32,
+    pub anchor_height: f32,
+    pub group: usize,
 }
 
 pub(super) struct LineMotion {
@@ -159,19 +171,29 @@ impl LineMotion {
     }
 }
 
-/// The reference aligns the active row's center, including vertical padding.
+/// Center the selected active hosts. Layout owns anchor membership; motion
+/// only translates geometry and excludes nested background vocal height.
 pub(super) fn row_positions(
     rows: &[Row],
-    active: Option<usize>,
+    anchors: impl IntoIterator<Item = usize>,
     anchor_y: f32,
     scroll: f32,
 ) -> Vec<f32> {
-    let row = active.and_then(|i| rows.get(i)).copied().unwrap_or(Row {
-        top: 0.,
-        height: 40.,
-        width: 0.,
-    });
-    let origin = anchor_y - row.height / 2. - row.top - scroll;
+    let bounds = anchors
+        .into_iter()
+        .filter_map(|i| rows.get(i))
+        .map(|row| {
+            if row.anchor_height > 0. {
+                (row.anchor_top, row.anchor_top + row.anchor_height)
+            } else {
+                (row.top, row.top + row.height)
+            }
+        })
+        .reduce(|(top, bottom), (next_top, next_bottom)| {
+            (top.min(next_top), bottom.max(next_bottom))
+        })
+        .unwrap_or((0., 40.));
+    let origin = anchor_y - (bounds.0 + bounds.1) / 2. - scroll;
     rows.iter().map(|row| origin + row.top).collect()
 }
 
@@ -194,11 +216,46 @@ mod tests {
     }
 
     #[test]
+    fn line_blur_matches_reference_row_steps_and_cap() {
+        assert_eq!(
+            (0..6).map(blur_radius_half_pixels).collect::<Vec<_>>(),
+            [3, 6, 9, 12, 12, 12]
+        );
+    }
+
+    #[test]
+    fn active_host_anchor_excludes_nested_background_height() {
+        let rows = [
+            Row {
+                top: 0.,
+                height: 190.,
+                anchor_top: 0.,
+                anchor_height: 100.,
+                group: 0,
+                ..Default::default()
+            },
+            Row {
+                top: 190.,
+                height: 90.,
+                anchor_top: 190.,
+                anchor_height: 70.,
+                group: 1,
+                ..Default::default()
+            },
+        ];
+        let positions = row_positions(&rows, Some(0), 210., 0.);
+        assert_eq!(positions, [160., 350.]);
+        assert!((positions[0] + rows[0].anchor_height / 2. - 210.).abs() < 0.001);
+    }
+
+    #[test]
     fn active_row_center_matches_reference_at_multiple_sizes() {
         let rows = [(0., 73.), (73., 73.), (146., 118.)].map(|(top, height)| Row {
             top,
             height,
             width: 0.,
+            group: (top / 73.) as usize,
+            ..Default::default()
         });
         for height in [504., 664., 944.] {
             let positions = row_positions(&rows, Some(2), height * 0.35, 0.);
@@ -206,6 +263,37 @@ mod tests {
             assert!((positions[1] - positions[0] - 73.).abs() < 0.001);
         }
     }
+    #[test]
+    fn overlapping_speaker_rows_keep_timeline_order_inside_centered_group() {
+        let rows = [
+            Row {
+                top: 0.,
+                height: 80.,
+                width: 100.,
+                group: 0,
+                ..Default::default()
+            },
+            Row {
+                top: 80.,
+                height: 110.,
+                width: 100.,
+                group: 0,
+                ..Default::default()
+            },
+            Row {
+                top: 190.,
+                height: 60.,
+                width: 100.,
+                group: 1,
+                ..Default::default()
+            },
+        ];
+        let positions = row_positions(&rows, [0, 1], 300., 0.);
+        assert!((positions[1] - positions[0] - 80.).abs() < 0.001);
+        assert!((positions[0] + 95. - 300.).abs() < 0.001);
+        assert!((positions[2] - positions[0] - 190.).abs() < 0.001);
+    }
+
     #[test]
     fn cascade_delay_and_retarget_preserve_continuity_and_settle() {
         let mut row = LineMotion::new(300., false, 0.2);

@@ -49,7 +49,7 @@ impl Default for Owner {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Snapshot {
     epoch: u64,
     index: Option<Arc<Index>>,
@@ -358,6 +358,7 @@ impl LocalLyricLibrary {
             check()?;
             if !lines.is_empty() {
                 return Ok(Some(CurrentLyrics {
+                    format: super::LyricFormat::from_extension(extension),
                     lyrics: lines,
                     source: Some(format!("local-override:{extension}")),
                 }));

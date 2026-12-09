@@ -195,6 +195,8 @@ mod tests {
                     translated: Some("翻译".into()),
                     roman: Some("romaji".into()),
                     words: vec![],
+                    speaker: None,
+                    background: vec![],
                 })
                 .collect(),
         );

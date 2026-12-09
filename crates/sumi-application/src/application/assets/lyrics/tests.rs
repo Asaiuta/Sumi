@@ -1,8 +1,23 @@
 use super::*;
-use crate::application::{
-    AppOptions, AppRuntime, assets::LyricResolutionOptions, lyrics::read_embedded_lyric_lines,
-};
+use crate::application::{AppOptions, AppRuntime, lyrics::read_embedded_lyric_lines};
 use std::{path::PathBuf, time::Duration};
+
+fn wait_update(control: &LyricsRequestControl, after: u64) -> super::request::LyricsUpdate {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(control.wait_update(after))
+}
+
+fn ncm_key(id: u64) -> OnlineLyricKey {
+    OnlineLyricKey::Track {
+        id: crate::TrackId::Ncm(id),
+        metadata: None,
+        title: "Same title".into(),
+        artist: Some("Same artist".into()),
+        duration_secs: None,
+    }
+}
 
 struct Fixture {
     owner: Option<AppRuntime>,
@@ -52,9 +67,13 @@ impl Fixture {
             .unwrap();
     }
     fn activate_lrc_with_exact_id(&self) {
+        self.activate_lrc_with_exact_id_and_text("local baseline");
+    }
+
+    fn activate_lrc_with_exact_id_and_text(&self, text: &str) {
         let audio = self.directory.join("exact-local.flac");
         std::fs::write(&audio, b"metadata fixture").unwrap();
-        std::fs::write(audio.with_extension("lrc"), "[00:01.00]local baseline").unwrap();
+        std::fs::write(audio.with_extension("lrc"), format!("[00:01.00]{text}")).unwrap();
         self.activate(audio.to_str().unwrap(), Some(42), None);
     }
 
@@ -92,7 +111,8 @@ impl Fixture {
                 options,
             },
             control,
-            fetch,
+            true,
+            move |key, _, cancel| fetch(key, cancel),
         )
         .unwrap()
     }
@@ -177,7 +197,7 @@ fn first_http_play_uses_persisted_id_and_cache_survives_url_and_audio_path_chang
     f.activate("https://media.example.test/first.flac", Some(42), None);
     let lyrics = f
         .read_with(LyricsRequestControl::default(), |key, _| async move {
-            assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(42)));
+            assert_eq!(key, ncm_key(42));
             Ok(read_embedded_lyric_lines("[00:01.00]exact first play"))
         })
         .blocking_result()
@@ -189,13 +209,13 @@ fn first_http_play_uses_persisted_id_and_cache_survives_url_and_audio_path_chang
     let cached_audio = f.directory.join("42.flac");
     std::fs::write(&cached_audio, b"metadata fixture").unwrap();
     f.activate(cached_audio.to_str().unwrap(), Some(42), None);
-    assert_eq!(f.cached().source.as_deref(), Some("ncm-cache"));
+    assert_eq!(f.cached().source.as_deref(), Some("ncm"));
 
     // Identical display metadata must not select a different song's ID cache.
     f.activate("https://media.example.test/other.flac", Some(43), None);
     let other = f
         .read_with(LyricsRequestControl::default(), |key, _| async move {
-            assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(43)));
+            assert_eq!(key, ncm_key(43));
             Ok(read_embedded_lyric_lines("[00:01.00]different song"))
         })
         .blocking_result()
@@ -282,9 +302,9 @@ fn local_override_sidecar_and_remote_embedded_precede_provider_cache() {
 }
 
 #[test]
-fn exact_id_online_yrc_upgrades_a_local_lrc_baseline_when_enabled() {
+fn exact_id_online_yrc_upgrades_a_matching_local_lrc_baseline_when_enabled() {
     let f = Fixture::new();
-    f.activate_lrc_with_exact_id();
+    f.activate_lrc_with_exact_id_and_text("matching lyric");
     let options = LyricResolutionOptions {
         prefer_online: true,
         ..LyricResolutionOptions::default()
@@ -295,18 +315,89 @@ fn exact_id_online_yrc_upgrades_a_local_lrc_baseline_when_enabled() {
             LyricsRequestControl::default(),
             options,
             |key, _| async move {
-                assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(42)));
+                assert_eq!(key, ncm_key(42));
                 Ok(FetchedLyrics {
-                    lines: read_embedded_lyric_lines("[00:01.00]online YRC"),
+                    lines: read_embedded_lyric_lines("[00:01.00]matching lyric"),
                     format: Some(OnlineLyricFormat::Yrc),
+                    ..FetchedLyrics::default()
                 })
             },
         )
         .blocking_result()
         .unwrap();
 
-    assert_eq!(result.lyrics[0].text, "online YRC");
+    assert_eq!(result.lyrics[0].text, "matching lyric");
     assert_eq!(result.source.as_deref(), Some("ncm"));
+}
+
+#[test]
+fn lyric_upgrade_match_checks_the_entire_text_after_normalization() {
+    let baseline = read_embedded_lyric_lines(
+        "[00:01.00]The city lights are fading softly, while we walk toward the river!\n[00:02.00]And watch the stars begin to shine.",
+    );
+    let same_text_with_formatting = read_embedded_lyric_lines(
+        "[00:01.00] the city lights are fading softly while we walk toward the river\n[00:02.00]and watch the stars begin to shine",
+    );
+    let different_ending = read_embedded_lyric_lines(
+        "[00:01.00]The city lights are fading softly, while we walk toward the river!\n[00:02.00]And watch the stars begin to fall.",
+    );
+
+    assert!(super::lyrics_match(&baseline, &same_text_with_formatting));
+    assert!(!super::lyrics_match(&baseline, &different_ending));
+}
+
+#[test]
+fn higher_priority_online_format_with_mismatched_text_preserves_local_baseline() {
+    let f = Fixture::new();
+    f.activate_lrc_with_exact_id();
+    let options = LyricResolutionOptions {
+        prefer_online: true,
+        ..LyricResolutionOptions::default()
+    };
+
+    let result = f
+        .read_with_options(LyricsRequestControl::default(), options, |_, _| async {
+            Ok(FetchedLyrics {
+                lines: read_embedded_lyric_lines("[00:01.00]different song"),
+                format: Some(OnlineLyricFormat::Yrc),
+                ..FetchedLyrics::default()
+            })
+        })
+        .blocking_result()
+        .unwrap();
+
+    assert_eq!(result.lyrics[0].text, "local baseline");
+    assert_eq!(result.source.as_deref(), Some("lrc"));
+}
+
+#[test]
+fn higher_priority_online_format_with_a_shared_prefix_and_changed_ending_is_rejected() {
+    let f = Fixture::new();
+    let baseline = "The city lights are fading softly while we walk toward the river and watch the stars begin to shine";
+    let candidate = "The city lights are fading softly while we walk toward the river and watch the stars begin to fall";
+    f.activate_lrc_with_exact_id_and_text(baseline);
+    let options = LyricResolutionOptions {
+        prefer_online: true,
+        ..LyricResolutionOptions::default()
+    };
+
+    let result = f
+        .read_with_options(
+            LyricsRequestControl::default(),
+            options,
+            move |_, _| async move {
+                Ok(FetchedLyrics {
+                    lines: read_embedded_lyric_lines(&format!("[00:01.00]{candidate}")),
+                    format: Some(OnlineLyricFormat::Yrc),
+                    ..FetchedLyrics::default()
+                })
+            },
+        )
+        .blocking_result()
+        .unwrap();
+
+    assert_eq!(result.lyrics[0].text, baseline);
+    assert_eq!(result.source.as_deref(), Some("lrc"));
 }
 
 #[test]
@@ -337,6 +428,7 @@ fn changed_format_order_resolves_online_lyrics_again() {
                     Ok(FetchedLyrics {
                         lines: read_embedded_lyric_lines(&format!("[00:01.00]{text}")),
                         format: Some(format),
+                        ..FetchedLyrics::default()
                     })
                 },
             )
@@ -377,6 +469,7 @@ fn equal_online_format_does_not_replace_a_local_baseline() {
             Ok(FetchedLyrics {
                 lines: read_embedded_lyric_lines("[00:01.00]online LRC"),
                 format: Some(OnlineLyricFormat::Lrc),
+                ..FetchedLyrics::default()
             })
         })
         .blocking_result()
@@ -400,6 +493,7 @@ fn lower_ranked_online_format_does_not_replace_a_local_baseline() {
             OnlineLyricFormat::Lys,
             OnlineLyricFormat::Eslrc,
         ],
+        ..LyricResolutionOptions::default()
     };
 
     let result = f
@@ -407,6 +501,7 @@ fn lower_ranked_online_format_does_not_replace_a_local_baseline() {
             Ok(FetchedLyrics {
                 lines: read_embedded_lyric_lines("[00:01.00]online YRC"),
                 format: Some(OnlineLyricFormat::Yrc),
+                ..FetchedLyrics::default()
             })
         })
         .blocking_result()
@@ -463,7 +558,7 @@ fn online_upgrade_never_uses_metadata_matching_for_an_unlinked_local_baseline() 
 }
 
 #[test]
-fn local_metadata_fallback_retains_legacy_cache_but_does_not_pollute_exact_ids() {
+fn local_metadata_cache_does_not_pollute_exact_ids() {
     let f = Fixture::new();
     let audio = f.directory.join("local.flac");
     std::fs::write(&audio, b"metadata fixture").unwrap();
@@ -474,7 +569,8 @@ fn local_metadata_fallback_retains_legacy_cache_but_does_not_pollute_exact_ids()
                 key,
                 OnlineLyricKey::Metadata {
                     title: "Same title".into(),
-                    artist: Some("Same artist".into())
+                    artist: Some("Same artist".into()),
+                    matched_id: None,
                 }
             );
             Ok(read_embedded_lyric_lines("[00:01.00]metadata match"))
@@ -482,16 +578,50 @@ fn local_metadata_fallback_retains_legacy_cache_but_does_not_pollute_exact_ids()
         .blocking_result()
         .unwrap();
     assert_eq!(local.lyrics[0].text, "metadata match");
-    assert_eq!(f.cached().source.as_deref(), Some("ncm-cache"));
+    assert_eq!(f.cached().source.as_deref(), Some("ncm"));
     f.activate("https://media.example.test/exact.flac", Some(42), None);
     let exact = f
         .read_with(LyricsRequestControl::default(), |key, _| async move {
-            assert_eq!(key, OnlineLyricKey::Track(crate::TrackId::Ncm(42)));
+            assert_eq!(key, ncm_key(42));
             Ok(read_embedded_lyric_lines("[00:01.00]exact match"))
         })
         .blocking_result()
         .unwrap();
     assert_eq!(exact.lyrics[0].text, "exact match");
+}
+
+#[test]
+fn local_metadata_cache_reuses_matched_id_when_format_order_changes() {
+    let f = Fixture::new();
+    let audio = f.directory.join("local.flac");
+    std::fs::write(&audio, b"metadata fixture").unwrap();
+    f.activate(audio.to_str().unwrap(), None, None);
+
+    let song_id = crate::TrackId::Ncm(42);
+    let request = |format, expected_id, text| {
+        f.read_with_options(
+            LyricsRequestControl::default(),
+            LyricResolutionOptions {
+                format_order: vec![format],
+                ..LyricResolutionOptions::default()
+            },
+            move |key, _| async move {
+                assert!(matches!(key, OnlineLyricKey::Metadata { matched_id, .. }
+                    if matched_id == expected_id));
+                Ok(ResolvedNcmTrackLyrics {
+                    song_id,
+                    lyrics: read_embedded_lyric_lines(text),
+                    source_format: Some(format),
+                })
+            },
+        )
+        .blocking_result()
+        .unwrap()
+    };
+    let first = request(OnlineLyricFormat::Yrc, None, "[00:01.00]first");
+    assert_eq!(first.lyrics[0].text, "first");
+    let second = request(OnlineLyricFormat::Lrc, Some(song_id), "[00:01.00]second");
+    assert_eq!(second.lyrics[0].text, "second");
 }
 
 #[test]
@@ -612,7 +742,9 @@ fn independent_sources_survive_account_changes_during_local_preparation() {
             options: LyricResolutionOptions::default(),
         },
         &snapshot,
+        &OnlineSelection::from(LyricResolutionOptions::default()),
         &Cancellation::default(),
+        true,
     )
     .unwrap() else {
         panic!("sidecar must stay local")
@@ -639,9 +771,14 @@ fn independent_sources_survive_account_changes_during_local_preparation() {
     f.activate("https://media.example.test/cache.flac", Some(43), None);
     cache::write(
         &state.runtime_paths.cache_dir,
-        &OnlineLyricKey::Track(crate::TrackId::Ncm(43)),
-        &[],
-        &read_embedded_lyric_lines("[00:01]cached"),
+        &ncm_key(43),
+        &OnlineSelection::from(LyricResolutionOptions::default()),
+        &CurrentLyrics {
+            lyrics: read_embedded_lyric_lines("[00:01]cached"),
+            source: Some("ncm:lrc".into()),
+            format: crate::application::lyrics::LyricFormat::Lrc,
+        },
+        None,
     );
     let control = LyricsRequestControl::default();
     assert_eq!(
@@ -678,7 +815,7 @@ fn public_provider_lyrics_survive_an_account_change_while_fetching() {
         let (entered, observed) = std::sync::mpsc::channel();
         let (release, wait) = tokio::sync::oneshot::channel();
         let ticket = f.read_with(control.clone(), move |key, _| async move {
-            assert!(matches!(key, OnlineLyricKey::CatalogTrack { id: found, .. } if found == id));
+            assert!(matches!(key, OnlineLyricKey::Track { id: found, .. } if found == id));
             entered.send(()).unwrap();
             wait.await.unwrap();
             Ok(read_embedded_lyric_lines("[00:01]public lyrics"))
@@ -749,7 +886,8 @@ fn reusing_control_cannot_erase_a_pending_requests_account_dependency() {
             options: LyricResolutionOptions::default(),
         },
         control.clone(),
-        |_, _| async { panic!("a reused control must be rejected before dispatch") },
+        true,
+        |_, _, _| async { panic!("a reused control must be rejected before dispatch") },
     );
     assert!(matches!(duplicate, Err(AppError::InvalidInput(_))));
     assert!(!control.is_current());
@@ -803,6 +941,68 @@ fn cancellation_terminates_held_provider_and_preserves_responsive_transport() {
     drop_observed.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(matches!(ticket.blocking_result(), Err(AppError::Cancelled)));
     assert!(!f.directory.join("cache/online-lyrics").exists());
+}
+
+#[test]
+fn fetched_lyrics_are_visible_while_the_cache_write_waits_for_a_worker() {
+    let f = Fixture::new();
+    f.activate("https://media.example.test/held-cache.flac", Some(42), None);
+    let control = LyricsRequestControl::default();
+    let (entered, provider_entered) = std::sync::mpsc::channel();
+    let (release_provider, wait) = tokio::sync::oneshot::channel();
+    let ticket = f.read_with(control.clone(), move |_, _| async move {
+        entered.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(read_embedded_lyric_lines("[00:01]publish before caching"))
+    });
+    provider_entered
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+
+    let state = f.app.state().unwrap();
+    let (release_workers, held_worker) = crossbeam::channel::unbounded::<()>();
+    let (entered, worker_entered) = std::sync::mpsc::channel();
+    // Occupy the eight blocking threads in the application runtime after preparation.
+    let held: Vec<_> = (0..8)
+        .map(|_| {
+            let entered = entered.clone();
+            let held_worker = held_worker.clone();
+            state
+                .db_jobs
+                .spawn_blocking(move |_| {
+                    entered.send(()).unwrap();
+                    let _ = held_worker.recv();
+                    Ok(())
+                })
+                .unwrap()
+        })
+        .collect();
+    for _ in &held {
+        worker_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    let (sent, updates) = std::sync::mpsc::channel();
+    let observer = std::thread::spawn(move || {
+        let _ = sent.send(wait_update(&control, 0));
+    });
+    release_provider.send(()).unwrap();
+    let update = updates.recv_timeout(Duration::from_secs(2));
+    drop(release_workers);
+    observer.join().unwrap();
+    for job in held {
+        job.blocking_result().unwrap();
+    }
+    let update = update.unwrap();
+    assert!(!update.finished);
+    assert_eq!(
+        update.value.unwrap().lyrics[0].text,
+        "publish before caching"
+    );
+    assert_eq!(
+        ticket.blocking_result().unwrap().lyrics[0].text,
+        "publish before caching"
+    );
+    assert_eq!(f.cached().source.as_deref(), Some("ncm"));
 }
 
 #[test]
@@ -885,7 +1085,8 @@ fn local_metadata_repository_override_replaces_embedded_and_refreshes() {
                 options: LyricResolutionOptions::default(),
             },
             LyricsRequestControl::default(),
-            |_, _| async { panic!("local match must not call provider") },
+            true,
+            |_, _, _| async { panic!("local match must not call provider") },
         )
         .unwrap()
         .blocking_result()
@@ -929,10 +1130,11 @@ fn cold_repository_publishes_sidecar_during_scan_then_prefers_repository() {
             },
         },
         control.clone(),
-        |_, _| async { panic!("local lyrics require no provider") },
+        true,
+        |_, _, _| async { panic!("local lyrics require no provider") },
     )
     .unwrap();
-    let baseline = control.wait_update(0);
+    let baseline = wait_update(&control, 0);
     assert!(!baseline.finished);
     assert_eq!(baseline.value.unwrap().lyrics[0].text, "sidecar");
     release.send(()).unwrap();
@@ -946,7 +1148,7 @@ fn cold_repository_publishes_sidecar_during_scan_then_prefers_repository() {
 #[test]
 fn same_ticket_publishes_baseline_before_held_upgrade_and_finishes_with_new_version() {
     let f = Fixture::new();
-    f.activate_lrc_with_exact_id();
+    f.activate_lrc_with_exact_id_and_text("matching lyric");
     let control = LyricsRequestControl::default();
     let (release, wait) = tokio::sync::oneshot::channel();
     let ticket = f.read_with_options(
@@ -955,20 +1157,25 @@ fn same_ticket_publishes_baseline_before_held_upgrade_and_finishes_with_new_vers
         |_, _| async {
             wait.await.unwrap();
             Ok(FetchedLyrics {
-                lines: read_embedded_lyric_lines("[00:01]upgraded"),
+                lines: read_embedded_lyric_lines("[00:01]matching lyric"),
                 format: Some(OnlineLyricFormat::Yrc),
+                ..FetchedLyrics::default()
             })
         },
     );
-    let baseline = control.wait_update(0);
+    let baseline = wait_update(&control, 0);
     assert!(!baseline.finished);
-    assert_eq!(baseline.value.unwrap().lyrics[0].text, "local baseline");
+    assert_eq!(baseline.value.unwrap().lyrics[0].text, "matching lyric");
     release.send(()).unwrap();
-    assert_eq!(ticket.blocking_result().unwrap().lyrics[0].text, "upgraded");
-    let upgraded = control.wait_update(baseline.version);
+    let result = ticket.blocking_result().unwrap();
+    assert_eq!(result.lyrics[0].text, "matching lyric");
+    assert_eq!(result.source.as_deref(), Some("ncm"));
+    let upgraded = wait_update(&control, baseline.version);
     assert!(upgraded.finished);
     assert!(upgraded.version > baseline.version);
-    assert_eq!(upgraded.value.unwrap().lyrics[0].text, "upgraded");
+    let update = upgraded.value.unwrap();
+    assert_eq!(update.lyrics[0].text, "matching lyric");
+    assert_eq!(update.source.as_deref(), Some("ncm"));
 }
 
 #[test]
@@ -994,13 +1201,13 @@ fn cancellation_wakes_observer_and_drops_held_optional_upgrade() {
             std::future::pending().await
         },
     );
-    let baseline = control.wait_update(0);
+    let baseline = wait_update(&control, 0);
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     control.cancel();
-    assert!(control.wait_update(baseline.version).version >= baseline.version);
+    assert!(wait_update(&control, baseline.version).version >= baseline.version);
     assert!(matches!(ticket.blocking_result(), Err(AppError::Cancelled)));
     assert!(dropped.load(Ordering::Acquire));
-    assert!(control.wait_update(baseline.version).finished);
+    assert!(wait_update(&control, baseline.version).finished);
 }
 
 #[test]
@@ -1017,7 +1224,7 @@ fn account_change_cancels_optional_fetch_and_preserves_independent_baseline() {
             std::future::pending().await
         },
     );
-    let baseline = control.wait_update(0);
+    let baseline = wait_update(&control, 0);
     started.recv_timeout(Duration::from_secs(5)).unwrap();
     f.change_account();
     assert!(!control.invalidate_account());
@@ -1025,7 +1232,7 @@ fn account_change_cancels_optional_fetch_and_preserves_independent_baseline() {
     let result = ticket.blocking_result().unwrap();
     assert_eq!(result.lyrics[0].text, "local baseline");
     assert_eq!(result.source.as_deref(), Some("lrc"));
-    let completed = control.wait_update(baseline.version);
+    let completed = wait_update(&control, baseline.version);
     assert!(completed.finished);
     assert!(control.is_current());
 }

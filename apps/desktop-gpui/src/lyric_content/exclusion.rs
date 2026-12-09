@@ -120,6 +120,8 @@ mod tests {
                     translated: None,
                     roman: None,
                     words: vec![],
+                    speaker: None,
+                    background: vec![],
                 })
                 .collect::<Vec<_>>(),
         );

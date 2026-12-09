@@ -278,38 +278,36 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
     data: &RequestContext,
     title: &str,
     artist: Option<&str>,
+    matched_id: Option<crate::TrackId>,
     format_order: &[crate::application::lyrics::OnlineLyricFormat],
-) -> Result<crate::application::lyrics::ParsedLyricPayload, AppError> {
-    let song_id = match search_ncm_song_for_metadata(data, title, artist, 10).await {
-        Ok(Some(song_id)) => song_id,
-        Ok(None) => {
-            return Ok(crate::application::lyrics::ParsedLyricPayload {
-                lines: Vec::new(),
-                format: None,
-            });
-        }
-        Err(error) => {
-            log::warn!("Online lyric search for '{title}' -> ERROR: {error}");
-            return Ok(crate::application::lyrics::ParsedLyricPayload {
-                lines: Vec::new(),
-                format: None,
-            });
-        }
+) -> Result<Option<ResolvedNcmTrackLyrics>, AppError> {
+    let song_id = match matched_id {
+        Some(id) => id,
+        None => match search_ncm_song_for_metadata(data, title, artist, 10).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                log::warn!("Online lyric search for '{title}' -> ERROR: {error}");
+                return Ok(None);
+            }
+        },
     };
 
     let mut lyric_query = NcmQuery::new().param("id", &song_id.local());
     super::inject_active_ncm_cookie(data, &mut lyric_query);
     match data.client.lyric_new(&lyric_query).await {
         Ok(response) => {
-            crate::application::lyrics::read_lyric_payload(&response.body, format_order)
-                .map_err(AppError::Failed)
+            let parsed = lyrics::read_lyric_payload(&response.body, format_order)
+                .map_err(AppError::Failed)?;
+            Ok(Some(ResolvedNcmTrackLyrics {
+                song_id,
+                lyrics: parsed.lines,
+                source_format: parsed.format,
+            }))
         }
         Err(err) => {
             log::warn!("Online lyric fetch for song {song_id} -> ERROR: {err}");
-            Ok(crate::application::lyrics::ParsedLyricPayload {
-                lines: Vec::new(),
-                format: None,
-            })
+            Ok(None)
         }
     }
 }

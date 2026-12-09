@@ -32,6 +32,7 @@ mod general;
 mod hotkeys;
 mod local_lyrics;
 mod lyric_exclusion;
+mod lyric_resolution;
 mod lyrics;
 mod media_sources;
 mod navigation;
@@ -219,6 +220,7 @@ pub struct SettingsView {
     fonts: Entity<fonts::FontDialog>,
     lyric_repository: Entity<local_lyrics::RepositoryDialog>,
     lyric_rules: Entity<lyric_exclusion::Editor>,
+    lyric_resolution: Entity<lyric_resolution::Dialog>,
     hotkeys: Entity<hotkeys::Hotkeys>,
     data_settings: Entity<general::DataSettings>,
     sources: Entity<crate::media_sources::Sources>,
@@ -298,6 +300,7 @@ impl SettingsView {
         let fonts = cx.new(|cx| fonts::FontDialog::new(window, cx));
         let lyric_repository = cx.new(|cx| local_lyrics::RepositoryDialog::new(client.clone(), cx));
         let lyric_rules = cx.new(|cx| lyric_exclusion::Editor::new(window, cx));
+        let lyric_resolution = cx.new(|cx| lyric_resolution::Dialog::new(window, cx));
         let hotkeys = cx.new(|cx| hotkeys::Hotkeys::new(window, cx));
         let data_settings = cx.new(|cx| general::DataSettings::new(client.services.clone(), cx));
         let ratio = slider::PreferenceSlider::field(
@@ -390,6 +393,7 @@ impl SettingsView {
             fonts,
             lyric_repository,
             lyric_rules,
+            lyric_resolution,
             hotkeys,
             data_settings,
             sources,
@@ -825,7 +829,8 @@ impl Render for SettingsView {
                             && !self.usage.read(cx).confirming()
                             && !self.ai.read(cx).is_open()
                             && !self.lyric_rules.read(cx).is_open()
-                            && !self.lyric_repository.read(cx).is_open(),
+                            && !self.lyric_repository.read(cx).is_open()
+                            && !self.lyric_resolution.read(cx).is_open(),
                     )
                     .focus_handle(self.focus.clone())
                     .request_close(move |_, window, cx| {
@@ -837,6 +842,7 @@ impl Render for SettingsView {
             .child(self.fonts.clone())
             .child(self.lyric_repository.clone())
             .child(self.lyric_rules.clone())
+            .child(self.lyric_resolution.clone())
             .child(self.audio_confirmation(cx))
             .child(self.usage.clone())
             .child(self.data_settings.clone())

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 pub(crate) const MAX_LYRIC_INPUT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_LYRIC_AGENTS: u8 = 8;
 
 mod budget;
 mod parsers;
@@ -10,7 +11,7 @@ pub(crate) mod ttml;
 
 use parsers::{
     parse_ass_lyric_text, parse_eslrc_lyric_text, parse_lys_lyric_text, parse_qrc_lyric_text,
-    parse_srt_lyric_text, parse_timed_lyric_text, parse_ttml_lyric_text, parse_yrc_lyric_text,
+    parse_srt_lyric_text, parse_timed_lyric_text, parse_yrc_lyric_text,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -56,17 +57,78 @@ impl OnlineLyricFormat {
             .position(|candidate| *candidate == self)
             .expect("every supported lyric format has a priority")
     }
+}
 
-    pub(crate) fn from_source(source: &str) -> Option<Self> {
-        let name = source.rsplit(':').next().unwrap_or(source);
-        match name {
-            "yrc" => Some(Self::Yrc),
-            "qrc" | "klyric" => Some(Self::Qrc),
-            "ttml" => Some(Self::Ttml),
-            "lys" => Some(Self::Lys),
-            "eslrc" => Some(Self::Eslrc),
-            "lrc" => Some(Self::Lrc),
-            _ => None,
+/// The parsed format travels with lyrics; provenance strings are display metadata.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricFormat {
+    #[default]
+    Unknown,
+    Yrc,
+    Qrc,
+    Ttml,
+    Lys,
+    Eslrc,
+    Lrc,
+    Srt,
+    Ass,
+    Ssa,
+}
+
+impl LyricFormat {
+    pub(crate) fn from_extension(extension: &str) -> Self {
+        match extension {
+            "yrc" => Self::Yrc,
+            "qrc" => Self::Qrc,
+            "ttml" => Self::Ttml,
+            "lys" => Self::Lys,
+            "eslrc" => Self::Eslrc,
+            "lrc" => Self::Lrc,
+            "srt" => Self::Srt,
+            "ass" => Self::Ass,
+            "ssa" => Self::Ssa,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(crate) fn online(self) -> Option<OnlineLyricFormat> {
+        Some(match self {
+            Self::Yrc => OnlineLyricFormat::Yrc,
+            Self::Qrc => OnlineLyricFormat::Qrc,
+            Self::Ttml => OnlineLyricFormat::Ttml,
+            Self::Lys => OnlineLyricFormat::Lys,
+            Self::Eslrc => OnlineLyricFormat::Eslrc,
+            Self::Lrc => OnlineLyricFormat::Lrc,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Yrc => "YRC",
+            Self::Qrc => "QRC",
+            Self::Ttml => "TTML",
+            Self::Lys => "LYS",
+            Self::Eslrc => "ESLRC",
+            Self::Lrc => "LRC",
+            Self::Srt => "SRT",
+            Self::Ass => "ASS",
+            Self::Ssa => "SSA",
+            Self::Unknown => "LYRIC",
+        }
+    }
+}
+
+impl From<OnlineLyricFormat> for LyricFormat {
+    fn from(format: OnlineLyricFormat) -> Self {
+        match format {
+            OnlineLyricFormat::Yrc => Self::Yrc,
+            OnlineLyricFormat::Qrc => Self::Qrc,
+            OnlineLyricFormat::Ttml => Self::Ttml,
+            OnlineLyricFormat::Lys => Self::Lys,
+            OnlineLyricFormat::Eslrc => Self::Eslrc,
+            OnlineLyricFormat::Lrc => Self::Lrc,
         }
     }
 }
@@ -82,6 +144,21 @@ pub struct LyricWord {
     pub start_time: f64,
     pub end_time: f64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roman: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruby: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LyricSubline {
+    pub time: f64,
+    pub end_time: Option<f64>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<LyricWord>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,12 +170,22 @@ pub struct LyricLine {
     pub roman: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<LyricWord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<LyricSubline>,
 }
 
 pub(crate) fn validate_lyric_lines(lines: &[LyricLine]) -> Result<(), String> {
     let mut budget = Budget::default();
     budget.lines(lines.len())?;
     for line in lines {
+        if line
+            .speaker
+            .is_some_and(|speaker| speaker >= MAX_LYRIC_AGENTS)
+        {
+            return Err("Lyric speaker index exceeds the supported agent limit".into());
+        }
         budget.text(line.text.len())?;
         for text in [line.translated.as_deref(), line.roman.as_deref()]
             .into_iter()
@@ -109,6 +196,35 @@ pub(crate) fn validate_lyric_lines(lines: &[LyricLine]) -> Result<(), String> {
         if let Some(words) = &line.words {
             for word in words {
                 budget.word(word.text.len())?;
+                for text in [word.roman.as_deref(), word.ruby.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    budget.text(text.len())?;
+                }
+            }
+        }
+        for subline in &line.background {
+            if subline
+                .speaker
+                .is_some_and(|speaker| speaker >= MAX_LYRIC_AGENTS)
+            {
+                return Err(
+                    "Background lyric speaker index exceeds the supported agent limit".into(),
+                );
+            }
+            budget.lines(1)?;
+            budget.text(subline.text.len())?;
+            if let Some(words) = &subline.words {
+                for word in words {
+                    budget.word(word.text.len())?;
+                    for text in [word.roman.as_deref(), word.ruby.as_deref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        budget.text(text.len())?;
+                    }
+                }
             }
         }
     }
@@ -151,12 +267,13 @@ pub(crate) fn read_lyric_payload(
         let parsed = match format {
             OnlineLyricFormat::Yrc => parse_yrc_lyric_text(text, &mut budget)?,
             OnlineLyricFormat::Qrc => parse_qrc_lyric_text(text, &mut budget)?,
-            OnlineLyricFormat::Ttml => match parse_ttml_lyric_text(text, &mut budget) {
+            OnlineLyricFormat::Ttml => match ttml::parse(text, &mut budget) {
                 Ok(lines) => lines,
-                Err(error) => {
+                Err(ttml::ParseError::Invalid(error)) => {
                     ttml_error = Some(error);
                     continue;
                 }
+                Err(ttml::ParseError::Budget(error)) => return Err(error.into()),
             },
             OnlineLyricFormat::Lys => parse_lys_lyric_text(text, &mut budget)?,
             OnlineLyricFormat::Eslrc => parse_eslrc_lyric_text(text, &mut budget)?,
@@ -227,7 +344,7 @@ pub fn read_lyric_lines_from_source(lyric: &str, source: &str) -> Result<Vec<Lyr
 fn parse_source(lyric: &str, source: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, String> {
     budget.input(lyric.len())?;
     match source {
-        "ttml" => parse_ttml_lyric_text(lyric, budget),
+        "ttml" => ttml::parse(lyric, budget).map_err(String::from),
         "yrc" => parse_yrc_lyric_text(lyric, budget),
         "qrc" | "klyric" => parse_qrc_lyric_text(lyric, budget),
         "lys" => parse_lys_lyric_text(lyric, budget),
@@ -254,6 +371,8 @@ fn parse_source(lyric: &str, source: &str, budget: &mut Budget) -> Result<Vec<Ly
                     translated: None,
                     roman: None,
                     words: None,
+                    speaker: None,
+                    background: Vec::new(),
                 });
             }
             Ok(lines)
@@ -508,6 +627,22 @@ mod tests {
         .unwrap();
 
         assert_eq!(lines[0].text, "Fallback");
+    }
+
+    #[test]
+    fn ttml_budget_exhaustion_stops_provider_format_fallback() {
+        let ttml = format!(
+            "<tt><body><p begin=\"1s\">{}{}{}</p></body></tt>",
+            "<span>".repeat(12),
+            "lyric ".repeat(120_000),
+            "</span>".repeat(12),
+        );
+        let error = read_lyric_lines_from_payload(&json!({
+            "ttml": {"lyric": ttml},
+            "lrc": {"lyric": "[00:01.00]fallback"},
+        }))
+        .unwrap_err();
+        assert!(error.contains("cumulative text bytes"), "{error}");
     }
 
     #[test]

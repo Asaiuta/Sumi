@@ -26,19 +26,45 @@ impl LyricExclusion {
 #[serde(rename_all = "snake_case")]
 pub enum LyricAlignment {
     #[default]
+    Auto,
     Left,
     Center,
     Right,
 }
 impl LyricAlignment {
-    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Left, Self::Center, Self::Right];
 
     pub fn index(self) -> usize {
         match self {
-            Self::Left => 0,
-            Self::Center => 1,
-            Self::Right => 2,
+            Self::Auto => 0,
+            Self::Left => 1,
+            Self::Center => 2,
+            Self::Right => 3,
         }
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LyricBlendMode {
+    #[default]
+    Normal,
+    Screen,
+    PlusLighter,
+}
+
+impl LyricBlendMode {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Screen, Self::PlusLighter];
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|value| *value == self)
+            .unwrap_or(0)
     }
 
     pub fn from_index(index: usize) -> Option<Self> {
@@ -55,15 +81,16 @@ pub struct LyricStyle {
     pub weight: f32,
     pub translation: bool,
     pub romanization: bool,
+    pub show_ruby: bool,
+    pub show_word_romanization: bool,
+    pub blend_mode: LyricBlendMode,
+    pub blur: bool,
+    pub background_always_below: bool,
     pub scale: bool,
     pub word_highlight: bool,
-    #[serde(default = "default_balanced_wrap")]
     pub balanced_wrap: bool,
-    #[serde(default)]
     pub float_animation: bool,
-    #[serde(default)]
     pub emphasize_effect: bool,
-    #[serde(default)]
     pub auto_timing: bool,
     pub word_fade_width: f32,
     pub hide_played: bool,
@@ -76,10 +103,6 @@ pub struct LyricStyle {
     pub stiffness: f32,
 }
 
-fn default_balanced_wrap() -> bool {
-    true
-}
-
 impl Default for LyricStyle {
     fn default() -> Self {
         Self {
@@ -90,6 +113,11 @@ impl Default for LyricStyle {
             weight: 700.,
             translation: true,
             romanization: true,
+            show_ruby: true,
+            show_word_romanization: true,
+            blend_mode: LyricBlendMode::Normal,
+            blur: false,
+            background_always_below: false,
             scale: true,
             word_highlight: true,
             balanced_wrap: true,
@@ -98,7 +126,7 @@ impl Default for LyricStyle {
             auto_timing: false,
             word_fade_width: 0.5,
             hide_played: false,
-            alignment: LyricAlignment::Left,
+            alignment: LyricAlignment::Auto,
             align_position: 0.35,
             inactive_opacity: 0.2,
             spring_preset: 0,
@@ -172,22 +200,47 @@ mod tests {
     #[test]
     fn lyric_style_defaults_match_reference_effect_defaults() {
         let style = LyricStyle::default();
+        assert!(style.show_ruby);
+        assert!(style.show_word_romanization);
         assert!(style.balanced_wrap);
         assert!(!style.float_animation);
         assert!(!style.emphasize_effect);
     }
 
     #[test]
-    fn lyric_style_deserializes_without_new_effect_fields() {
+    fn lyric_style_does_not_accept_preferences_missing_effect_fields() {
         let mut value = serde_json::to_value(LyricStyle::default()).unwrap();
         let fields = value.as_object_mut().unwrap();
         fields.remove("balanced_wrap");
         fields.remove("float_animation");
         fields.remove("emphasize_effect");
 
-        let style: LyricStyle = serde_json::from_value(value).unwrap();
-        assert!(style.balanced_wrap);
-        assert!(!style.float_animation);
-        assert!(!style.emphasize_effect);
+        assert!(serde_json::from_value::<LyricStyle>(value).is_err());
+    }
+
+    #[test]
+    fn lyric_style_requires_annotation_fields() {
+        let mut value = serde_json::to_value(LyricStyle::default()).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("show_ruby");
+        fields.remove("show_word_romanization");
+
+        assert!(serde_json::from_value::<LyricStyle>(value).is_err());
+    }
+
+    #[test]
+    fn lyric_style_round_trips_annotation_settings() {
+        for show_ruby in [false, true] {
+            for show_word_romanization in [false, true] {
+                let style = LyricStyle {
+                    show_ruby,
+                    show_word_romanization,
+                    ..LyricStyle::default()
+                };
+                let value = serde_json::to_value(style).unwrap();
+                let restored: LyricStyle = serde_json::from_value(value).unwrap();
+                assert!(restored == style);
+            }
+        }
     }
 }

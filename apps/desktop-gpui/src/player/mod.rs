@@ -21,6 +21,7 @@ mod full;
 mod heading;
 mod images;
 mod immersive;
+mod lyric_glyph_effects;
 mod lyric_motion;
 mod lyric_text;
 mod lyrics;

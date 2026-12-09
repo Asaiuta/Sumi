@@ -1,10 +1,11 @@
 //! One current-track lyric pipeline for application clients.
-use super::{CurrentLyrics, CurrentLyricsRequest, local};
+use super::{CurrentLyrics, CurrentLyricsRequest, LyricResolutionOptions, local};
 use crate::application::{
     AppError, AppServices,
+    assets::LyricProvider,
     jobs::{Cancellation, Ticket},
-    lyrics::{LyricLine, OnlineLyricFormat, ParsedLyricPayload},
-    ncm::types::{ResolveNcmTrackLyricsRequest, ResolvedNcmTrackLyrics},
+    lyrics::{LyricLine, OnlineLyricFormat},
+    ncm::types::ResolvedNcmTrackLyrics,
     state::AppState,
 };
 use crate::track_metadata::ProviderTrackMetadata;
@@ -15,6 +16,7 @@ use std::{
 
 mod cache;
 use cache::OnlineLyricKey;
+mod multi;
 
 mod request;
 pub use request::{LyricsRequestControl, LyricsUpdate};
@@ -82,13 +84,30 @@ impl CurrentTrack {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct OnlineSelection {
+    source_order: Vec<LyricProvider>,
+    format_order: Vec<OnlineLyricFormat>,
+    amll_mirror: Option<String>,
+}
+
+impl From<LyricResolutionOptions> for OnlineSelection {
+    fn from(mut options: LyricResolutionOptions) -> Self {
+        options.normalize();
+        Self {
+            source_order: options.source_order,
+            format_order: options.format_order,
+            amll_mirror: options.amll_enabled.then_some(options.amll_db_server),
+        }
+    }
+}
+
 enum PreparedLyrics {
     Ready(CurrentLyrics),
     Online {
         key: OnlineLyricKey,
         fallback: Option<CurrentLyrics>,
         baseline_format: Option<OnlineLyricFormat>,
-        format_order: Vec<OnlineLyricFormat>,
     },
 }
 
@@ -128,6 +147,8 @@ async fn publish(
 struct FetchedLyrics {
     lines: Vec<LyricLine>,
     format: Option<OnlineLyricFormat>,
+    matched_ncm_id: Option<u64>,
+    source: Option<String>,
 }
 
 impl From<Vec<LyricLine>> for FetchedLyrics {
@@ -135,15 +156,8 @@ impl From<Vec<LyricLine>> for FetchedLyrics {
         Self {
             lines,
             format: None,
-        }
-    }
-}
-
-impl From<ParsedLyricPayload> for FetchedLyrics {
-    fn from(payload: ParsedLyricPayload) -> Self {
-        Self {
-            lines: payload.lines,
-            format: payload.format,
+            matched_ncm_id: None,
+            source: None,
         }
     }
 }
@@ -153,7 +167,50 @@ impl From<ResolvedNcmTrackLyrics> for FetchedLyrics {
         Self {
             lines: payload.lyrics,
             format: payload.source_format,
+            matched_ncm_id: payload.song_id.ncm(),
+            source: Some(payload.source_format.map_or_else(
+                || "ncm".into(),
+                |format| format!("ncm:{}", lyric_format_name(format)),
+            )),
         }
+    }
+}
+
+fn lyrics_match(left: &[LyricLine], right: &[LyricLine]) -> bool {
+    fn normalized(lines: &[LyricLine]) -> Option<String> {
+        let mut text = String::new();
+        for line in lines {
+            for character in line.text.chars() {
+                if character.is_alphanumeric() {
+                    for folded in character.to_lowercase() {
+                        text.push(folded);
+                    }
+                }
+                if text.len() > 128 * 1024 {
+                    return None;
+                }
+            }
+        }
+        (!text.is_empty()).then_some(text)
+    }
+    let (Some(left), Some(right)) = (normalized(left), normalized(right)) else {
+        return false;
+    };
+    // Matching only a long common prefix lets truncated lyrics, or a different
+    // song with a shared intro, replace the current baseline. Punctuation,
+    // whitespace and timestamps are already excluded above, so require the
+    // complete normalized lyric text to match before an online format upgrade.
+    left == right
+}
+
+fn lyric_format_name(format: OnlineLyricFormat) -> &'static str {
+    match format {
+        OnlineLyricFormat::Yrc => "yrc",
+        OnlineLyricFormat::Qrc => "qrc",
+        OnlineLyricFormat::Ttml => "ttml",
+        OnlineLyricFormat::Lys => "lys",
+        OnlineLyricFormat::Eslrc => "eslrc",
+        OnlineLyricFormat::Lrc => "lrc",
     }
 }
 
@@ -162,7 +219,9 @@ fn prepare(
     track: &CurrentTrack,
     input: &CurrentLyricsRequest,
     snapshot: &super::library::Snapshot,
+    selection: &OnlineSelection,
     cancel: &Cancellation,
+    allow_online: bool,
 ) -> Result<PreparedLyrics, AppError> {
     cancel.check()?;
     track.check(state)?;
@@ -245,27 +304,25 @@ fn prepare(
                 None => lyrics,
             };
             (!lyrics.is_empty()).then_some(CurrentLyrics {
+                format: super::LyricFormat::from_extension(&source),
                 lyrics,
                 source: Some(source),
             })
         });
         (baseline, remote)
     };
-    if snapshot.is_cold() {
+    if !allow_online || snapshot.is_cold() {
         return Ok(PreparedLyrics::Ready(baseline.unwrap_or_default()));
     }
 
-    let baseline_format = baseline
-        .as_ref()
-        .and_then(|value| value.source.as_deref())
-        .and_then(OnlineLyricFormat::from_source);
+    let baseline_format = baseline.as_ref().and_then(|value| value.format.online());
     let is_upgrade = baseline.is_some();
     if let Some(baseline) = baseline.as_ref()
         && (!input.options.prefer_online
             || baseline_format.is_none()
             || stored_id.is_none()
             || baseline_format
-                .is_some_and(|format| format.priority_in(&input.options.format_order) == 0))
+                .is_some_and(|format| format.priority_in(&selection.format_order) == 0))
     {
         return Ok(PreparedLyrics::Ready(baseline.clone()));
     }
@@ -278,8 +335,7 @@ fn prepare(
         stored_id.or(input.song_id)
     };
     let key = match song_id {
-        Some(song_id) if song_id.ncm().is_some() => Some(OnlineLyricKey::Track(song_id)),
-        Some(song_id) => Some(OnlineLyricKey::CatalogTrack {
+        Some(song_id) => Some(OnlineLyricKey::Track {
             id: song_id,
             metadata: track.provider_metadata.clone(),
             title: title.unwrap_or_default().to_owned(),
@@ -294,27 +350,25 @@ fn prepare(
         }
         None => None,
     };
-    let Some(key) = key else {
+    let Some(mut key) = key else {
         return Ok(PreparedLyrics::Ready(baseline.unwrap_or_default()));
     };
     cancel.check()?;
-    if baseline.is_none()
-        && let Some(lyrics) = cache::read(
-            &state.runtime_paths.cache_dir,
-            &key,
-            &input.options.format_order,
-        )
-    {
-        return Ok(PreparedLyrics::Ready(CurrentLyrics {
-            lyrics,
-            source: Some("ncm-cache".into()),
-        }));
+    if baseline.is_none() {
+        match cache::read(&state.runtime_paths.cache_dir, &key, selection) {
+            Some(cache::CacheHit::Lyrics(value)) => return Ok(PreparedLyrics::Ready(value)),
+            Some(cache::CacheHit::MatchedId(id)) => {
+                if let OnlineLyricKey::Metadata { matched_id, .. } = &mut key {
+                    *matched_id = Some(id);
+                }
+            }
+            None => {}
+        }
     }
     Ok(PreparedLyrics::Online {
         key,
         fallback: baseline,
         baseline_format,
-        format_order: input.options.format_order.clone(),
     })
 }
 
@@ -349,6 +403,25 @@ fn slice_cue_lyrics(
                 word.end_time > word.start_time
             });
         }
+        line.background.retain_mut(|subline| {
+            let subline_end = subline.end_time.or(next_start).unwrap_or(f64::INFINITY);
+            if subline.time >= end || subline_end <= start {
+                return false;
+            }
+            subline.time = (subline.time.max(start) - start).max(0.0);
+            subline.end_time = Some(subline_end.min(end) - start);
+            if let Some(words) = &mut subline.words {
+                words.retain_mut(|word| {
+                    if word.end_time <= start || word.start_time >= end {
+                        return false;
+                    }
+                    word.start_time = (word.start_time.max(start) - start).max(0.0);
+                    word.end_time = (word.end_time.min(end) - start).max(word.start_time);
+                    word.end_time > word.start_time
+                });
+            }
+            true
+        });
         sliced.push(line.clone());
     }
     sliced
@@ -382,7 +455,23 @@ mod cue_tests {
                     start_time: 4.5,
                     end_time: 5.5,
                     text: "word".into(),
+                    roman: None,
+                    ruby: None,
                 }]),
+                speaker: None,
+                background: vec![crate::application::lyrics::LyricSubline {
+                    time: 4.5,
+                    end_time: Some(5.5),
+                    text: "echo".into(),
+                    speaker: Some(1),
+                    words: Some(vec![LyricWord {
+                        start_time: 4.5,
+                        end_time: 5.5,
+                        text: "echo".into(),
+                        roman: None,
+                        ruby: None,
+                    }]),
+                }],
             },
             LyricLine {
                 time: 10.5,
@@ -391,6 +480,8 @@ mod cue_tests {
                 translated: None,
                 roman: None,
                 words: None,
+                speaker: None,
+                background: Vec::new(),
             },
         ];
 
@@ -401,6 +492,10 @@ mod cue_tests {
         assert_eq!(result[0].end_time, Some(5.0));
         let word = &result[0].words.as_ref().unwrap()[0];
         assert_eq!((word.start_time, word.end_time), (0.0, 0.5));
+        let background = &result[0].background[0];
+        assert_eq!((background.time, background.end_time), (0.0, Some(0.5)));
+        let word = &background.words.as_ref().unwrap()[0];
+        assert_eq!((word.start_time, word.end_time), (0.0, 0.5));
     }
 }
 
@@ -410,61 +505,40 @@ pub(super) fn current_lyrics(
     control: LyricsRequestControl,
 ) -> Result<Ticket<CurrentLyrics>, AppError> {
     let provider = services.clone();
-    let format_order = input.options.format_order.clone();
-    resolve_with(services, input, control, move |key, cancel| async move {
-        match key {
-            OnlineLyricKey::Track(song_id) => provider
-                .ncm()
-                .track_lyrics_with_cancellation(
-                    ResolveNcmTrackLyricsRequest {
-                        song_id,
-                        format_order: format_order.clone(),
-                    },
-                    cancel,
-                )?
-                .result()
-                .await
-                .map(FetchedLyrics::from),
-            OnlineLyricKey::CatalogTrack {
-                id,
-                metadata,
-                title,
-                artist,
-                duration_secs,
-            } => provider
-                .catalog()
-                .lyrics(
-                    id,
-                    metadata,
-                    title,
-                    artist,
-                    duration_secs.map(|duration| duration as f64),
-                    cancel,
-                )?
-                .result()
-                .await
-                .map(|lines| FetchedLyrics {
-                    lines,
-                    format: Some(OnlineLyricFormat::Lrc),
-                }),
-            OnlineLyricKey::Metadata { title, artist } => provider
-                .ncm()
-                .lyrics_for_metadata(title, artist, format_order, cancel)?
-                .result()
-                .await
-                .map(FetchedLyrics::from),
-        }
-    })
+    resolve_with(
+        services,
+        input,
+        control,
+        true,
+        move |key, selection, cancel| multi::fetch(provider, key, selection, cancel),
+    )
+}
+
+pub(super) fn current_local_lyrics(
+    services: &AppServices,
+) -> Result<Ticket<CurrentLyrics>, AppError> {
+    resolve_with(
+        services,
+        CurrentLyricsRequest {
+            song_id: None,
+            lyric_dirs: Vec::new(),
+            options: Default::default(),
+        },
+        LyricsRequestControl::default(),
+        false,
+        |_, _, _| async { Ok(FetchedLyrics::default()) },
+    )
 }
 
 fn resolve_with<F, Fut, Output>(
     services: &AppServices,
     input: CurrentLyricsRequest,
     control: LyricsRequestControl,
+    allow_online: bool,
     fetch: F,
 ) -> Result<Ticket<CurrentLyrics>, AppError>
 where
-    F: FnOnce(OnlineLyricKey, Cancellation) -> Fut + Send + 'static,
+    F: FnOnce(OnlineLyricKey, OnlineSelection, Cancellation) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Output, AppError>> + Send + 'static,
     Output: Into<FetchedLyrics> + Send + 'static,
 {
@@ -481,27 +555,35 @@ where
         let track = Arc::new(captured.result().await?);
         let mut fallback_on_conflict = None;
         let mut online_result = false;
+        let mut cache_entry = None;
+        let selection = OnlineSelection::from(input.options.clone());
         let result = async {
             if track.path.is_none() {
                 return Ok(CurrentLyrics::default());
             }
-            let mut snapshot = owned.lyric_library.snapshot(
-                &input.lyric_dirs,
-                &owned.db_jobs,
-                &cancel,
-                &owned.closing,
-            )?;
+            let mut snapshot = if allow_online {
+                owned.lyric_library.snapshot(
+                    &input.lyric_dirs,
+                    &owned.db_jobs,
+                    &cancel,
+                    &owned.closing,
+                )?
+            } else {
+                // Track-local reads leave the desktop's configured lyric index alone.
+                super::library::Snapshot::default()
+            };
             let input = Arc::new(input);
             let prepare_for = async |snapshot: super::library::Snapshot| {
                 let track = track.clone();
                 let state = owned.clone();
                 let cancel = cancel.clone();
                 let input = input.clone();
+                let selection = selection.clone();
                 owned
                     .db_jobs
                     .spawn_blocking(move |closing| {
                         closing.check()?;
-                        prepare(&state, &track, &input, &snapshot, &cancel)
+                        prepare(&state, &track, &input, &snapshot, &selection, &cancel, allow_online)
                     })?
                     .result()
                     .await
@@ -531,17 +613,18 @@ where
                     key,
                     fallback,
                     baseline_format,
-                    format_order,
                 } => {
                     fallback_on_conflict = fallback.clone();
                     if let Some(baseline) = &fallback {
                         publish(&owned, &track, &control, baseline.clone(), false).await?;
                     }
-                    if key.requires_ncm_account() {
+                    if key.requires_ncm_account()
+                        && selection.source_order.contains(&LyricProvider::Ncm)
+                    {
                         control.bind_ncm(&owned)?;
                     }
                     let source = match &key {
-                        OnlineLyricKey::CatalogTrack { id, .. } => id.provider(),
+                        OnlineLyricKey::Track { id, .. } => id.provider(),
                         _ => "ncm",
                     };
                     let fetch_cancel = control.fetch_cancellation();
@@ -552,7 +635,7 @@ where
                         _ = fetch_cancel.cancelled() => {
                             return fallback.ok_or(AppError::Cancelled);
                         },
-                        result = fetch(key.clone(), fetch_cancel.clone()) => result.map(Into::into),
+                        result = fetch(key.clone(), selection.clone(), fetch_cancel.clone()) => result.map(Into::into),
                     };
                     cancel.check()?;
                     track.check(&owned)?;
@@ -575,76 +658,87 @@ where
                     if fetched.lines.is_empty() {
                         return Ok(fallback.unwrap_or_default());
                     }
-                    let cache_state = owned.clone();
-                    let cache_track = track.clone();
-                    let cache_lyrics = fetched.lines.clone();
-                    let cache_order = format_order.clone();
-                    let cache_control = control.clone();
-                    let cached = match owned.db_jobs.spawn_blocking(move |closing| {
-                        closing.check()?;
-                        cache_control.check()?;
-                        cache_track.check(&cache_state)?;
-                        let shared = &cache_state.player_shared;
-                        if let Some(_writer) = shared.cache_writes.try_read() {
-                            cache::write(
-                                &cache_state.runtime_paths.cache_dir,
-                                &key,
-                                &cache_order,
-                                &cache_lyrics,
-                            );
-                        }
-                        Ok(())
-                    }) {
-                        Ok(ticket) => ticket.result().await,
-                        Err(error) => Err(error),
+                    let matched_ncm_id = fetched.matched_ncm_id;
+                    let value = CurrentLyrics {
+                        format: fetched.format.map(Into::into).unwrap_or_default(),
+                        lyrics: fetched.lines,
+                        source: Some(fetched.source.unwrap_or_else(|| source.into())),
                     };
-                    if let Err(error) = cached {
-                        log::warn!("Could not store resolved lyrics: {error}");
-                    }
-                    if let Some(baseline) = fallback {
+                    cache_entry = Some((key, value.clone(), matched_ncm_id));
+                    if let Some(baseline) = fallback.as_ref() {
                         let is_upgrade = baseline_format.zip(fetched.format).is_some_and(
                             |(baseline_format, candidate_format)| {
-                                candidate_format.priority_in(&format_order)
-                                    < baseline_format.priority_in(&format_order)
+                                candidate_format.priority_in(&selection.format_order)
+                                    < baseline_format.priority_in(&selection.format_order)
+                                    && lyrics_match(&baseline.lyrics, &value.lyrics)
                             },
                         );
                         if !is_upgrade {
-                            return Ok(baseline);
+                            return Ok(baseline.clone());
                         }
                     }
                     online_result = true;
-                    Ok(CurrentLyrics {
-                        lyrics: fetched.lines,
-                        source: Some(source.into()),
-                    })
+                    Ok(value)
                 }
             }
         }
         .await;
         let final_state = owned.clone();
-        owned
+        let final_track = track.clone();
+        let final_control = control.clone();
+        let result = owned
             .control
             .submit_wait(move || {
-                cancel.check()?;
-                if !control.is_current() {
+                final_control.cancellation().check()?;
+                if !final_control.is_current() {
                     return Err(AppError::Conflict("Lyric dependency changed".into()));
                 }
-                track.check(&final_state)?;
+                final_track.check(&final_state)?;
                 if let Ok(value) = &result {
-                    if online_result && let Err(error) = control.check() {
+                    if online_result && let Err(error) = final_control.check() {
                         if let Some(baseline) = fallback_on_conflict {
-                            control.publish(baseline.clone(), false);
+                            final_control.publish(baseline.clone(), false);
                             return Ok(baseline);
                         }
                         return Err(error);
                     }
-                    control.publish(value.clone(), online_result);
+                    final_control.publish(value.clone(), online_result);
                 }
                 result
             })
             .await?
             .result()
-            .await
+            .await?;
+        if let Some((key, value, matched_ncm_id)) = cache_entry {
+            let cache_state = owned.clone();
+            let cached = match owned.db_jobs.spawn_blocking(move |closing| {
+                closing.check()?;
+                control.check()?;
+                track.check(&cache_state)?;
+                if let Some(_writer) = cache_state.player_shared.cache_writes.try_read() {
+                    cache::write(
+                        &cache_state.runtime_paths.cache_dir,
+                        &key,
+                        &selection,
+                        &value,
+                        matched_ncm_id,
+                    );
+                }
+                Ok(())
+            }) {
+                Ok(ticket) => tokio::select! {
+                    _ = cancel.cancelled() => Ok(()),
+                    result = ticket.result() => result,
+                },
+                Err(error) => Err(error),
+            };
+            if let Err(error) = cached
+                && !matches!(error, AppError::Cancelled | AppError::Conflict(_))
+            {
+                log::warn!("Could not store resolved lyrics: {error}");
+            }
+        }
+        Ok(result)
     })
 }
 

@@ -131,6 +131,8 @@ fn placeholder(key: Key, text: &str, next: bool, alignment: LyricAlignment) -> I
             translated: None,
             roman: None,
             words: vec![],
+            speaker: None,
+            background: vec![],
         }),
         next,
         placeholder: true,
@@ -173,7 +175,14 @@ fn items(
         }
         return items;
     };
-    let align = |i| style.alignment.for_line(i);
+    let align = |i: usize| match style.alignment {
+        DesktopAlignment::Alternating => match lines[i].speaker {
+            Some(0) => LyricAlignment::Left,
+            Some(1) => LyricAlignment::Right,
+            _ => style.alignment.for_line(i),
+        },
+        explicit => explicit.for_line(i),
+    };
     let item = |i: usize, next| {
         if let Some(old) = previous.iter().find(|item| item.key == Key::Line(i)) {
             return Item {
@@ -267,6 +276,8 @@ mod tests {
             end_time: None,
             roman: None,
             words: vec![],
+            speaker: None,
+            background: vec![],
         }
     }
     #[test]
@@ -302,6 +313,26 @@ mod tests {
                 assert!(shown.iter().all(|item| item.alignment == expected));
             }
         }
+    }
+
+    #[test]
+    fn alternating_desktop_alignment_prefers_ttml_agent_order() {
+        let playback = Playback {
+            duration: 10.,
+            ..Playback::default()
+        };
+        let mut first = line(1., "first", None);
+        first.speaker = Some(0);
+        let mut second = line(2., "second", None);
+        second.speaker = Some(1);
+        let lines = [first, second];
+        let style = DesktopLyric {
+            alignment: DesktopAlignment::Alternating,
+            ..DesktopLyric::default()
+        };
+        let rows = items(&playback, &lines, Some(0), &style, &[]);
+        assert_eq!(rows[0].alignment, LyricAlignment::Left);
+        assert_eq!(rows[1].alignment, LyricAlignment::Right);
     }
 
     #[test]
@@ -448,6 +479,8 @@ mod tests {
             text: "a".into(),
             start_time: 2.,
             end_time: 3.,
+            roman: None,
+            ruby: None,
         };
         assert_eq!(sweep(&word, 2., 1.99), 0.);
         assert!((sweep(&word, 0., 2.) - 0.08 / 1.08).abs() < 0.0001);

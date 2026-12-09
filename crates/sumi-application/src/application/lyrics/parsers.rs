@@ -52,6 +52,8 @@ pub(super) fn parse_timed_lyric_text(
                 translated: None,
                 roman: None,
                 words: None,
+                speaker: None,
+                background: Vec::new(),
             });
         }
     }
@@ -102,6 +104,8 @@ pub(super) fn parse_srt_lyric_text(
             translated: None,
             roman: None,
             words: None,
+            speaker: None,
+            background: Vec::new(),
         });
     }
 
@@ -145,6 +149,8 @@ pub(super) fn parse_ass_lyric_text(
             translated: None,
             roman: None,
             words: None,
+            speaker: None,
+            background: Vec::new(),
         });
     }
 
@@ -173,6 +179,8 @@ pub(super) fn parse_yrc_lyric_text(
             translated: None,
             roman: None,
             words: Some(words),
+            speaker: None,
+            background: Vec::new(),
         });
     }
     Ok(sort_lines(lines))
@@ -200,6 +208,8 @@ pub(super) fn parse_qrc_lyric_text(
             translated: None,
             roman: None,
             words: Some(words),
+            speaker: None,
+            background: Vec::new(),
         });
     }
     Ok(sort_lines(lines))
@@ -234,6 +244,8 @@ pub(super) fn parse_lys_lyric_text(
             translated: None,
             roman: None,
             words: Some(words),
+            speaker: None,
+            background: Vec::new(),
         });
     }
     Ok(sort_lines(lines))
@@ -262,6 +274,8 @@ pub(super) fn parse_eslrc_lyric_text(
                 start_time: current.time,
                 end_time: next.time,
                 text: text.to_string(),
+                roman: None,
+                ruby: None,
             });
         }
         let words = normalize_timed_words(words);
@@ -280,16 +294,11 @@ pub(super) fn parse_eslrc_lyric_text(
             translated: None,
             roman: None,
             words: Some(words),
+            speaker: None,
+            background: Vec::new(),
         });
     }
     Ok(sort_lines(lines))
-}
-
-pub(super) fn parse_ttml_lyric_text(
-    lyric: &str,
-    budget: &mut Budget,
-) -> Result<Vec<LyricLine>, String> {
-    super::ttml::parse(lyric, budget)
 }
 
 fn parse_finite_float(raw: &str) -> Option<f64> {
@@ -420,6 +429,8 @@ fn parse_yrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, St
                     start_time: start_ms / 1000.0,
                     end_time: (start_ms + duration_ms) / 1000.0,
                     text: text.to_string(),
+                    roman: None,
+                    ruby: None,
                 });
             }
         }
@@ -446,6 +457,8 @@ fn parse_qrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, St
                 start_time: start_ms / 1000.0,
                 end_time: (start_ms + duration_ms) / 1000.0,
                 text: text.to_string(),
+                roman: None,
+                ruby: None,
             });
         }
         cursor = close + 1;
@@ -503,15 +516,19 @@ pub(super) fn normalize_timed_words(mut words: Vec<LyricWord>) -> Vec<LyricWord>
     words
 }
 
-pub(super) fn join_words(words: &[LyricWord], budget: &mut Budget) -> Result<String, String> {
+pub(super) fn join_words(
+    words: &[LyricWord],
+    budget: &mut Budget,
+) -> Result<String, super::budget::BudgetExceeded> {
+    use super::budget::BudgetExceeded;
     let bytes = words
         .iter()
         .try_fold(0usize, |bytes, word| bytes.checked_add(word.text.len()))
-        .ok_or("Lyric word text size overflow")?;
+        .ok_or(BudgetExceeded("cumulative text bytes"))?;
     budget.text(
         bytes
             .checked_mul(2)
-            .ok_or("Lyric word text size overflow")?,
+            .ok_or(BudgetExceeded("cumulative text bytes"))?,
     )?;
     Ok(collapse_whitespace(
         &words

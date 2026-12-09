@@ -1,4 +1,13 @@
 //! Shared allocation limits for every lyric format and provider merge.
+#[derive(Debug)]
+pub(super) struct BudgetExceeded(pub &'static str);
+
+impl From<BudgetExceeded> for String {
+    fn from(error: BudgetExceeded) -> Self {
+        format!("Lyric parser exceeds its {} limit", error.0)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     pub input: usize,
@@ -30,23 +39,27 @@ impl Budget {
     pub fn new(limits: Limits) -> Self {
         Self { remaining: limits }
     }
-    pub fn input(&mut self, bytes: usize) -> Result<(), String> {
+    pub fn input(&mut self, bytes: usize) -> Result<(), BudgetExceeded> {
         take(&mut self.remaining.input, bytes, "input bytes")
     }
-    pub fn lines(&mut self, count: usize) -> Result<(), String> {
+    pub fn lines(&mut self, count: usize) -> Result<(), BudgetExceeded> {
         take(&mut self.remaining.lines, count, "output lines")
     }
-    pub fn text(&mut self, bytes: usize) -> Result<(), String> {
+    pub fn text(&mut self, bytes: usize) -> Result<(), BudgetExceeded> {
         take(&mut self.remaining.text, bytes, "cumulative text bytes")
     }
-    pub fn word(&mut self, bytes: usize) -> Result<(), String> {
+    pub fn word(&mut self, bytes: usize) -> Result<(), BudgetExceeded> {
         take(&mut self.remaining.words, 1, "words")?;
         self.text(bytes)
     }
 }
-fn take(remaining: &mut usize, amount: usize, resource: &str) -> Result<(), String> {
+fn take(
+    remaining: &mut usize,
+    amount: usize,
+    resource: &'static str,
+) -> Result<(), BudgetExceeded> {
     *remaining = remaining
         .checked_sub(amount)
-        .ok_or_else(|| format!("Lyric parser exceeds its {resource} limit"))?;
+        .ok_or(BudgetExceeded(resource))?;
     Ok(())
 }
