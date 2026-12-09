@@ -25,7 +25,7 @@ pub(crate) fn spawn_preview_supervisor(
                 let pending = snapshot.apply_status.values().any(|status| {
                     status.state == crate::audio_settings::AudioSettingsApplyState::Pending
                 });
-                let needed = snapshot.active_preview.is_some()
+                let needed = snapshot.has_active_preview
                     || pending
                     || snapshot.apply_status.values().any(|status| {
                         matches!(
@@ -180,7 +180,7 @@ mod tests {
     use crate::application::{AppOptions, AppRuntime};
 
     #[test]
-    fn preview_order_and_latest_subscription_survive_without_http() {
+    fn preview_sequence_and_latest_subscription_survive_without_http() {
         let directory =
             std::env::temp_dir().join(format!("sumi-settings-api-{}", rand::random::<u64>()));
         let (owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
@@ -206,7 +206,7 @@ mod tests {
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert!(cancelled.active_preview.is_none());
+        assert!(!cancelled.has_active_preview);
         assert!(cancelled.state_revision > first.snapshot.state_revision);
         owner.shutdown().unwrap();
         assert!(matches!(settings.snapshot(), Err(AppError::Closing)));

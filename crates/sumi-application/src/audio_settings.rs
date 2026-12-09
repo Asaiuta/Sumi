@@ -39,18 +39,6 @@ pub struct AudioSettingApplyStatus {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ActiveAudioSettingsPreview {
-    pub session_id: String,
-    pub seq: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub volume: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eq_bands: Option<HashMap<String, f64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eq_preamp_db: Option<f64>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct AudioSettingsSnapshot {
     pub revision: u64,
@@ -60,8 +48,7 @@ pub struct AudioSettingsSnapshot {
     pub desired: EngineSettings,
     pub effective: EngineSettings,
     pub apply_status: BTreeMap<String, AudioSettingApplyStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_preview: Option<ActiveAudioSettingsPreview>,
+    pub has_active_preview: bool,
 }
 
 #[derive(Debug)]
@@ -89,19 +76,25 @@ impl std::error::Error for AudioSettingsCommitError {}
 
 #[derive(Debug, Clone)]
 struct VolumePreview {
+    session_id: String,
     seq: u64,
     volume: f32,
-    order: u64,
     updated_at: Instant,
 }
 
 #[derive(Debug, Clone)]
 struct EqPreview {
+    session_id: String,
     seq: u64,
     bands: HashMap<String, f64>,
     preamp_db: f64,
-    order: u64,
     updated_at: Instant,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum PreviewDomain {
+    Volume,
+    Equalizer,
 }
 
 struct CoordinatorState {
@@ -111,10 +104,11 @@ struct CoordinatorState {
     effective: EngineSettings,
     field_revisions: HashMap<SettingField, u64>,
     apply_status: BTreeMap<SettingField, AudioSettingApplyStatus>,
-    volume_previews: HashMap<String, VolumePreview>,
-    eq_previews: HashMap<String, EqPreview>,
-    closed_previews: HashMap<String, Instant>,
-    preview_order: u64,
+    // The native client has one gesture lane per control. A newer gesture
+    // replaces the old one; there is no stack of competing client overlays.
+    volume_preview: Option<VolumePreview>,
+    eq_preview: Option<EqPreview>,
+    closed_previews: HashMap<(PreviewDomain, String), Instant>,
     pending_eq: Option<EngineSettings>,
     eq_in_flight: Option<(u64, EngineSettings)>,
     last_fir_apply: Option<Instant>,
@@ -156,54 +150,13 @@ impl CoordinatorState {
             effective,
             field_revisions,
             apply_status,
-            volume_previews: HashMap::new(),
-            eq_previews: HashMap::new(),
+            volume_preview: None,
+            eq_preview: None,
             closed_previews: HashMap::new(),
-            preview_order: 0,
             pending_eq: None,
             eq_in_flight: None,
             last_fir_apply: None,
         }
-    }
-
-    fn active_preview(&self) -> Option<ActiveAudioSettingsPreview> {
-        let volume = self
-            .volume_previews
-            .iter()
-            .max_by_key(|(_, preview)| preview.order)
-            .map(|(session_id, preview)| {
-                (
-                    preview.order,
-                    ActiveAudioSettingsPreview {
-                        session_id: session_id.clone(),
-                        seq: preview.seq,
-                        volume: Some(preview.volume),
-                        eq_bands: None,
-                        eq_preamp_db: None,
-                    },
-                )
-            });
-        let eq = self
-            .eq_previews
-            .iter()
-            .max_by_key(|(_, preview)| preview.order)
-            .map(|(session_id, preview)| {
-                (
-                    preview.order,
-                    ActiveAudioSettingsPreview {
-                        session_id: session_id.clone(),
-                        seq: preview.seq,
-                        volume: None,
-                        eq_bands: Some(preview.bands.clone()),
-                        eq_preamp_db: Some(preview.preamp_db),
-                    },
-                )
-            });
-        [volume, eq]
-            .into_iter()
-            .flatten()
-            .max_by_key(|(order, _)| *order)
-            .map(|(_, preview)| preview)
     }
 
     fn snapshot(&self) -> AudioSettingsSnapshot {
@@ -217,7 +170,7 @@ impl CoordinatorState {
                 .iter()
                 .map(|(field, status)| (field.as_str().to_string(), status.clone()))
                 .collect(),
-            active_preview: self.active_preview(),
+            has_active_preview: self.volume_preview.is_some() || self.eq_preview.is_some(),
         }
     }
 }
@@ -409,14 +362,31 @@ impl AudioSettingsCoordinator {
         for field in &changed_fields {
             state.field_revisions.insert(*field, revision);
         }
-        let removed_eq_preview = preview_session_id
-            .and_then(|session_id| state.eq_previews.remove(session_id))
-            .is_some();
-        if let Some(session_id) = preview_session_id {
-            state.volume_previews.remove(session_id);
+        let removed_eq_preview = preview_session_id.is_some_and(|session_id| {
             state
-                .closed_previews
-                .insert(session_id.to_string(), Instant::now());
+                .eq_preview
+                .as_ref()
+                .is_some_and(|preview| preview.session_id == session_id)
+        });
+        if removed_eq_preview {
+            close_preview(
+                &mut state,
+                PreviewDomain::Equalizer,
+                preview_session_id.unwrap(),
+            );
+            state.eq_preview = None;
+        }
+        if let Some(session_id) = preview_session_id {
+            if state
+                .volume_preview
+                .as_ref()
+                .is_some_and(|preview| preview.session_id == session_id)
+            {
+                close_preview(&mut state, PreviewDomain::Volume, session_id);
+                state.volume_preview = None;
+            }
+            close_preview(&mut state, PreviewDomain::Equalizer, session_id);
+            close_preview(&mut state, PreviewDomain::Volume, session_id);
         }
 
         // Apply the complete EQ winner exactly once below, after closing the committing overlay.
@@ -480,10 +450,7 @@ impl AudioSettingsCoordinator {
         }
 
         reapply_active_volume_preview(&mut state, player);
-        if (expired
-            || removed_eq_preview
-            || eq_configuration_changed
-            || !state.eq_previews.is_empty())
+        if (expired || removed_eq_preview || eq_configuration_changed || state.eq_preview.is_some())
             && let Err(error) = reapply_active_eq_preview(&mut state, player)
         {
             log::error!(
@@ -522,24 +489,25 @@ impl AudioSettingsCoordinator {
 
         let mut state = self.mutation();
         expire_previews_locked(&mut state, player, self.preview_ttl);
-        if state.closed_previews.contains_key(session_id) {
+        if preview_is_closed(&state, PreviewDomain::Volume, session_id) {
             return Ok((false, state.snapshot()));
         }
-        if preview_sequence_is_stale(&state, session_id, seq) {
+        if preview_sequence_is_stale(&state, PreviewDomain::Volume, session_id, seq) {
             return Ok((false, state.snapshot()));
         }
 
-        state.preview_order = state.preview_order.saturating_add(1);
-        let order = state.preview_order;
-        state.volume_previews.insert(
-            session_id.to_string(),
-            VolumePreview {
-                seq,
-                volume,
-                order,
-                updated_at: Instant::now(),
-            },
-        );
+        let now = Instant::now();
+        if let Some(replaced) = state.volume_preview.take()
+            && replaced.session_id != session_id
+        {
+            close_preview(&mut state, PreviewDomain::Volume, &replaced.session_id);
+        }
+        state.volume_preview = Some(VolumePreview {
+            session_id: session_id.to_string(),
+            seq,
+            volume,
+            updated_at: now,
+        });
         state.effective.volume = volume;
         player.set_volume(volume as f64);
         state.state_revision = state.state_revision.saturating_add(1);
@@ -567,27 +535,28 @@ impl AudioSettingsCoordinator {
         )?;
         let mut state = self.mutation();
         expire_previews_locked(&mut state, player, self.preview_ttl);
-        if state.closed_previews.contains_key(session_id)
-            || preview_sequence_is_stale(&state, session_id, seq)
+        if preview_is_closed(&state, PreviewDomain::Equalizer, session_id)
+            || preview_sequence_is_stale(&state, PreviewDomain::Equalizer, session_id, seq)
         {
             return Ok((false, state.snapshot()));
         }
-        state.preview_order = state.preview_order.saturating_add(1);
-        let order = state.preview_order;
-        state.eq_previews.insert(
-            session_id.to_string(),
-            EqPreview {
-                seq,
-                bands: crate::config::EQ_BAND_KEYS
-                    .into_iter()
-                    .zip(bands)
-                    .map(|(key, gain)| (key.to_string(), gain))
-                    .collect(),
-                preamp_db,
-                order,
-                updated_at: Instant::now(),
-            },
-        );
+        let now = Instant::now();
+        if let Some(replaced) = state.eq_preview.take()
+            && replaced.session_id != session_id
+        {
+            close_preview(&mut state, PreviewDomain::Equalizer, &replaced.session_id);
+        }
+        state.eq_preview = Some(EqPreview {
+            session_id: session_id.to_string(),
+            seq,
+            bands: crate::config::EQ_BAND_KEYS
+                .into_iter()
+                .zip(bands)
+                .map(|(key, gain)| (key.to_string(), gain))
+                .collect(),
+            preamp_db,
+            updated_at: now,
+        });
         let target = active_eq_settings(&state);
         let result = apply_eq_target(&mut state, player, target, false);
         state.state_revision = state.state_revision.saturating_add(1);
@@ -603,12 +572,34 @@ impl AudioSettingsCoordinator {
         validate_preview_session_id(session_id)?;
         let mut state = self.mutation();
         expire_previews_locked(&mut state, player, self.preview_ttl);
-        let removed_volume = state.volume_previews.remove(session_id).is_some();
-        let removed_eq = state.eq_previews.remove(session_id).is_some();
+        let removed_volume = state
+            .volume_preview
+            .as_ref()
+            .is_some_and(|preview| preview.session_id == session_id);
+        if removed_volume {
+            state.volume_preview = None;
+        }
+        let removed_eq = state
+            .eq_preview
+            .as_ref()
+            .is_some_and(|preview| preview.session_id == session_id);
+        if removed_eq {
+            state.eq_preview = None;
+        }
         let closed_changed = state
             .closed_previews
-            .insert(session_id.to_string(), Instant::now())
-            .is_none();
+            .insert(
+                (PreviewDomain::Volume, session_id.to_string()),
+                Instant::now(),
+            )
+            .is_none()
+            | state
+                .closed_previews
+                .insert(
+                    (PreviewDomain::Equalizer, session_id.to_string()),
+                    Instant::now(),
+                )
+                .is_none();
         if removed_volume {
             reapply_active_volume_preview(&mut state, player);
         }
@@ -641,15 +632,34 @@ impl AudioSettingsCoordinator {
     }
 }
 
-fn preview_sequence_is_stale(state: &CoordinatorState, session_id: &str, seq: u64) -> bool {
+fn preview_sequence_is_stale(
+    state: &CoordinatorState,
+    domain: PreviewDomain,
+    session_id: &str,
+    seq: u64,
+) -> bool {
+    match domain {
+        PreviewDomain::Volume => state
+            .volume_preview
+            .as_ref()
+            .is_some_and(|preview| preview.session_id == session_id && seq <= preview.seq),
+        PreviewDomain::Equalizer => state
+            .eq_preview
+            .as_ref()
+            .is_some_and(|preview| preview.session_id == session_id && seq <= preview.seq),
+    }
+}
+
+fn preview_is_closed(state: &CoordinatorState, domain: PreviewDomain, session_id: &str) -> bool {
     state
-        .volume_previews
-        .get(session_id)
-        .is_some_and(|preview| seq <= preview.seq)
-        || state
-            .eq_previews
-            .get(session_id)
-            .is_some_and(|preview| seq <= preview.seq)
+        .closed_previews
+        .contains_key(&(domain, session_id.to_string()))
+}
+
+fn close_preview(state: &mut CoordinatorState, domain: PreviewDomain, session_id: &str) {
+    state
+        .closed_previews
+        .insert((domain, session_id.to_string()), Instant::now());
 }
 
 fn validate_preview_session_id(session_id: &str) -> Result<(), String> {
@@ -738,31 +748,37 @@ fn expire_previews_locked_inner(
     restore_eq: bool,
 ) -> bool {
     let now = Instant::now();
-    let expired_volume_sessions: Vec<String> = state
-        .volume_previews
-        .iter()
-        .filter(|(_, preview)| now.duration_since(preview.updated_at) >= preview_ttl)
-        .map(|(session_id, _)| session_id.clone())
-        .collect();
-    let expired_eq_sessions: Vec<String> = state
-        .eq_previews
-        .iter()
-        .filter(|(_, preview)| now.duration_since(preview.updated_at) >= preview_ttl)
-        .map(|(session_id, _)| session_id.clone())
-        .collect();
-    for session_id in &expired_volume_sessions {
-        state.volume_previews.remove(session_id);
-        state.closed_previews.insert(session_id.clone(), now);
+    let expired_volume_session = state
+        .volume_preview
+        .as_ref()
+        .filter(|preview| now.duration_since(preview.updated_at) >= preview_ttl)
+        .map(|preview| preview.session_id.clone());
+    let expired_eq_session = state
+        .eq_preview
+        .as_ref()
+        .filter(|preview| now.duration_since(preview.updated_at) >= preview_ttl)
+        .map(|preview| preview.session_id.clone());
+    let volume_changed = expired_volume_session.is_some();
+    let eq_changed = expired_eq_session.is_some();
+    if volume_changed {
+        state.volume_preview = None;
     }
-    for session_id in &expired_eq_sessions {
-        state.eq_previews.remove(session_id);
-        state.closed_previews.insert(session_id.clone(), now);
+    if eq_changed {
+        state.eq_preview = None;
+    }
+    if let Some(session_id) = &expired_volume_session {
+        state
+            .closed_previews
+            .insert((PreviewDomain::Volume, session_id.clone()), now);
+    }
+    if let Some(session_id) = &expired_eq_session {
+        state
+            .closed_previews
+            .insert((PreviewDomain::Equalizer, session_id.clone()), now);
     }
     state
         .closed_previews
         .retain(|_, closed_at| now.duration_since(*closed_at) < CLOSED_PREVIEW_TTL);
-    let volume_changed = !expired_volume_sessions.is_empty();
-    let eq_changed = !expired_eq_sessions.is_empty();
     if volume_changed {
         reapply_active_volume_preview(state, player);
     }
@@ -780,9 +796,8 @@ fn expire_previews_locked_inner(
 
 fn reapply_active_volume_preview(state: &mut CoordinatorState, player: &mut AudioPlayer) {
     let volume = state
-        .volume_previews
-        .values()
-        .max_by_key(|preview| preview.order)
+        .volume_preview
+        .as_ref()
         .map(|preview| preview.volume)
         .unwrap_or(state.desired.volume);
     state.effective.volume = volume;
@@ -791,11 +806,7 @@ fn reapply_active_volume_preview(state: &mut CoordinatorState, player: &mut Audi
 
 fn active_eq_settings(state: &CoordinatorState) -> EngineSettings {
     let mut settings = state.desired.clone();
-    if let Some(preview) = state
-        .eq_previews
-        .values()
-        .max_by_key(|preview| preview.order)
-    {
+    if let Some(preview) = state.eq_preview.as_ref() {
         settings.eq_bands = Some(preview.bands.clone());
         settings.eq_preamp_db = preview.preamp_db;
     }
@@ -1140,16 +1151,13 @@ mod tests {
         assert!(updates.has_changed().unwrap());
         let preview = updates.borrow_and_update().clone();
         assert!(preview.state_revision > initial);
-        assert_eq!(
-            preview.active_preview.as_ref().unwrap().session_id,
-            "cancel"
-        );
+        assert!(preview.has_active_preview);
         coordinator
             .cancel_preview(player.get_mut(), "cancel")
             .unwrap();
         assert!(updates.has_changed().unwrap());
         let cancelled = updates.borrow_and_update().clone();
-        assert!(cancelled.active_preview.is_none());
+        assert!(!cancelled.has_active_preview);
         coordinator
             .preview_volume(player.get_mut(), "expire", 1, 0.3)
             .unwrap();
@@ -1157,8 +1165,8 @@ mod tests {
         coordinator
             .state
             .lock()
-            .volume_previews
-            .get_mut("expire")
+            .volume_preview
+            .as_mut()
             .unwrap()
             .updated_at = Instant::now() - Duration::from_secs(61);
         assert!(coordinator.expire_previews(player.get_mut()));
@@ -1166,7 +1174,7 @@ mod tests {
         let expired = updates.borrow_and_update().clone();
         assert!(expired.state_revision > cancelled.state_revision);
         assert_eq!(expired.effective.volume, expired.desired.volume);
-        assert!(expired.active_preview.is_none());
+        assert!(!expired.has_active_preview);
         coordinator
             .commit(
                 &player,
@@ -1299,28 +1307,64 @@ mod tests {
     }
 
     #[test]
-    fn complete_eq_preview_cancel_and_expiry_restore_other_session_then_desired() {
+    fn newer_volume_gesture_replaces_old_and_old_cannot_restore_it() {
+        let (path, coordinator, mut player) = fixture("volume-winners");
+        coordinator
+            .preview_volume(player.get_mut(), "old", 1, 0.2)
+            .unwrap();
+        coordinator
+            .preview_volume(player.get_mut(), "new", 1, 0.4)
+            .unwrap();
+        assert!((coordinator.snapshot().effective.volume - 0.4).abs() < f32::EPSILON);
+
+        let cancelled_old = coordinator.cancel_preview(player.get_mut(), "old").unwrap();
+        assert!((cancelled_old.effective.volume - 0.4).abs() < f32::EPSILON);
+        let (accepted, delayed_old) = coordinator
+            .preview_volume(player.get_mut(), "old", 2, 0.9)
+            .unwrap();
+        assert!(!accepted);
+        assert!((delayed_old.effective.volume - 0.4).abs() < f32::EPSILON);
+
+        let restored = coordinator.cancel_preview(player.get_mut(), "new").unwrap();
+        assert!((restored.effective.volume - restored.desired.volume).abs() < f32::EPSILON);
+        cleanup_settings_file(&path);
+    }
+
+    #[test]
+    fn newer_eq_gesture_replaces_old_and_stale_gesture_cannot_restore_it() {
         let (path, coordinator, mut player) = fixture("eq-winners");
         coordinator
             .preview_equalizer(player.get_mut(), "a", 1, [2.0; 10], 3.0)
             .unwrap();
         coordinator
-            .preview_equalizer(player.get_mut(), "b", 2, [4.0; 10], 6.0)
+            .preview_equalizer(player.get_mut(), "b", 1, [4.0; 10], 6.0)
             .unwrap();
-        let restored = coordinator.cancel_preview(player.get_mut(), "b").unwrap();
-        assert_eq!(restored.effective.eq_preamp_db, 3.0);
-        assert_eq!(restored.effective.eq_bands.as_ref().unwrap()["31"], 2.0);
+        let current = coordinator.snapshot();
+        assert_eq!(current.effective.eq_preamp_db, 6.0);
+        assert_eq!(current.effective.eq_bands.as_ref().unwrap()["31"], 4.0);
+        let unchanged = coordinator.cancel_preview(player.get_mut(), "a").unwrap();
+        assert_eq!(unchanged.effective.eq_preamp_db, 6.0);
+        assert_eq!(unchanged.effective.eq_bands.as_ref().unwrap()["31"], 4.0);
         assert!(
             !coordinator
-                .preview_equalizer(player.get_mut(), "b", 3, [8.0; 10], 9.0)
+                .preview_equalizer(player.get_mut(), "a", 2, [8.0; 10], 9.0)
                 .unwrap()
                 .0
         );
+        let restored = coordinator.cancel_preview(player.get_mut(), "b").unwrap();
+        assert_eq!(
+            restored.effective.eq_preamp_db,
+            restored.desired.eq_preamp_db
+        );
+        assert_eq!(restored.effective.eq_bands, restored.desired.eq_bands);
+        coordinator
+            .preview_equalizer(player.get_mut(), "c", 1, [7.0; 10], 5.0)
+            .unwrap();
         coordinator
             .state
             .lock()
-            .eq_previews
-            .get_mut("a")
+            .eq_preview
+            .as_mut()
             .unwrap()
             .updated_at = Instant::now() - DEFAULT_PREVIEW_TTL;
         assert!(coordinator.expire_previews(player.get_mut()));
@@ -1329,7 +1373,7 @@ mod tests {
         assert_eq!(expired.effective.eq_bands, expired.desired.eq_bands);
         assert!(
             !coordinator
-                .preview_equalizer(player.get_mut(), "a", 2, [9.0; 10], 9.0)
+                .preview_equalizer(player.get_mut(), "c", 2, [9.0; 10], 9.0)
                 .unwrap()
                 .0
         );
@@ -1586,7 +1630,7 @@ mod tests {
 
         assert!(coordinator.expire_previews(player.get_mut()));
         let snapshot = coordinator.snapshot();
-        assert!(snapshot.active_preview.is_none());
+        assert!(!snapshot.has_active_preview);
         assert!((snapshot.effective.volume - snapshot.desired.volume).abs() < f32::EPSILON);
         let (accepted, late) = coordinator
             .preview_volume(player.get_mut(), "playerbar", 2, 0.9)

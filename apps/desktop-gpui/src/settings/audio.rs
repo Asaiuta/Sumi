@@ -132,7 +132,7 @@ mod tests {
                 desired: defaults.clone(),
                 effective: defaults,
                 apply_status: Default::default(),
-                active_preview: None,
+                has_active_preview: false,
             },
         };
         for change in [
