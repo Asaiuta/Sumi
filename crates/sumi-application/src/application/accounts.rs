@@ -326,7 +326,7 @@ fn guard_pending_foreign_online_entry(
     prospective_user: Option<i64>,
 ) -> Result<(), AppError> {
     let shared = &state.player_shared;
-    super::playback::load::release_armed_manual_promote(shared);
+    shared.release_armed_manual_promote();
     let prospective_user = prospective_user.and_then(|user| u64::try_from(user).ok());
     let pending_entry_id = shared.pending_queue_entry_id();
     let Some(pending_entry_id) = pending_entry_id else {

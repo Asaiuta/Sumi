@@ -77,8 +77,6 @@ pub struct AppState {
 /// Audio analysis data and its owned workers. Library scheduling, task history,
 /// and unrelated services have separate owners on AppState.
 pub(crate) struct AnalysisState {
-    pub(crate) automix_cache:
-        Mutex<HashMap<super::analysis::automix::AutomixCacheKey, audio_automix::AutomixAnalysis>>,
     pub(crate) background_jobs: super::jobs::Jobs,
     pub(crate) loudness_db: Option<Arc<LoudnessDatabase>>,
     pub(crate) runtime: Arc<AnalysisRuntime>,

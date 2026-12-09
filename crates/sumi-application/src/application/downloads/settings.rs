@@ -76,7 +76,7 @@ mod tests {
         assert!(saved.write_lrc);
         assert_eq!(saved.quality, QualityPreference::Hires);
         assert!(!saved.enabled);
-        let file = dir.join(audio_runtime_paths::FILE_DOWNLOAD_SETTINGS);
+        let file = dir.join(crate::runtime::FILE_DOWNLOAD_SETTINGS);
         let mut persisted = saved.clone();
         persisted.resolved_dir = None;
         assert_eq!(

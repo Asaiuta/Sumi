@@ -1,5 +1,5 @@
 //! Account-bound typed provider operations. Upstream JSON stops at the parser.
-use super::lyrics::{OnlineLyricFormat, ParsedLyricPayload};
+use super::lyrics::OnlineLyricFormat;
 use super::{AppError, AppServices, changes::Domain, jobs::Ticket};
 use std::{
     future::Future,
@@ -410,15 +410,17 @@ impl NcmService {
         &self,
         title: String,
         artist: Option<String>,
+        matched_id: Option<crate::TrackId>,
         format_order: Vec<OnlineLyricFormat>,
         cancel: super::jobs::Cancellation,
-    ) -> Result<Ticket<ParsedLyricPayload>, AppError> {
+    ) -> Result<Ticket<Option<ResolvedNcmTrackLyrics>>, AppError> {
         self.0
             .perform_cancellable(cancel, move |context| async move {
                 resolution::fetch_online_lyrics_for_metadata(
                     &context,
                     &title,
                     artist.as_deref(),
+                    matched_id,
                     &format_order,
                 )
                 .await

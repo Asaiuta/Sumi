@@ -5,15 +5,14 @@ use super::{
     jobs::Jobs,
     state::{AnalysisState, AppState, NcmScrobbleState, OnlineDomainState, PlaybackDomainState},
 };
+use crate::runtime::FILE_ONLINE_SETTINGS;
 use crate::{
     app_database::AppDatabase, audio_settings::AudioSettingsCoordinator, config::EngineSettings,
     loudness_db::LoudnessDatabase, player::AudioPlayer, runtime::RuntimePaths,
     settings::SharedSettingsManager, webdav::WebDavConfig,
 };
-use audio_runtime_paths::FILE_ONLINE_SETTINGS;
 use parking_lot::Mutex;
 use std::{
-    collections::HashMap,
     sync::{Arc, atomic::AtomicU64},
 };
 
@@ -143,7 +142,6 @@ pub(crate) fn create_state(
             background_jobs: Jobs::new(tokio::runtime::Handle::current(), analysis_parallelism),
             loudness_db,
             runtime: Arc::new(analysis_runtime),
-            automix_cache: Mutex::new(HashMap::new()),
         },
         analysis_tasks,
         library_scans: super::analysis::library_scheduler::LibraryScans::new(
@@ -189,7 +187,7 @@ pub(crate) fn create_state(
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir
-                .join(audio_runtime_paths::FILE_DOWNLOAD_SETTINGS),
+                .join(crate::runtime::FILE_DOWNLOAD_SETTINGS),
         ),
         library_watch: super::library_watch::WatchState::load(&runtime_paths.app_data_dir),
         runtime_paths: runtime_paths.clone(),
