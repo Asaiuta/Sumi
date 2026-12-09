@@ -3,12 +3,12 @@
 use crate::assets::Icon;
 use crate::updates::{self, Updates};
 use anyhow::{Context, Result, ensure};
+use async_channel::Sender;
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
     },
 };
 use sumi_application::{
@@ -42,7 +42,7 @@ struct State {
 #[derive(Clone)]
 pub struct OnlineLikes {
     state: Arc<Mutex<State>>,
-    wake: SyncSender<()>,
+    wake: Sender<()>,
     updates: Updates,
 }
 impl OnlineLikes {
@@ -52,9 +52,9 @@ impl OnlineLikes {
         updates: Updates,
         stop: Arc<AtomicBool>,
         feedback: crate::feedback::Inbox,
-    ) -> Result<Self> {
+    ) -> Self {
         let state = Arc::new(Mutex::new(State::default()));
-        let (wake, receiver) = mpsc::sync_channel(1);
+        let (wake, receiver) = async_channel::bounded(1);
         let worker = state.clone();
         let events = updates.clone();
         let close_wake = wake.clone();
@@ -63,66 +63,67 @@ impl OnlineLikes {
             close_stop.store(true, Ordering::Release);
             let _ = close_wake.try_send(());
         });
-        workers
-            .spawn("sumi-online-likes", move || {
-                while receiver.recv().is_ok() {
-                    while !stop.load(Ordering::Acquire) {
-                        let (job, previous) = {
-                            let Ok(mut state) = worker.lock() else {
-                                return;
-                            };
-                            let Some(job) = state.pending.pop_front() else {
-                                break;
-                            };
-                            (job, state.snapshot.clone())
-                        };
-                        let Some(user) = previous.user else {
-                            continue;
-                        };
-                        let result = run(&app, user, &previous, job);
+        workers.spawn_task(async move {
+            while receiver.recv().await.is_ok() {
+                while !stop.load(Ordering::Acquire) {
+                    let (job, previous) = {
                         let Ok(mut state) = worker.lock() else {
                             return;
                         };
-                        if state.snapshot.account_revision != previous.account_revision
-                            || state.snapshot.user != Some(user)
-                        {
-                            continue;
-                        }
-                        match result {
-                            Ok(likes) => {
-                                if previous.ready
-                                    && previous.members == likes.members
-                                    && previous.ordered == likes.ordered
-                                {
-                                    continue;
-                                }
-                                state.snapshot = Arc::new(Snapshot {
-                                    user: Some(user),
-                                    members: likes.members,
-                                    ordered: likes.ordered,
-                                    ready: true,
-                                    revision: previous.revision + 1,
-                                    account_revision: previous.account_revision,
-                                })
-                            }
-                            Err(error) => {
-                                feedback.report(crate::i18n::error(&error));
-                            }
-                        }
-                        drop(state);
-                        events.publish(updates::LIKES);
-                    }
+                        let Some(job) = state.pending.pop_front() else {
+                            break;
+                        };
+                        (job, state.snapshot.clone())
+                    };
+                    let Some(user) = previous.user else {
+                        continue;
+                    };
+                    let result = run(&app, user, &previous, job).await;
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
+                    let Ok(mut state) = worker.lock() else {
+                        return;
+                    };
+                    if state.snapshot.account_revision != previous.account_revision
+                        || state.snapshot.user != Some(user)
+                    {
+                        continue;
+                    }
+                    match result {
+                        Ok(likes) => {
+                            if previous.ready
+                                && previous.members == likes.members
+                                && previous.ordered == likes.ordered
+                            {
+                                continue;
+                            }
+                            state.snapshot = Arc::new(Snapshot {
+                                user: Some(user),
+                                members: likes.members,
+                                ordered: likes.ordered,
+                                ready: true,
+                                revision: previous.revision + 1,
+                                account_revision: previous.account_revision,
+                            })
+                        }
+                        Err(error) => {
+                            feedback.report(crate::i18n::error(&error));
+                        }
+                    }
+                    drop(state);
+                    events.publish(updates::LIKES);
                 }
-            })
-            .context("Start online likes worker")?;
-        Ok(Self {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+        });
+        Self {
             state,
             wake,
             updates,
-        })
+        }
     }
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.state
@@ -186,13 +187,10 @@ impl OnlineLikes {
         Ok(())
     }
 }
-fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<AccountLikes> {
+async fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<AccountLikes> {
     let account = (user, previous.account_revision);
     match job {
-        Job::Refresh => Ok(app
-            .ncm_playlists()
-            .account_likes(account)?
-            .blocking_result()?),
+        Job::Refresh => Ok(app.ncm_playlists().account_likes(account)?.result().await?),
         Job::Toggle(id) => {
             ensure!(
                 previous.ready,
@@ -201,7 +199,8 @@ fn run(app: &AppServices, user: u64, previous: &Snapshot, job: Job) -> Result<Ac
             let liked = !previous.members.contains(&id);
             app.ncm_cloud()
                 .set_online_liked(account, id, liked)?
-                .blocking_result()?;
+                .result()
+                .await?;
             let mut members = previous.members.clone();
             let mut ordered = previous.ordered.clone();
             if liked {

@@ -225,7 +225,7 @@ impl Render for FavoritesView {
                                     .on_click(cx.listener(
                                         move |_, _, _, cx| {
                                             if let Some(route) = route {
-                                                cx.emit(Navigate(Route::Online(route)))
+                                                cx.emit(Navigate(Route::ncm_collection(route)))
                                             }
                                         },
                                     ))

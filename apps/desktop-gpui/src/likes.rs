@@ -6,13 +6,13 @@ use crate::{
     service_adapter::state::Playback,
     updates::{self, Updates},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
+use async_channel::Sender;
 use std::{
     collections::HashSet,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
     },
 };
 use sumi_application::application::AppServices;
@@ -35,7 +35,7 @@ enum Job {
 #[derive(Clone)]
 pub struct Likes {
     snapshot: Arc<Mutex<Arc<Snapshot>>>,
-    sender: SyncSender<Job>,
+    sender: Sender<Job>,
     refresh_pending: Arc<AtomicBool>,
 }
 
@@ -46,10 +46,10 @@ impl Likes {
         updates: Updates,
         stop: Arc<AtomicBool>,
         feedback: crate::feedback::Inbox,
-    ) -> Result<Self> {
+    ) -> Self {
         let snapshot = Arc::new(Mutex::new(Arc::new(Snapshot::default())));
         let refresh_pending = Arc::new(AtomicBool::new(false));
-        let (sender, receiver) = mpsc::sync_channel(32);
+        let (sender, receiver) = async_channel::bounded(32);
         let state = snapshot.clone();
         let pending = refresh_pending.clone();
         let close_sender = sender.clone();
@@ -58,68 +58,70 @@ impl Likes {
             close_stop.store(true, Ordering::Release);
             let _ = close_sender.try_send(Job::Stop);
         });
-        workers
-            .spawn("sumi-local-likes", move || {
-                while let Ok(job) = receiver.recv() {
-                    if matches!(job, Job::Stop) || stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let previous = match state.lock() {
-                        Ok(s) => s.clone(),
-                        Err(_) => break,
-                    };
-                    let result = (|| -> Result<Vec<String>> {
-                        let ticket = match job {
-                            Job::Refresh => {
-                                pending.store(false, Ordering::Release);
-                                app.library().likes()?
-                            }
-                            Job::Toggle(id) => {
-                                anyhow::ensure!(
-                                    previous.ready,
-                                    crate::tm!(
-                                        "likes.the_liked_list_has_not_loaded_yet_try_again_shortly"
-                                    )
-                                );
-                                let liked = !previous.members.contains(&id);
-                                app.library().set_liked(id, liked)?
-                            }
-                            Job::Stop => unreachable!(),
-                        };
-                        Ok(ticket.blocking_result()?)
-                    })();
-                    let mut next = Snapshot {
-                        revision: previous.revision + 1,
-                        ..Snapshot::default()
-                    };
-                    match result {
-                        Ok(ids) => {
-                            next.ready = true;
-                            next.members = ids.iter().cloned().collect();
-                            next.ordered = ids;
-                        }
-                        Err(error) => {
-                            next.ready = previous.ready;
-                            next.members = previous.members.clone();
-                            next.ordered = previous.ordered.clone();
-                            next.error = Some(crate::i18n::error(&error));
-                            feedback.report(crate::i18n::error(&error));
-                        }
-                    }
-                    if let Ok(mut state) = state.lock() {
-                        *state = Arc::new(next);
-                    }
-                    updates.publish(updates::LIKES);
+        workers.spawn_task(async move {
+            while let Ok(job) = receiver.recv().await {
+                if matches!(job, Job::Stop) || stop.load(Ordering::Acquire) {
+                    break;
                 }
-            })
-            .context("Start local likes worker")?;
+                let previous = match state.lock() {
+                    Ok(s) => s.clone(),
+                    Err(_) => break,
+                };
+                let result: Result<Vec<String>> = async {
+                    let ticket = match job {
+                        Job::Refresh => {
+                            pending.store(false, Ordering::Release);
+                            app.library().likes()?
+                        }
+                        Job::Toggle(id) => {
+                            anyhow::ensure!(
+                                previous.ready,
+                                crate::tm!(
+                                    "likes.the_liked_list_has_not_loaded_yet_try_again_shortly"
+                                )
+                            );
+                            let liked = !previous.members.contains(&id);
+                            app.library().set_liked(id, liked)?
+                        }
+                        Job::Stop => unreachable!(),
+                    };
+                    Ok(ticket.result().await?)
+                }
+                .await;
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut next = Snapshot {
+                    revision: previous.revision + 1,
+                    ..Snapshot::default()
+                };
+                match result {
+                    Ok(ids) => {
+                        next.ready = true;
+                        next.members = ids.iter().cloned().collect();
+                        next.ordered = ids;
+                    }
+                    Err(error) => {
+                        next.ready = previous.ready;
+                        next.members = previous.members.clone();
+                        next.ordered = previous.ordered.clone();
+                        next.error = Some(crate::i18n::error(&error));
+                        feedback.report(crate::i18n::error(&error));
+                    }
+                }
+                if let Ok(mut state) = state.lock() {
+                    *state = Arc::new(next);
+                }
+                updates.publish(updates::LIKES);
+            }
+        });
         let likes = Self {
             snapshot,
             sender,
             refresh_pending,
         };
         likes.refresh();
-        Ok(likes)
+        likes
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -179,9 +181,7 @@ pub fn playback_id(playback: &Playback) -> Option<crate::selection::TrackRef> {
         return Some(crate::selection::TrackRef::Online(id));
     }
     playback
-        .file_path
-        .as_deref()
-        .filter(|path| !path.starts_with("http://") && !path.starts_with("https://"))
+        .local_path()
         .and(playback.media_id.as_deref())
         .map(|id| crate::selection::TrackRef::Local(id.to_owned()))
 }

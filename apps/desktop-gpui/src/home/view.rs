@@ -585,7 +585,7 @@ impl HomeView {
                     .child(heading(title, Some(subtitle), cx))
                     .child(div().grid().grid_cols(columns).gap(px(16.)).children(
                         cards.iter().take(12).map(|item| {
-                            let route = Route::Online(DetailRoute::new(kind, item.id));
+                            let route = Route::ncm_collection(DetailRoute::new(kind, item.id));
                             let key = crate::shared_cover::key_for_route(&route)
                                 .expect("home collection cards have an online identity");
                             let anchor = self.shared_anchors.instance_anchor(&key, section);
