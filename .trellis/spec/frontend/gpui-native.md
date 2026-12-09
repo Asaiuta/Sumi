@@ -5,7 +5,10 @@ presentation. The root workspace pins Rust 1.99.1, GPUI Kit/Component 0.9.1 and
 GPUI Pre 0.3.12. Owner decisions retained: Tauri/SolidJS retirement and installed
 SPlayer-Next 1.2.0 visual authority (2026-11-09). Existing Rust services remain
 the functional authority. A local 1.2.1 checkout is not a verified source match.
-No old-client compatibility or migration is required; pending feature/visual
+Follow the [no-compatibility policy](../backend/quality-guidelines.md). Persisted
+preferences require current fields, including sidebar and onboarding state;
+do not add field or struct Serde fallbacks for older documents. The existing
+`JsonStore` error handling owns unreadable preference documents. Pending feature/visual
 gates remain in `apps/desktop-gpui/reference/coverage.json`.
 
 Read the owning contracts for [services](../backend/application-services.md),
@@ -20,13 +23,30 @@ findings belong in the [structural audit](../../research/11-24-gpui-structural-a
 
 - One Runtime owns embedded AppRuntime, readiness and joined shutdown. Startup and
   synchronous service waits run off the GPUI thread. SUMI_DATA_DIR selects the profile.
+- First-run onboarding gates fresh profiles whose preferences default to incomplete.
+  Only a persisted completion marker skips the guide; database presence and
+  missing fields do not imply completion. The six-step guide reuses
+  global `Preferences` and the library `RootManager`; only its final step persists
+  completion, so quitting early repeats it. The terms step renders the complete
+  locale-matched agreement from `docs/user-agreement.md` or `docs/en/user-agreement.md`
+  inline in its scrollable panel; the AGPL license remains a separate link. Step
+  changes use a brief fade/vertical entrance and the current progress segment is
+  highlighted; both respect reduced motion. Language, color mode and theme source
+  use the shared preference store. Defer the startup-update prompt until completion.
 - Client sends typed AppServices commands; no second UI mutation queue. One bounded
-  FIFO worker handles terminal playback tickets; preload-waiting Queue.next has
-  a separate waiter so it cannot stall transport. Catalog/queue/metadata reads
-  have independent one-running/coalesced-pending lanes. Explicit Refresh forces a read.
+  FIFO async task handles terminal playback tickets; preload-waiting Queue.next
+  has an independent async waiter so it cannot stall transport. Events, reads,
+  online resolution and likes reuse the application executor rather than owning
+  OS threads for ticket waits. Thumbnail retrieval also uses this async lane;
+  bounded image decoding runs in the runtime blocking pool. Catalog/queue/metadata reads retain independent
+  one-running/coalesced-pending lanes. CPU-heavy collection/lyric preparation uses
+  the runtime blocking pool. Workers owns cancellation and joined task completion;
+  stopped tasks reject late publication. Explicit Refresh forces a read.
 - Client::state owns one immutable root projection for playback/catalog/lyrics/
-  artwork. The read service alone writes whole playback snapshots; events and
-  command completion invalidate reads. No per-field merges, event mutations,
+  artwork. The read service alone writes whole playback snapshots. Transport,
+  clock and settings revisions invalidate playback reads; terminal command
+  replies and typed event notifications do not request a second snapshot.
+  No per-field merges, event mutations,
   per-domain mutex mirrors or local seek target in the playback projection.
   Player-owned `SeekState` shares the display-only pending target across the
   bar and full-player sliders. A matching successful request, an updated
@@ -35,17 +55,20 @@ findings belong in the [structural audit](../../research/11-24-gpui-structural-a
   Unchanged snapshots do not notify.
 - Retain large data/artwork through Arc. Clear old lyrics/artwork on identity
   change, and hold identity/generation guards through publication, never I/O.
-  Lyric and artwork lanes are independent and joined. Metadata failures retry
+  Lyric and artwork lanes are independent and joined. Artwork loads share one
+  bounded/coalesced executor task and submit image decoding to its blocking pool.
+  Metadata failures retry
   after 5 seconds; lyric-only refresh cannot restart artwork work. Lyric exclusion
   reprojects the retained lyrics in the same read lane when rule settings change.
   The source data and the service cache remain intact.
 - Updates uses capacity-one subscriber slots. Subscribe before initial reads,
   retain tasks and check revisions. Slow/disposed subscribers cannot block
-  publication. Cancellation wakes idle subscriptions; lag refreshes typed
-  playback/queue snapshots. No per-view or playback recovery polling.
+  publication. Cancellation wakes idle subscriptions. The revision watch retains
+  the latest invalidations even when the typed event stream lags. No per-view or
+  playback recovery polling.
 - Playback, CATALOG and QUEUE invalidation are independent. Cursor changes publish
   QUEUE without clearing lyrics/artwork; current_queue_entry_id participates in
-  highlighting/reply stamps. Revisions/lag recovery own full reads, not a second
+  highlighting/reply stamps. Revisions own full reads, not a second
   command-completion request. Playback ticks must not clone/scan queue rows.
 - Failed reads retain accepted data. The initial catalog loading state ends after
   a successful read (including an unchanged snapshot) or a failed read. Later
@@ -123,6 +146,11 @@ Search suggestions/results have independent lanes. Hot words use one cached
 one-shot read. Dialog close invalidates suggestions/hot words independently of
 results. Confirm/deferred PressEnter use one open-state-guarded activation method.
 Use Styled::h for a single-line input; Input::h configures multiline height.
+
+`Route::Collection(CollectionRoute)` is the sole online collection navigation
+variant. Shell transitions, sidebar selection, cover keys and view configuration
+consume that route; provider-specific account and paging semantics remain in the
+collection adapter. NCM and public catalog constructors normalize to this route.
 
 CatalogTrack/CatalogCollection flow directly through search/detail/actions with
 provider-qualified relation IDs. Detail owns a Pager per section (unloaded,
@@ -216,13 +244,34 @@ independently cached leaf can reuse paint during an ancestor rebuild when its
 entity and inherited paint properties still match. Detail covers use the decoded
 image identity for this boundary and record shared-transition geometry in the
 surrounding route. Collection headings and lists retain their own input checks.
-Preference invalidation follows consumers. Route motion and shell layout use
+Preference invalidation follows consumers. The window header observes only its
+locale, motion, and sidebar-layout dependencies, not sidebar-content changes. Route motion and shell layout use
 separate revisions: route-transition edits do not wake sidebar/header observers
-or unconditionally invalidate retained routes. Route-content fanout is separate
-(currently `compact_tracks`); shared-cover cancellation retains its explicit cleanup
-redraw. Locale/theme full refreshes retain their explicit window-refresh path. The
+or unconditionally invalidate retained routes. Track-layout changes (`compact_tracks`) notify only the displayed route when it
+actually renders track rows; retained routes read the latest preference on activation.
+Shared-cover cancellation redraws only the displayed route after restoring its anchors.
+Sidebar-content preferences notify the sidebar owner directly; the Shell does not
+subscribe to the same revision just to forward a duplicate parent notification.
+Sidebar layout still has its dedicated header dependency.
+Seek-tooltip presentation preferences notify only the active bar slider; the
+snap-to-lyric preference is consulted on release and does not invalidate paint.
+Player leaves observe separate spectrum, lyric-panel and timed-text preference
+revisions. Spectrum-only edits wake only the spectrum; bar-text edits wake only timed text
+and do not notify Player. They do not reset lyric-panel scheduling. Background/beat
+preferences still wake Player and the spectrum sampling owner; lyric-style edits
+do not wake the spectrum. Background/beat preferences still wake
+the spectrum sampling owner, and lyric offsets, fonts and reduced motion retain
+all affected consumers. Player chrome retains its own preference subscription.
+Locale/theme full refreshes retain their explicit window-refresh path. The
 player is independently cached at its slot height, owned by Player, so an unrelated
-Desktop rebuild reuses its paint while a Player notification refreshes it. Closed
+Desktop rebuild reuses its paint while a Player notification refreshes it. The
+expanded player's transport, seek rail, and settled artwork and metadata reuse
+paint across lyric frames. The player image pipeline supplies sampled blends
+for the foreground cover, masked cover and background. The full-player view
+composes these layers at the current bounds. Transport owns its playback
+invalidation and the rail
+uses its pixel deadlines and input events. Visual and rail styles sampled during
+the parent draw rebuild in that draw when their inputs change. Closed
 Settings does not notify on global preference changes; opening it reads the latest
 preferences.
 Downloads reuse route paint during playback ticks and track switches. History,
@@ -256,6 +305,12 @@ immediately. Callers do not retain duplicate transition or playback state.
 See [player presence evidence](../../research/11-12-splayer-next-parity-closure/research/player-presence-20261204/README.md)
 for installed-reference curves; desktop lyric entry is owned by its line Stage.
 
+In both bottom bar layouts, track text fits the width left by artwork and
+controls. The title stays on one line and scrolls after a delay only when its
+shaped width exceeds the title slot. The visible bar owns this animation.
+Reduced motion uses a static ellipsis. The artist and lyric subtitle use
+single-line ellipsis in the same bounded text column.
+
 Playback-bar lyrics use the SPlayer-Next 1.2.0 line transition. The old line
 fades and moves up 4 px over 150 ms, then the latest line enters from 4 px below
 over 250 ms. Word highlights update within the current line. Reduced motion
@@ -278,26 +333,37 @@ Remote art uses AppServices assets: credential-free public HTTP(S), no redirects
 12-second timeout, 16 MiB body cap. Embedded download covers retain NCM CDN policy
 and 5 MiB cap. Common decoder rejects edge >8192, pixels >16*1024*1024 or bytes
 >64 MiB before full raster allocation; this does not bound total process/temporary
-memory. Normalize oriented foreground to edge 2048 (<=16 MiB BGRA), thumbnails
-<=320. Palette borrows normalized RGBA before BGRA conversion. Share encoded bytes;
-no UI-thread full clone/hash or PNG re-decode for palette. Round Img itself.
-Invalid sources use fallback; static covers do not imply animated source support.
+memory. Normalize the standard oriented foreground to edge 2048 (<=16 MiB BGRA),
+with thumbnails <=320. While the full player is visible, one additional cover
+raster may be decoded from the same validated source at 1.5x the DPI-scaled
+displayed cover edge, bounded to 4096 pixels per edge and the same 16 MP/64 MiB decoder limits.
+The detail raster is retained only for the current full-player artwork and
+reusable scene across reopen; artwork replacement, scene invalidation or owner
+release retires it. One previous scene/detail may remain during the transition. These are
+pixel-payload limits, not total CPU/GPU memory bounds. Palette borrows normalized RGBA before
+BGRA conversion. Share encoded bytes; no UI-thread full clone/hash or PNG re-decode
+for palette. Round Img itself. Invalid sources use fallback; static covers do not
+imply animated source support.
 
-Images Pipeline owns decode/scene/fade tasks and texture lifetime. One actual
-synchronous job plus one pending replacement remains owned until completion;
-revision/key/visibility reject stale output. Closed views admit no new jobs;
-hidden/disabled clears intent without pretending CPU work stopped. Full-player
+Images Pipeline owns standard/detail decode, scene/fade tasks and texture lifetime.
+One standard decode and one optional detail upgrade are active per player; revisions
+and viewport keys reject stale output. Track changes and detail upgrades crossfade
+over 500 ms only after the incoming image is decoded; reduced motion commits it
+immediately. Keep at most current and previous cover/scene images and explicitly
+retire the outgoing atlas entries after the fade. Closed views admit no new jobs;
+hidden/disabled clears detail intent without pretending CPU work stopped. Full-player
 pixels bypass the unbounded app asset cache. Explicit drop_image is mandatory
 on replacement/release (including QR); use Some(window) in an update or defer
 until the borrow ends. Arc drop alone does not free atlas allocations.
 
 Windows effects share the existing D3D11 device/source upload: centered crop,
 separable blur, opaque composition/atlas copy at edge <=640; mask uses legacy
-cubic premultiplied sampling/alpha stops and straight-alpha output <=2048.
+cubic premultiplied sampling/alpha stops and straight-alpha output <=4096 with
+at most 16 MP per mask.
 The blur uses SPlayer-Next's 1.5× cover scale, 45 logical px pre-scale blur
-and 1.2× sRGB saturation. The SVG fallback expresses saturation as a color
-matrix. No readback/second device/Windows PNG encoding. Ready
-descriptors need no worker; missing art/non-Windows SVG stays off-thread. Keep
+and 1.2× sRGB saturation. No readback/second device/Windows PNG encoding.
+The shipped desktop target is Windows; other targets do not create a parallel
+SVG pixel-processing pipeline. Ready descriptors need no worker. Keep
 one kernel/bounded working texture set, replace by size, clear on last-effect
 removal/reset; rebuild generated entries from retained source pixels after reset.
 
@@ -342,6 +408,22 @@ stay analytic to bound exact-f32 glyph cache growth.
 Measure and draw wrapped lyrics at the same logical width, font size and line
 height. Apply the animated scale to the entire measured block at paint time.
 Use the resulting bounds for hover and seek hit testing across all wrapped lines.
+Full-player measurement and paint use the same column width and vertical order
+for the main text, background vocals, translation and romanization. Background
+rows occupy their measured height, including wrapping and enabled annotations.
+When background vocals may appear above the main row, their first word or start
+time determines which side of the main row they occupy.
+The full-player timeline keeps each overlapping main row active until its own
+end. The newest started row anchors scrolling. Hide-played preserves earlier
+rows that are still active. Idle playback scheduling observes both starts and
+ends of active rows.
+Balanced wrapping keeps the natural line count and runs within fixed limits on
+candidate points, visual rows and candidate checks. A paragraph outside those
+limits uses GPUI's natural breaks. Measurement, plain paint and timed glyph
+layout reuse the same chosen breaks. Retain only changed breaks and keep shaped
+plain text around the viewport. The full player measures and draws a plain,
+grapheme-safe preview for any text item over 4 KiB. The lyric model retains the
+full text and timing for copying and other consumers.
 
 Desktop lyric Projection retains current/next Rc line identity/shaped geometry;
 frames do not clone strings/word vectors. Stage Wake is idle/deadline/frame. Merge
@@ -465,6 +547,11 @@ Pages own their content, controls and layout. Use SPlayer-Next as the
 reference for product UI layout, controls, visual states and motion. Compare
 the actual reference behavior and the corresponding native surface.
 
+During the current cleanup, retain the settings UI for capabilities that are not
+yet connected, including their entries and localized explanations. The owner
+confirmed this temporary scope on 2026-12-09; removing an unused backend service
+does not authorize deleting its settings placeholder.
+
 Sliders share hit testing/marks/disabled/preview-release/primitive geometry with
 settings-specific inset/tooltips. Presets update coherent parameters; release
 persists once. Cache Usage owns snapshot/receipt/confirmation; pending decisions
@@ -565,6 +652,19 @@ lease until joins. System close hides once native owner is ready, startup-close
 quits; custom close follows stored choice/dialog, Cancel saves nothing. Quit closes
 transients/tray, flushes and joins. Tray closes before dispatch; transport/mode/
 lyric actions do not reveal main window. Menus share one snapshot, without polling.
+
+Windows frame timing stays with the GPUI VSync thread. It uses the
+DirectComposition compositor clock when its export is available and DwmFlush
+otherwise. Failed or early waits use a paced local retry. Lyrics keep their
+existing frame demand during motion and wait for lyric deadlines between updates.
+Windowed player performance work preserves that native animation cadence.
+The opaque desktop main window opts into a DXGI HWND swap chain when native
+fullscreen covers its display. Returning to windowed bounds restores the
+DirectComposition chain. Recheck client coverage after fullscreen, geometry,
+display, DPI and background-appearance changes. Coalesce native messages before
+reading settled bounds and skip an update while minimized. The renderer retains
+its device, sprite atlas and pipelines during the switch. Transparent desktop lyric and popup windows use
+composition. The OS and graphics driver determine Independent Flip eligibility.
 
 The performance monitor is a single draggable native tool window. It stays
 available when the main window is hidden and closes with the settings switch,

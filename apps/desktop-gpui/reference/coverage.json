@@ -445,6 +445,7 @@
         "persistent Classic, Fullscreen Cover, Fullscreen Lyrics and AM Style modes, selected through preview cards in the full-player toolbar",
         "layout picker uses anchored popup presence with 200 ms entrance and 150 ms exit, with card activation disabled after dismissal",
         "all four layouts share a 500 ms in-player transition for cover geometry and lyrics when shared elements are enabled and reduced motion is off",
+        "Fullscreen Cover uses a viewport-scaled detail raster (1.5x cover edge, capped at 4096) and decoded-image 500 ms track/detail crossfade; unit coverage added, paired native/SPlayer visual acceptance remains open",
         "2026-12-07 isolated 1280x800/96 DPI captures cover all 12 layout directions and a reduced-motion switch. For Classic and Fullscreen Cover, contrasting artwork verifies the painted corner grows and shrinks in both directions while the cover moves",
         "shared cover and page crossfade use the same clock for Classic and AM Style full-player entry and exit, verified through native playback-bar cover clicks",
         "Full Lyrics centers the shared track header above timed lyrics. Apple mode uses the SPlayer-Next 1.2.1 artwork column, transport glyphs, inline volume, and paired lyric and queue toggles. Both modes retain playback controls with the queue open",
@@ -479,20 +480,29 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa",
+      "evidence": ".trellis/research/11-12-advanced-lyrics/research/acceptance-20261208.md; .trellis/research/11-12-advanced-lyrics/research/acceptance-fixes-20261209.md; .tmp/advanced-lyrics-paired-acceptance-20261208/paired-two-voice-v12; .tmp/advanced-lyrics-paired-acceptance-20261208/multivoice-v14/reference-full-player; .tmp/advanced-lyrics-paired-acceptance-20261208/multivoice-v16; .tmp/advanced-lyrics-fixes-20261209",
       "implemented_behaviors": [
         "timed native primary lines and spring positioning",
+        "continuous multi-voice overlaps form groups with a shared active interval; scroll anchors follow active main/auxiliary hosts and exclude background height; native before/after seek and playback samples verified on 2026-12-09",
         "playback-bar line replacement uses the SPlayer-Next 1.2.0 slide and fade, with immediate replacement under reduced motion",
         "the main playback bar owns the progress tooltip and optional lyric text across wide and compact layouts",
         "independent translation and line romanization shared by measurement and paint",
         "actual romanization toggle, layout adaptation and restoration verified",
+        "balanced line wrapping, word float and contrast-based emphasis are exposed as persisted lyric settings",
+        "structured TTML preserves background-vocal timing, agent order, ruby and per-word romanization through GPUI projection and TTML export; background text is shown as a secondary row and auto alignment follows the first two agents",
+        "per-word ruby and romanization are rendered at timed word positions with persistent toggles and reserved row height; the 2026-12-09 paired static capture confirms ruby sits above the lead text at a size/offset close to SPlayer-Next",
+        "single-word timed lines retain ruby/romanization through display preparation, including songs with no multi-word lines; parser-to-display regression and native visual fixtures verified",
+        "timed background-vocal sublines reuse karaoke glyph progress and timestamp wakeups rather than remaining static",
         "current-track HTTP and cached-audio lyrics use persisted NCM identity; deterministic exact-ID/cache/precedence regressions added",
-        "shared metadata projection cancels obsolete track/account work and rejects post-shutdown generation replacement; unit regressions added"
+        "shared metadata projection cancels obsolete track/account work and rejects post-shutdown generation replacement; unit regressions added",
+        "Full-player duet uses paired left/right alignment; three or more concurrent singers use independent lanes, with background vocals placed after the singer group when enabled; a three-active-voice SPlayer-Next/Candidate pair is captured, documenting that reference boolean isDuet right-aligns all nonlead lines while Candidate keeps distinct speaker lanes (not three-column geometry parity)",
+        "Persisted lyric effects include background-below ordering, normal/screen/plus-lighter glyph blending and row-distance blur capped at 6 px; blur pauses over lyric hover/scroll, and the paired static frame covers screen blend, blur and background-below",
+        "Optional AMLL TTML lookup supports provider-ID and metadata-search paths; ordered NCM/QQ/Kugou sources and lyric-format priority are configurable; known NCM tracks retain metadata for QQ/Kugou matching without changing ID cache identity; local mocks/unit fixtures cover API/cache/fallback behavior, with no live upstream requests"
       ],
       "remaining": [
-        "per-word romanization/ruby",
-        "optional word float, emphasis glow and line blur",
-        "expanded motion, fonts and DPI matrix"
+        "Timed background-vocal word progress and scroll/hover motion still need paired runtime visual verification; current screenshot is a paused static frame",
+        "Reference parity for word float/emphasis (including emphasis scale/glow), interlude dots, broader wrapping behavior and all lyric settings dialogs remains open",
+        "Expanded theme, font, responsive-window and DPI matrix"
       ]
     },
     {
@@ -577,12 +587,13 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json",
+      "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json, .trellis/research/11-12-advanced-lyrics/research/acceptance-20261208.md",
       "remaining": [
-        "provider integrations, AI model management, unimplemented player and lyrics modes, plugins and other categories",
+        "Other provider integrations, AI model management, remaining unimplemented player/lyrics modes, plugins and other categories",
+        "in-app update installation and rollback",
         "custom window backgrounds and additional main-window layouts",
         "navigation to the track's playback source and the physical shortcut/IME matrix",
-        "paired SPlayer-Next visual comparison, physical input and multi-DPI acceptance for route zoom and shared-cover transitions"
+        "Paired SPlayer-Next visual comparison for other settings routes, physical input and multi-DPI acceptance for route zoom and shared-cover transitions"
       ],
       "implemented_behaviors": [
         "shared confirmed settings and display drafts for audio, online and downloads; loaded controls remain usable during background reads and ordered field commits, with failure rollback and retained errors",
@@ -605,12 +616,15 @@
         "on-demand cache usage for provider audio, online lyrics and resampled audio, with confirmed per-category and full clear (tmp/cache-maintenance)",
         "cache directory selection, open and restore default, with ownership validation and a real resample write after restart",
         "media source settings and native About page, with shared settings card styling and a responsive link grid",
+        "manual and startup Windows x64 update checks, persisted channel and startup options, and a release details dialog that reopens from the window header or About",
+        "update release notes lay out Markdown headings, lists and emphasis in a bounded scroll area with wrapping URLs",
         "page transition selector supports none, fade, slide and zoom with the shared route lifecycle and reduced-motion behavior",
         "Appearance follows the SPlayer-Next 1.2.1 field order for supported controls. Playback-bar lyric suboptions collapse with their parent switch. Fluid background expands its renderer and motion settings, with beat pulse available for Mesh Gradient",
         "initial loading states share an animated spinner across library tracks, search, online collections, daily recommendations, liked songs and cloud library",
         "route Zoom and shared-cover intermediate frames verified in the 12-scenario native matrix for two route directions, Classic/Apple full-player entry/exit, delayed targets, reduced motion and disabled transitions (.tmp/shared-cover-transition-20261205-09/manifest.json)",
         "lyric exclusion supports built-in credit detection and editable keyword/regular-expression rules, with live re-projection of the current lyrics",
-        "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration"
+        "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration",
+        "Lyrics settings expose source order (NCM/QQ/Kugou), lyric-format priority, optional AMLL TTML lookup/server configuration and automatic format upgrade; native lyric source/format settings overview is captured in the advanced-lyrics acceptance record"
       ]
     },
     {
@@ -682,6 +696,26 @@
         "complete form/overlay motion and input matrix",
         "paired responsive final acceptance",
         "live cloud matching, online description data, populated comment/reply/image lists, scanning states, complete theme/DPI/reduced-motion/IME and physical-input acceptance"
+      ]
+    },
+    {
+      "surface": "onboarding",
+      "implementation": "complete",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": ".tmp/onboarding-acceptance-20261208/onboarding-welcome.png",
+      "implemented_behaviors": [
+        "Six-step first-run flow for welcome, terms, preferences, local library, supported sources and shortcuts",
+        "The complete locale-matched agreement is rendered inline in a scrollable panel; the AGPL license remains separately accessible",
+        "Language, color mode and theme source use the existing global preference store; library setup uses the existing RootManager",
+        "Step content fades and moves slightly on navigation; the current progress segment is highlighted, respecting reduced motion",
+        "Completion persists only on the final step, and the startup update prompt waits until completion",
+        "Fresh-profile launch displayed the localized welcome screen in the Windows release build"
+      ],
+      "remaining": [
+        "The updated inline agreement, locale/theme selection, directory picker, finish and restart flows still need native UI verification",
+        "English/dark-theme, narrow-window, DPI, physical-input and full visual-parity acceptance remain open",
+        "Desktop and application unit tests pass on 2026-12-09 (380 desktop, 1032 application)"
       ]
     },
     {

@@ -25,6 +25,17 @@ mock pages. Their navigation and related controls remain inactive.
 
 ## Settings coverage
 
+On Windows x64, **About → Software updates** offers manual checks, a startup
+check toggle, and a choice of Stable, Preview, or Follow installed build.
+Preview includes stable releases. Packaged builds check GitHub at startup by
+default. When a manual or startup check finds a newer compatible installer,
+Sumi opens a dialog with release details, a Later button, and a link to GitHub.
+The scrollable release notes format Markdown headings, lists and emphasis.
+Link labels, URLs and image descriptions appear as text.
+Use the header update icon or About to reopen the dialog. Development builds
+start with automatic checks off and show the latest published installer for the
+selected channel without comparing it with the local source build.
+
 In the full player, artist and album links open their detail pages and collapse
 the player. Track badges show the provider, confirmed quality when available,
 and the active lyric format. The quality badge opens Output Information.
@@ -64,6 +75,8 @@ Loaded audio, online and download controls stay usable during background refresh
 
 The playback bar supports original, translated and timed-word lyrics, with a slide and fade when the line changes. Reduced motion switches lines immediately. The main playback bar's progress tooltip can include the lyric at the displayed position. Open the song menu from the More button beside the favorite button in the title row. The full player can show the playback source and estimate a highlight for lines without word timing. The quality shortcut changes the preferred tier for subsequent NetEase stream requests. Windows can keep the display awake during playback. These controls, NetEase listening reports, the in-page list filter shortcut and draft WebDAV connection tests carry a Beta label pending broader runtime testing.
 
+Advanced full-player lyrics preserve structured TTML duet/background voices, ruby, translation and romanisation. Two singers use paired left/right alignment; three or more use separate speaker lanes. Persisted display options include placing background vocals below the singer group, normal/screen/plus-lighter glyph blending and row-distance blur (paused while scrolling/hovering). Online resolution can order NCM, QQ and Kugou, and optionally query the AMLL TTML library by provider ID or metadata. Current QQ/Kugou lyric responses are timed LRC; encrypted QRC/KRC decoding is not claimed. See [paired lyric acceptance and its limits](../.trellis/research/11-12-advanced-lyrics/research/acceptance-20261208.md) and the [reference coverage ledger](reference/coverage.json).
+
 ## Build and run on Windows
 
 Requires the root workspace's pinned Rust 1.99.1 toolchain, Visual Studio C++
@@ -79,7 +92,7 @@ The build script discovers Visual Studio with `vswhere`; a developer prompt or
 launcher accepts `-DataDir` and `-Binary`; data defaults to
 `%LOCALAPPDATA%/Sumi`.
 Startup initializes application services off the GPUI thread. Closing signals
-cancellation, then joins owned workers after the window event loop exits.
+cancellation, then joins owned adapter tasks after the window event loop exits.
 The player and its GPUI interface run without Node, Python or a local listener.
 The optional NetEase web sign-in window uses the Windows WebView2 Runtime and
 hands its NetEase session to the same application service as manual Cookie
@@ -101,10 +114,13 @@ The sample lasts 40 seconds because the existing scanner intentionally skips
 untitled audio shorter than 30 seconds.
 
 Visual acceptance requires paired actual windows using matching data, theme,
-font, viewport, DPI and playback time. Current screenshots are iteration
-evidence, not a passed equivalence gate. AMLL word masks, wrapping, spring
-motion, blur, translation/romanization, background modes, overlay lyrics,
-remaining routes, settings, OS integrations and packaging remain pending.
+font, viewport, DPI and playback time. A bounded paired gate now passes for
+classic full-player duet/background TTML with screen blend and line blur at
+1280x800/96 DPI/Dark; a candidate-only three-singer lane capture also passes.
+These are scoped fixtures, not a complete equivalence gate. Other themes, DPI,
+fonts, interaction/motion states, lyric effects and settings dialogs, remaining
+routes, OS integrations and packaging remain open. AMLL and provider resolution
+were validated with local fixtures only; no live upstream request was made.
 
 ## Structure
 
@@ -135,9 +151,11 @@ The player clock stops when paused or minimized; quality metadata is derived on
 track/catalog changes. Large catalog and lyric snapshots are shared with `Arc`.
 Ordered playback mutations run independently of catalog, lyric and artwork
 reads. Domain revisions trigger coalesced reads; failed metadata reads retry after
-5 seconds. Provider requests and remote artwork keep bounded deadlines. Manual
-next-track preparation has a separate completion worker so pause remains responsive.
-Single-song online playback resolves on a separate worker with one running and
+5 seconds. Provider requests and remote artwork keep bounded deadlines. Adapter
+waiters reuse the application's Tokio runtime; their owner cancels and joins them
+at shutdown. Collection/lyric CPU preparation runs on its blocking pool. Manual
+next-track preparation has an independent async waiter so pause remains responsive.
+Single-song online playback resolves in an async task with one running and
 one replaceable pending intent. The ordered transport lane rechecks intent before
 loading; a failed load gets one fresh resolution/retry, preserving the persistent
 queue. A matching failed cache file can be rebuilt. Already-issued loads cannot
@@ -156,22 +174,31 @@ it is not a source of lifetime listening-duration statistics.
 
 The blurred artwork background follows SPlayer-Next's centered 1.5× cover
 crop, 45 px pre-scale blur, 1.2× saturation and 50% black overlay. Windows
-produces the image on the GPU. The SVG fallback runs off the UI thread.
+produces the composition on the GPU through its existing DirectX renderer.
 The maximum 640-pixel edge limits the final texture to
 1.56 MiB (about 1 MiB at 1220x780); it is not a bound on total process or temporary
 filter memory. Raster sources are admitted only up to 8192 pixels per edge,
 16,777,216 pixels and 64 MiB of decoder-reported pixel data, with image decoder
-allocation limits. Foreground covers normalize off-thread to at most 2048 pixels
-per edge (16 MiB BGRA); palette/background processing uses that normalized source.
+allocation limits. Standard foreground covers normalize off-thread to at most
+2048 pixels per edge (16 MiB BGRA); palette/background processing uses that
+normalized source. While the full player is visible, its cover can additionally
+use one detail raster sized to 1.5x the DPI-scaled displayed cover edge, capped
+at 4096 pixels per edge and still subject to the source decoder's 16 MP/64 MiB limits.
+One detailed raster is retained only for the current full-player artwork and
+reusable scene across reopen; artwork replacement, scene invalidation or owner
+release retires it. A previous scene/detail may remain during the 500 ms transition.
+These are payload limits, not a total-process or GPU-memory bound.
 Covers are static raster posters; unsupported input falls back to default art.
 Decoder temporaries, retained encoded input and GPU overhead are separate from
 these pixel budgets. Decoding bypasses the application asset cache and explicitly
-releases atlas entries on replacement or teardown. Only one foreground decode
-runs at a time, with the latest encoded input shared by Arc. Resize and
-artwork changes are coalesced so only one background rasterization runs per
-player. Crossfades own at most current and previous scenes and explicitly retire
-the previous texture after the fade. The generated image contains artwork only,
-never a screenshot of the UI.
+releases atlas entries on replacement or teardown. One foreground decode and one
+optional detail upgrade are owned per player, with the latest encoded input shared
+by Arc. Track changes and full-cover detail upgrades fade the current image over
+the previous one for 500 ms; reduced motion skips the transition. At most current
+and previous cover/scene images are retained, and previous GPU entries are retired
+after the fade. Resize and artwork changes are coalesced so only one background
+rasterization runs per player. The generated image contains artwork only, never a
+screenshot of the UI.
 
 List thumbnails have a separate cache: up to 128 decoded BGRA images, each at
 most 320 pixels per edge. They are decoded off-thread and evicted GPU textures

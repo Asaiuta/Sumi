@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-3.md`
-- **Total Sessions**: 188
-- **Last Active**: 2026-12-07
+- **Total Sessions**: 209
+- **Last Active**: 2026-12-09
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1511 | Active |
+| `journal-3.md` | ~1985 | Active |
 | `journal-2.md` | ~2000 | Archived |
 | `journal-1.md` | ~1973 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +31,27 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 209 | 2026-12-09 | 继续复核全仓整改项并完成可落地收口 | - | `master` |
+| 208 | 2026-12-09 | 清理范围：暂时保留未接入设置 UI | - | `master` |
+| 207 | 2026-12-09 | 取消旧版兼容并收敛维护边界 | - | `master` |
+| 206 | 2026-12-09 | 修正歌词 ruby 并补齐三声部配对验收 | - | `master` |
+| 205 | 2026-12-09 | Full-player detailed cover and track crossfade | - | `master` |
+| 204 | 2026-12-09 | Advanced lyrics paired runtime acceptance | - | `master` |
+| 203 | 2026-12-09 | 引导页内展示完整使用说明与转场 | - | `master` |
+| 202 | 2026-12-09 | 将 Sumi 协议说明改为 AGPL 下的项目使用意愿声明 | - | `master` |
+| 201 | 2026-12-08 | 确认 Sumi 非商业使用政策并记录 AGPL 许可冲突 | - | `master` |
+| 200 | 2026-12-08 | 首次启动引导页接续与验收 | - | `master` |
+| 199 | 2026-12-08 | 确认沿用 SPlayer 的更新弹窗与回看入口 | - | `master` |
+| 198 | 2026-12-08 | Lyric preference schema policy | - | `master` |
+| 197 | 2026-12-08 | 实现 Sumi VCP 第一方音乐节点 | - | `master` |
+| 196 | 2026-12-08 | 收敛 MCP 播放工具并提供只读 Resources | - | `master` |
+| 195 | 2026-12-08 | 普通窗口播放页缓存与显示节奏试验 | - | `master` |
+| 194 | 2026-12-08 | 实现 Windows 原生全屏交换链切换 | - | `master` |
+| 193 | 2026-12-08 | 核对全屏歌词 PresentMode 与 GPU 路径 | - | `master` |
+| 192 | 2026-12-08 | 优化 Windows 歌词帧信号节奏 | - | `master` |
+| 191 | 2026-12-08 | 全屏歌词帧间抖动定位到 Windows 等帧 | - | `master` |
+| 190 | 2026-12-08 | 全屏歌词显示节奏逐帧复核 | - | `master` |
+| 189 | 2026-12-08 | 全屏歌词与播放内存热点采样 | - | `master` |
 | 188 | 2026-12-07 | 实现本地曲目交叉淡化 | - | `master` |
 | 187 | 2026-12-07 | 补齐流式解码内存与 producer 生命周期，减少歌词动画重复计算 | - | `master` |
 | 186 | 2026-12-07 | 优化本地歌词首屏与实时音频回调 | - | `master` |

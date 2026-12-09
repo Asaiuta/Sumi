@@ -14,7 +14,9 @@
 
 > **Current build is a preview**: download the Windows installer straight from the [Releases](https://github.com/Asaiuta/Sumi/releases) page.
 >
-> **Scope of use**: this project is for personal study and research only. **Commercial and illegal use is prohibited.** See the disclaimer at the end of this file.
+> **Project use preference**: the developers intend this project for personal study and research and do not wish it to be used commercially. This states a project preference only and does not add restrictions to rights granted by AGPL-3.0. See the [license](LICENSE) and [User Agreement and Disclaimer](docs/en/user-agreement.md).
+
+[Changelog (Chinese)](CHANGELOG.md)
 
 ## Screenshots
 
@@ -94,12 +96,13 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 
 - Light / dark / follow-system / artwork-derived themes, a customizable sidebar, live Chinese/English switching, global hotkeys, configuration backup and restore.
 - Deep Windows integration: system media controls (SMTC), taskbar playback progress, thumbnail controls and cover preview.
-- **Local AI playback control (MCP)** — a local MCP server that is off by default, with encrypted key protection and one-click setup for mainstream AI clients, so an assistant can search your local library and control playback.
+- **Local AI playback control (MCP)** — off by default, with encrypted key storage and configuration for mainstream AI clients. Search the local library, read track details, replace the queue and play, append, or schedule a track next. Read-only resources expose playback status, the queue, lyrics, artwork, the library overview, and local playlists.
+- **VCP integration** — enable the Sumi music node under Settings → AI Integration → VCP to give VCPToolBox agents access to local search, queue context, and playback controls. Queue replacement requires its own grant. [Setup and commands](docs/vcp-integration-design.md)
 
 ### Online music (still evolving)
 
 - NetEase Cloud Music account login (QR code or official web login), daily recommendations (with archive), personal FM, heartbeat mode, cloud drive management, song comments, and download management with embedded cover / tags / lyrics.
-- It uses **unofficial interfaces**, for personal use only, and features may break at any time as the service changes. QQ Music / Kugou are read-only search; see "Status" below.
+- Online features use **unofficial interfaces** and may break as providers change them; review and follow each provider’s terms. QQ Music / Kugou are read-only search; see "Status" below.
 
 </details>
 
@@ -136,11 +139,10 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 | Advanced lyrics | Online multi-source selection, annotations and per-word romanization, backing vocals, more rendering modes |
 | Media servers | Subsonic / Navidrome / Jellyfin / Emby aggregation |
 | Dynamic island / taskbar lyrics | A separate lyrics window is still being planned |
-| Distribution | Windows installer is published (Inno Setup, per-user); code signing, automatic updates and macOS / Linux builds are next |
+| Distribution | A per-user Windows installer is published via Inno Setup. Current builds support manual and startup update checks, channel selection in About, and links to GitHub releases. Code signing, in-app installation, and macOS / Linux builds are pending |
 | AutoMix | Currently a fixed 500 ms crossfade; automatic cue points, beat alignment and mix component management are not implemented |
 | Listening ecosystem | Network proxy, Last.fm scrobbling, Discord presence |
 | Plugins | Native plugin host, permission model and third-party extensions |
-| VCP ecosystem | Expose the local library and playback control to a VCP agent as a VCP plugin, similar in shape to the existing MCP control |
 
 ## Get it and try it
 
@@ -196,8 +198,8 @@ Sumi is released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](h
 
 ## Disclaimer
 
-Some features of this project use third-party NetEase Cloud Music API services. They are provided for personal study and research only, and must not be used for commercial or illegal purposes.
+Some online features use unofficial interfaces or depend on third-party services such as NetEase Cloud Music. Those platforms operate independently; interfaces and services may change or become unavailable, and integration does not imply approval or endorsement. Sumi does not include a music catalog or grant rights to third-party content.
 
-The developers of this project undertake to strictly comply with applicable laws, regulations and the NetEase Cloud Music API terms of use, and will not use this project for any illegal activity. Any dispute or liability arising from the use of this project is borne by the user. The developers accept no direct or indirect liability for any consequence of using this project, and reserve the right to pursue users who break the law.
+The developers intend Sumi for personal study and research and do not wish it to be used for commercial purposes. This expresses the project’s preference only and does not add restrictions to rights granted by AGPL-3.0. The software license remains AGPL-3.0.
 
-Users must comply with applicable laws and regulations when using this project, and must not use it for any commercial or illegal purpose. Any violation is entirely at the user's own risk. Users also bear all risks and responsibilities arising from the use of this project. The developers make no warranty regarding the services and content provided by this project.
+Users are responsible for confirming that they may access and process the content they use and for complying with applicable laws, copyright requirements, and third-party terms. The software is provided under AGPL-3.0; except where applicable law does not permit exclusion, the project makes no guarantee that the software or third-party services will be continuously available, error-free, or fit for a particular purpose. See the [User Agreement and Disclaimer](docs/en/user-agreement.md).
