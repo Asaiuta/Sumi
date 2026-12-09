@@ -3,7 +3,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub enum Scope {
-    Shell,
+    Sidebar,
     Player,
     DesktopLyrics,
     Shortcuts,
@@ -11,12 +11,17 @@ pub enum Scope {
     LyricExclusion,
     LyricResolution,
     RouteMotion,
-    RouteContent,
+    TrackLayout,
+    WindowHeader,
+    PlayerLyrics,
+    TimedText,
+    Spectrum,
+    SeekTooltip,
 }
 
 impl Scope {
-    const ALL: [Self; 9] = [
-        Self::Shell,
+    const ALL: [Self; 14] = [
+        Self::Sidebar,
         Self::Player,
         Self::DesktopLyrics,
         Self::Shortcuts,
@@ -24,7 +29,12 @@ impl Scope {
         Self::LyricExclusion,
         Self::LyricResolution,
         Self::RouteMotion,
-        Self::RouteContent,
+        Self::TrackLayout,
+        Self::WindowHeader,
+        Self::PlayerLyrics,
+        Self::TimedText,
+        Self::Spectrum,
+        Self::SeekTooltip,
     ];
 }
 
@@ -47,7 +57,7 @@ pub(super) enum Impact {
     FollowCover,
     Motion,
     SharedElements,
-    Shell,
+    Sidebar,
     Player,
     Lyrics,
     DesktopLyrics,
@@ -56,7 +66,13 @@ pub(super) enum Impact {
     LyricExclusion,
     LyricResolution,
     RouteMotion,
-    RouteContent,
+    TrackLayout,
+    SidebarLayout,
+    PlayerLyrics,
+    TimedText,
+    Spectrum,
+    SeekTooltip,
+    PlayerSpectrum,
 }
 
 impl Changes {
@@ -70,16 +86,23 @@ impl Changes {
             Impact::Locale => {
                 self.refresh = true;
                 &[
-                    Scope::Shell,
+                    Scope::Sidebar,
                     Scope::Player,
                     Scope::DesktopLyrics,
                     Scope::Shortcuts,
+                    Scope::WindowHeader,
+                    Scope::TimedText,
                 ]
             }
             Impact::Fonts => {
                 self.theme = true;
                 self.refresh = true;
-                &[Scope::Player, Scope::DesktopLyrics]
+                &[
+                    Scope::Player,
+                    Scope::DesktopLyrics,
+                    Scope::PlayerLyrics,
+                    Scope::TimedText,
+                ]
             }
             Impact::Theme => {
                 self.theme = true;
@@ -96,18 +119,33 @@ impl Changes {
             Impact::Motion => {
                 self.refresh = true;
                 &[
-                    Scope::Shell,
+                    Scope::Sidebar,
                     Scope::Player,
                     Scope::DesktopLyrics,
                     Scope::RouteMotion,
+                    Scope::WindowHeader,
+                    Scope::PlayerLyrics,
+                    Scope::TimedText,
+                    Scope::Spectrum,
                 ]
             }
             Impact::SharedElements => &[Scope::RouteMotion, Scope::Player],
-            Impact::Shell => &[Scope::Shell],
+            Impact::Sidebar => &[Scope::Sidebar],
             Impact::RouteMotion => &[Scope::RouteMotion],
-            Impact::RouteContent => &[Scope::RouteContent],
+            Impact::TrackLayout => &[Scope::TrackLayout],
+            Impact::SidebarLayout => &[Scope::Sidebar, Scope::WindowHeader],
+            Impact::PlayerLyrics => &[Scope::Player, Scope::PlayerLyrics],
+            Impact::TimedText => &[Scope::TimedText],
+            Impact::Spectrum => &[Scope::Spectrum],
+            Impact::PlayerSpectrum => &[Scope::Player, Scope::Spectrum],
+            Impact::SeekTooltip => &[Scope::SeekTooltip],
             Impact::Player => &[Scope::Player],
-            Impact::Lyrics => &[Scope::Player, Scope::DesktopLyrics],
+            Impact::Lyrics => &[
+                Scope::Player,
+                Scope::DesktopLyrics,
+                Scope::PlayerLyrics,
+                Scope::TimedText,
+            ],
             Impact::DesktopLyrics => {
                 if a.desktop_lyric.enabled != b.desktop_lyric.enabled {
                     self.scopes[Scope::Player as usize] = true;
@@ -171,6 +209,14 @@ pub fn observe_in<T: 'static>(
 mod tests {
     use super::{Changes, ColorMode, Preferences, Scope, ThemeSource};
 
+    fn assert_scopes(actual: [bool; Scope::ALL.len()], scopes: &[Scope]) {
+        let mut expected = [false; Scope::ALL.len()];
+        for scope in scopes {
+            expected[*scope as usize] = true;
+        }
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn language_invalidates_all_text_scopes_without_changing_theme() {
         let before = Preferences::default();
@@ -179,9 +225,16 @@ mod tests {
             ..before.clone()
         };
         let changes = Changes::between(&before, &after);
-        assert_eq!(
+        assert_scopes(
             changes.scopes,
-            [true, true, true, true, false, false, false, false, false]
+            &[
+                Scope::Sidebar,
+                Scope::Player,
+                Scope::DesktopLyrics,
+                Scope::Shortcuts,
+                Scope::WindowHeader,
+                Scope::TimedText,
+            ],
         );
         assert!(changes.refresh);
         assert!(!changes.theme);
@@ -196,55 +249,40 @@ mod tests {
         let mut next = original.clone();
         next.local_lyrics.enabled = true;
         let changes = Changes::between(&original, &next);
-        assert_eq!(
-            changes.scopes,
-            [false, false, false, false, true, false, false, false, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::LyricLibrary]);
         assert!(!changes.theme && !changes.refresh);
 
         let mut next = original.clone();
         next.lyric_exclusion.enabled = false;
         let changes = Changes::between(&original, &next);
-        assert_eq!(
-            changes.scopes,
-            [false, false, false, false, false, true, false, false, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::LyricExclusion]);
         assert!(!changes.theme && !changes.refresh);
 
         let mut next = original.clone();
         next.lyric_resolution.prefer_online = !original.lyric_resolution.prefer_online;
         let changes = Changes::between(&original, &next);
-        assert_eq!(
-            changes.scopes,
-            [false, false, false, false, false, false, true, false, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::LyricResolution]);
         assert!(!changes.theme && !changes.refresh);
     }
 
     #[test]
-    fn local_preview_does_not_refresh_unrelated_surfaces() {
+    fn local_preview_and_track_layout_invalidate_only_their_owners() {
         let original = Preferences::default();
         let mut next = original.clone();
         next.cover_ratio = 0.6;
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
-        assert_eq!(
-            changes.scopes,
-            [false, true, false, false, false, false, false, false, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::Player]);
         next = original.clone();
         next.desktop_lyric.weight = 900.;
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
-        assert_eq!(
-            changes.scopes,
-            [false, false, true, false, false, false, false, false, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::DesktopLyrics]);
         next = original.clone();
         next.compact_tracks = !next.compact_tracks;
-        assert_eq!(
+        assert_scopes(
             Changes::between(&original, &next).scopes,
-            [false, false, false, false, false, false, false, false, true]
+            &[Scope::TrackLayout],
         );
         next = original.clone();
         next.follow_cover_color = !next.follow_cover_color;
@@ -254,16 +292,139 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_layout_changes_wake_shell_consumers_only() {
+    fn player_subviews_receive_only_their_preference_domains() {
+        let original = Preferences::default();
+        let cases: &[(fn(&mut Preferences), &[Scope])] = &[
+            (
+                |p| p.spectrum_enabled = !p.spectrum_enabled,
+                &[Scope::Spectrum],
+            ),
+            (|p| p.spectrum_bar_width += 1, &[Scope::Spectrum]),
+            (
+                |p| p.spectrum_reverse = !p.spectrum_reverse,
+                &[Scope::Spectrum],
+            ),
+            (
+                |p| p.player_background = super::PlayerBackground::Fluid,
+                &[Scope::Player, Scope::Spectrum],
+            ),
+            (
+                |p| p.fluid_background.beat = !p.fluid_background.beat,
+                &[Scope::Player, Scope::Spectrum],
+            ),
+            (|p| p.bar_lyrics = !p.bar_lyrics, &[Scope::TimedText]),
+            (
+                |p| p.bar_lyric_mode = super::BarLyricMode::Translation,
+                &[Scope::TimedText],
+            ),
+            (
+                |p| p.time_format = p.time_format.next(),
+                &[Scope::TimedText],
+            ),
+            (
+                |p| p.lyrics.translation = !p.lyrics.translation,
+                &[Scope::Player, Scope::PlayerLyrics],
+            ),
+            (
+                |p| p.lyrics.balanced_wrap = !p.lyrics.balanced_wrap,
+                &[Scope::Player, Scope::PlayerLyrics],
+            ),
+            (
+                |p| p.lyrics.float_animation = !p.lyrics.float_animation,
+                &[Scope::Player, Scope::PlayerLyrics],
+            ),
+            (
+                |p| p.lyrics.emphasize_effect = !p.lyrics.emphasize_effect,
+                &[Scope::Player, Scope::PlayerLyrics],
+            ),
+            (
+                |p| p.progress_tooltip = !p.progress_tooltip,
+                &[Scope::SeekTooltip],
+            ),
+            (
+                |p| p.progress_lyrics = !p.progress_lyrics,
+                &[Scope::SeekTooltip],
+            ),
+        ];
+        for (edit, scopes) in cases {
+            let mut next = original.clone();
+            edit(&mut next);
+            let changes = Changes::between(&original, &next);
+            assert_scopes(changes.scopes, scopes);
+            assert!(!changes.refresh && !changes.theme);
+        }
+        let mut next = original.clone();
+        next.snap_to_lyric = !next.snap_to_lyric;
+        let changes = Changes::between(&original, &next);
+        assert_scopes(changes.scopes, &[]);
+        assert!(!changes.refresh && !changes.theme);
+    }
+
+    #[test]
+    fn shared_player_dependencies_keep_all_affected_consumers() {
+        let original = Preferences::default();
+        let mut next = original.clone();
+        next.fonts.global = "Arial".into();
+        assert_scopes(
+            Changes::between(&original, &next).scopes,
+            &[
+                Scope::Player,
+                Scope::DesktopLyrics,
+                Scope::PlayerLyrics,
+                Scope::TimedText,
+            ],
+        );
+
+        let mut next = original.clone();
+        next.lyric_offsets.set(
+            &crate::service_adapter::state::Playback {
+                media_id: Some("test-track".into()),
+                ..Default::default()
+            },
+            100,
+        );
+        assert_scopes(
+            Changes::between(&original, &next).scopes,
+            &[
+                Scope::Player,
+                Scope::DesktopLyrics,
+                Scope::PlayerLyrics,
+                Scope::TimedText,
+            ],
+        );
+    }
+
+    #[test]
+    fn combined_player_edits_preserve_each_consumer() {
+        let original = Preferences::default();
+        let mut next = original.clone();
+        next.spectrum_reverse = !next.spectrum_reverse;
+        next.lyrics.translation = !next.lyrics.translation;
+        next.time_format = next.time_format.next();
+        assert_scopes(
+            Changes::between(&original, &next).scopes,
+            &[
+                Scope::Player,
+                Scope::Spectrum,
+                Scope::PlayerLyrics,
+                Scope::TimedText,
+            ],
+        );
+    }
+
+    #[test]
+    fn sidebar_settings_do_not_wake_header_but_layout_changes_do() {
         let original = Preferences::default();
         let mut next = original.clone();
         next.sidebar.hidden_keys.insert("/history".into());
         let changes = Changes::between(&original, &next);
-        assert_eq!(
-            changes.scopes,
-            [true, false, false, false, false, false, false, false, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::Sidebar]);
         assert!(!changes.refresh && !changes.theme);
+
+        next = original.clone();
+        next.collapsed_sidebar = true;
+        let changes = Changes::between(&original, &next);
+        assert_scopes(changes.scopes, &[Scope::Sidebar, Scope::WindowHeader]);
     }
 
     #[test]
@@ -272,27 +433,30 @@ mod tests {
         let mut next = original.clone();
         next.route_transition = super::RouteTransition::Zoom;
         let changes = Changes::between(&original, &next);
-        assert_eq!(
-            changes.scopes,
-            [false, false, false, false, false, false, false, true, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::RouteMotion]);
         assert!(!changes.refresh && !changes.theme);
 
         next = original.clone();
         next.seamless_transition = true;
         let changes = Changes::between(&original, &next);
-        assert_eq!(
-            changes.scopes,
-            [false, true, false, false, false, false, false, true, false]
-        );
+        assert_scopes(changes.scopes, &[Scope::Player, Scope::RouteMotion]);
         assert!(!changes.refresh && !changes.theme);
 
         next = original.clone();
         next.reduce_motion = true;
         let changes = Changes::between(&original, &next);
-        assert_eq!(
+        assert_scopes(
             changes.scopes,
-            [true, true, true, false, false, false, false, true, false]
+            &[
+                Scope::Sidebar,
+                Scope::Player,
+                Scope::DesktopLyrics,
+                Scope::RouteMotion,
+                Scope::WindowHeader,
+                Scope::PlayerLyrics,
+                Scope::TimedText,
+                Scope::Spectrum,
+            ],
         );
         assert!(changes.refresh);
         assert!(!changes.theme);

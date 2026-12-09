@@ -208,6 +208,7 @@ pub(super) fn all() -> impl Iterator<Item = Setting> {
         #[cfg(windows)]
         super::services::settings::ALL,
         super::ai::settings::ALL,
+        super::vcp::settings::ALL,
         super::media_sources::settings::ALL,
         super::download::settings::ALL,
         super::cache::settings::ALL,

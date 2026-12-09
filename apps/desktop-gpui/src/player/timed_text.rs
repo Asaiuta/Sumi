@@ -94,7 +94,7 @@ impl TimedText {
                 }
             }),
             _preferences: crate::preferences::observe(
-                crate::preferences::Scope::Player,
+                crate::preferences::Scope::TimedText,
                 cx,
                 |this, cx| this.refresh(cx),
             ),
@@ -389,11 +389,13 @@ impl Render for TimedText {
                 let line_height = px(if self.compact { 15. } else { 20. });
                 div()
                     .h(line_height)
+                    .w_full()
                     .min_w_0()
                     .child(
                         div()
                             .relative()
                             .top(px(frame.y))
+                            .w_full()
                             .opacity(frame.opacity)
                             .text_size(px(if self.compact { 12. } else { 14. }))
                             .line_height(line_height)
@@ -606,13 +608,19 @@ mod tests {
                     text: "你".into(),
                     start_time: 1.,
                     end_time: 2.,
+                    roman: None,
+                    ruby: None,
                 },
                 Word {
                     text: "好".into(),
                     start_time: 2.,
                     end_time: 3.,
+                    roman: None,
+                    ruby: None,
                 },
             ],
+            speaker: None,
+            background: vec![],
         };
         assert_eq!(
             super::subtitle(&line, BarLyricMode::Word, 1.),

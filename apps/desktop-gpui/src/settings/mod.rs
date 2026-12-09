@@ -243,6 +243,7 @@ pub struct SettingsView {
     online: Entity<online::OnlineSettings>,
     download: Entity<download::Download>,
     download_picker: Option<Task<()>>,
+    pub(crate) update_dialog: Entity<crate::software_update::UpdateDialog>,
     exclusive_confirm: bool,
     audio_confirm_focus: FocusHandle,
     audio_restore_focus: crate::modal::FocusRestore,
@@ -284,6 +285,7 @@ impl SettingsView {
     pub fn new(
         client: std::sync::Arc<crate::service_adapter::Client>,
         sources: Entity<crate::media_sources::Sources>,
+        update_dialog: Entity<crate::software_update::UpdateDialog>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -360,6 +362,11 @@ impl SettingsView {
             cx.observe(&download, |_, _, cx| cx.notify()),
             cx.observe(&online, |_, _, cx| cx.notify()),
             cx.observe(&ai, |_, _, cx| cx.notify()),
+            cx.observe(&update_dialog, |this, _, cx| {
+                if this.open && this.category == Category::About {
+                    cx.notify();
+                }
+            }),
             cx.observe(&lyric_repository, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -416,6 +423,7 @@ impl SettingsView {
             online,
             download,
             download_picker: None,
+            update_dialog,
             exclusive_confirm: false,
             audio_confirm_focus: cx.focus_handle(),
             audio_restore_focus: crate::modal::FocusRestore::default(),
@@ -769,7 +777,7 @@ impl Render for SettingsView {
                             .text_size(p.unit(10.))
                             .bg(tint(crate::theme::colors(cx).accent, 0.15))
                             .text_color(rgb(crate::theme::colors(cx).accent))
-                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                            .child(format!("v{}", about::APP_VERSION)),
                     ),
             );
         let popup = p

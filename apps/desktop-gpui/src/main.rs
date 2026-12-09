@@ -54,6 +54,7 @@ mod modal;
 mod native_probe;
 mod navigation;
 mod ncm;
+mod onboarding;
 mod online;
 mod online_likes;
 mod online_playback;
@@ -86,6 +87,7 @@ mod shell;
 mod shortcuts;
 mod sidebar_config;
 mod sidebar_preferences;
+pub(crate) mod software_update;
 mod statistics;
 mod surface;
 mod text_input;
@@ -114,6 +116,9 @@ struct Desktop {
     header: Entity<shell::WindowHeader>,
     player: Entity<player::PlayerView>,
     settings: Entity<settings::SettingsView>,
+    onboarding: Option<Entity<onboarding::Wizard>>,
+    _onboarding_completed: Option<Subscription>,
+    update_dialog: Entity<software_update::UpdateDialog>,
     close: Entity<close::CloseDialog>,
     _player_navigation: Subscription,
     _visibility: Vec<Subscription>,
@@ -130,6 +135,7 @@ struct Desktop {
 impl Desktop {
     fn new(
         client: Arc<service_adapter::Client>,
+        show_onboarding: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -159,8 +165,16 @@ impl Desktop {
                     .configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
             });
         let sources = cx.new(|_| media_sources::Sources::new(client.clone()));
-        let settings =
-            cx.new(|cx| settings::SettingsView::new(client.clone(), sources.clone(), window, cx));
+        let update_dialog = cx.new(software_update::UpdateDialog::new);
+        let settings = cx.new(|cx| {
+            settings::SettingsView::new(
+                client.clone(),
+                sources.clone(),
+                update_dialog.clone(),
+                window,
+                cx,
+            )
+        });
         let sidebar_config = cx.new(|cx| sidebar_config::Config::new(client.clone(), cx));
         let shell = cx.new(|cx| {
             shell::Shell::new(
@@ -173,6 +187,23 @@ impl Desktop {
             )
         });
         let recognition = shell.read(cx).recognition_dialog();
+        let onboarding = show_onboarding.then(|| {
+            let roots = shell.read(cx).root_manager(cx);
+            cx.new(|cx| onboarding::Wizard::new(roots, cx))
+        });
+        let onboarding_completed = onboarding.as_ref().map(|wizard| {
+            cx.subscribe_in(
+                wizard,
+                window,
+                |this, _, _: &onboarding::Completed, window, cx| {
+                    this.onboarding = None;
+                    window.focus(&this.focus, cx);
+                    this.update_dialog
+                        .update(cx, |dialog, cx| dialog.check_on_startup(window, cx));
+                    cx.notify();
+                },
+            )
+        });
         let header = cx.new(|cx| shell::WindowHeader::new(&shell, cx));
         let player =
             cx.new(|cx| player::PlayerView::new(client.clone(), settings.clone(), window, cx));
@@ -199,6 +230,9 @@ impl Desktop {
         desktop_lyrics::init(cx);
         performance_monitor::init(window.window_handle(), cx);
         platform::connect(client.clone(), cx);
+        if !show_onboarding {
+            update_dialog.update(cx, |this, cx| this.check_on_startup(window, cx));
+        }
         let preferences = cx.global::<preferences::Preferences>();
         if preferences.auto_play_on_startup || preferences.remember_playback_progress {
             let request = client.services.playback().restore_at_startup(
@@ -242,6 +276,9 @@ impl Desktop {
             header,
             player,
             settings,
+            onboarding,
+            _onboarding_completed: onboarding_completed,
+            update_dialog,
             close,
             _player_navigation: player_navigation,
             _lyric_library: lyric_library,
@@ -269,6 +306,14 @@ impl Render for Desktop {
         // popups and lists whose content may be replayed from sibling caches.
         if !visibility::is_visible(window, cx) {
             return div().size_full().into_any_element();
+        }
+        if let Some(wizard) = &self.onboarding {
+            return div()
+                .size_full()
+                .relative()
+                .child(wizard.clone())
+                .child(cx.global::<feedback::Feedback>().0.clone())
+                .into_any_element();
         }
         performance_monitor::record_main_render(cx);
         let covered = self.player.read(cx).covers_shell();
@@ -348,6 +393,7 @@ impl Render for Desktop {
                     .cached(StyleRefinement::default().absolute().size_full()),
             )
             .child(self.sidebar_config.clone())
+            .child(self.update_dialog.clone())
             .child(cx.global::<feedback::Feedback>().0.clone())
             .child(self.close.clone())
             .into_any_element()
@@ -369,10 +415,20 @@ impl Startup {
                 this.update(cx, |this, cx| {
                     match result {
                         Ok(ready) => {
-                            let desktop = cx.new(|cx| Desktop::new(ready.client, window, cx));
+                            let show_onboarding =
+                                !cx.global::<preferences::Preferences>().onboarding_completed;
+                            #[cfg(all(windows, feature = "native-probe"))]
+                            let show_onboarding = show_onboarding && ready.probe.is_none();
+                            let desktop = cx
+                                .new(|cx| Desktop::new(ready.client, show_onboarding, window, cx));
                             #[cfg(all(windows, feature = "native-probe"))]
                             native_probe::connect(ready.probe, cx);
-                            desktop.read(cx).focus.clone().focus(window, cx);
+                            let desktop_view = desktop.read(cx);
+                            let focus = desktop_view.onboarding.as_ref().map_or_else(
+                                || desktop_view.focus.clone(),
+                                |wizard| wizard.read(cx).focus_handle(),
+                            );
+                            window.focus(&focus, cx);
                             this.desktop = Some(desktop);
                         }
                         Err(error) => this.error = Some(crate::i18n::error(&error)),
@@ -421,9 +477,11 @@ fn run() -> anyhow::Result<()> {
     let activate = !native_probe::arguments()?.no_activate;
     #[cfg(not(all(windows, feature = "native-probe")))]
     let activate = true;
-    let Some(instance) = platform::instance::Instance::acquire(&runtime::data_directory()?)? else {
+    let data_directory = runtime::data_directory()?;
+    let Some(instance) = platform::instance::Instance::acquire(&data_directory)? else {
         return Ok(());
     };
+    let preferences_path = data_directory.join("preferences.json");
     let instance = Arc::new(instance);
     let primary_instance = instance.clone();
     let (runtime, ready) = runtime::Runtime::launch()?;
@@ -432,8 +490,8 @@ fn run() -> anyhow::Result<()> {
     let search_history = search::history::HistoryStore::open(
         runtime::data_directory()?.join("search-history.json"),
     )?;
-    let preferences = json_store::JsonStore::open(
-        runtime::data_directory()?.join("preferences.json"),
+    let preferences: json_store::JsonStore<preferences::Preferences> = json_store::JsonStore::open(
+        preferences_path,
         crate::tr!("preferences.interface_settings"),
     )?;
     let placement = json_store::JsonStore::open(
@@ -473,6 +531,8 @@ fn run() -> anyhow::Result<()> {
                     window_bounds: Some(bounds),
                     focus: activate,
                     titlebar: None,
+                    #[cfg(windows)]
+                    opaque_fullscreen: true,
                     window_min_size: Some(size(px(960.), px(640.))),
                     ..Default::default()
                 },

@@ -18,6 +18,8 @@ mod refresh;
 mod roots;
 mod tracks;
 
+pub(crate) use roots::RootManager;
+
 pub struct LibraryView {
     client: Arc<Client>,
     snapshot: Arc<Snapshot>,
@@ -41,6 +43,10 @@ pub struct LibraryView {
 impl EventEmitter<Navigate> for LibraryView {}
 
 impl LibraryView {
+    pub(crate) fn root_manager(&self) -> Entity<RootManager> {
+        self.roots.clone()
+    }
+
     pub fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tracks = cx.new(|cx| tracks::Tracks::new(client.clone(), window, cx));
         let folders = cx.new(folders::FolderBrowser::new);

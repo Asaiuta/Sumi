@@ -22,7 +22,6 @@ pub struct PlaylistOrder {
 
 /// Sidebar layout has one owner and serializes alongside the other shell preferences.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SidebarPreferences {
     #[serde(rename = "sidebar_hidden_keys")]
     pub hidden_keys: BTreeSet<String>,

@@ -146,27 +146,23 @@ mod tests {
     }
 
     #[test]
-    fn prior_v2_online_settings_restore_with_reporting_enabled() {
-        let mut backup = Backup::capture(
+    fn backup_requires_complete_current_online_settings() {
+        let backup = Backup::capture(
             Preferences::default(),
             EngineSettings::application_defaults(),
             OnlineSettings::default(),
             Vec::new(),
         )
         .unwrap();
-        backup.domains["online"]
-            .as_object_mut()
-            .unwrap()
-            .remove("ncm_scrobble_enabled");
-        let restored = decode(&serde_json::to_vec(&backup).unwrap()).unwrap();
-        let settings: OnlineSettings =
-            serde_json::from_value(restored.domains["online"].clone()).unwrap();
-        assert!(!settings.ncm_scrobble_enabled);
-        backup.domains["online"]
-            .as_object_mut()
-            .unwrap()
-            .remove("default_level");
-        assert!(backup.validate().is_err());
+        let document = serde_json::to_value(backup).unwrap();
+        for field in ["ncm_scrobble_enabled", "default_level"] {
+            let mut incomplete = document.clone();
+            incomplete["online"].as_object_mut().unwrap().remove(field);
+            assert!(
+                decode(&serde_json::to_vec(&incomplete).unwrap()).is_err(),
+                "{field}"
+            );
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl Sidebar {
             _recommendations: cx.observe(&recommendations, |_, _, cx| cx.notify()),
             _playlists: cx.observe(&playlists, |_, _, cx| cx.notify()),
             _preferences: crate::preferences::observe(
-                crate::preferences::Scope::Shell,
+                crate::preferences::Scope::Sidebar,
                 cx,
                 |_, cx| cx.notify(),
             ),

@@ -5,20 +5,24 @@ use crate::menu::MenuItem;
 
 pub struct WindowHeader {
     shell: WeakEntity<Shell>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 impl WindowHeader {
     pub(crate) fn new(shell: &Entity<Shell>, cx: &mut Context<Self>) -> Self {
         let account = shell.read(cx).account.clone();
         let history = shell.read(cx).history.clone();
+        let update_dialog = shell.read(cx).settings.read(cx).update_dialog.clone();
         Self {
             shell: shell.downgrade(),
             _subscriptions: [
                 cx.observe(&account, |_, _, cx| cx.notify()),
                 cx.observe(&history, |_, _, cx| cx.notify()),
-                crate::preferences::observe(crate::preferences::Scope::Shell, cx, |_, cx| {
-                    cx.notify()
-                }),
+                cx.observe(&update_dialog, |_, _, cx| cx.notify()),
+                crate::preferences::observe(
+                    crate::preferences::Scope::WindowHeader,
+                    cx,
+                    |_, cx| cx.notify(),
+                ),
             ],
         }
     }
@@ -116,6 +120,8 @@ impl Shell {
     fn header_controls(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::colors(cx);
         let menu_view = cx.entity().downgrade();
+        let update_dialog = self.settings.read(cx).update_dialog.clone();
+        let update_available = update_dialog.read(cx).available();
         let button = |id, label, glyph, size| {
             circle(id, label, glyph, 40., colors.ink)
                 .glyph(size)
@@ -189,6 +195,14 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
             )
+            .when(update_available, |bar| {
+                bar.child(
+                    button("software-update", "settings.update_dialog_title", Icon::Download, 20.)
+                        .on_click(move |_, window, cx| {
+                            update_dialog.update(cx, |this, cx| this.open(window, cx));
+                        }),
+                )
+            })
             .child(
                 button(
                     "recognition",

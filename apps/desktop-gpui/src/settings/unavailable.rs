@@ -93,20 +93,7 @@ const GROUPS: &[Group] = &[
         status: Status::Unavailable,
         keys: &[
             "settings.option_lyric_source_preference",
-            "settings.option_smart_prefer_online",
             "settings.option_prefer_plugin_lyric",
-            "settings.option_lyric_source_order",
-            "settings.option_lyric_format_order",
-        ],
-    },
-    Group {
-        category: Category::Lyrics,
-        title: "settings.group_ttml",
-        reason: "settings.requires_ttml",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_enable_online_ttmllyric",
-            "settings.option_amll_db_server",
         ],
     },
     Group {
@@ -124,25 +111,7 @@ const GROUPS: &[Group] = &[
         title: "settings.group_rich",
         reason: "settings.requires_rich",
         status: Status::Unavailable,
-        keys: &[
-            "settings.option_show_ruby",
-            "settings.option_show_word_romanization",
-            "settings.option_auto_lyric_align",
-            "settings.option_bg_always_below",
-        ],
-    },
-    Group {
-        category: Category::Lyrics,
-        title: "settings.group_effects",
-        reason: "settings.requires_effects",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_lyric_blend_mode",
-            "settings.option_enable_balanced_wrap",
-            "settings.option_enable_float_animation",
-            "settings.option_enable_emphasize_effect",
-            "settings.option_enable_blur",
-        ],
+        keys: &[],
     },
     Group {
         category: Category::ExternalLyrics,
@@ -278,16 +247,6 @@ const GROUPS: &[Group] = &[
             "settings.option_clear_background",
             "settings.option_clear_ttml",
             "settings.option_clear_match",
-        ],
-    },
-    Group {
-        category: Category::About,
-        title: about::UPDATE_GROUP,
-        reason: about::UPDATE_UNAVAILABLE,
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_update_channel",
-            "settings.option_auto_check_update",
         ],
     },
 ];

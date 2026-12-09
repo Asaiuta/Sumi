@@ -42,7 +42,7 @@ impl Spectrum {
                 this.refresh(cx);
             }),
             _preferences: crate::preferences::observe(
-                crate::preferences::Scope::Player,
+                crate::preferences::Scope::Spectrum,
                 cx,
                 |this, cx| {
                     this.refresh(cx);

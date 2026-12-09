@@ -69,6 +69,7 @@ pub struct ValueSlider {
     _seek_state: Option<Subscription>,
     _visibility: Vec<Subscription>,
     _events: Subscription,
+    _preferences: Option<Subscription>,
 }
 
 impl EventEmitter<VolumeSliderEvent> for ValueSlider {}
@@ -128,6 +129,13 @@ impl ValueSlider {
             SliderKind::Seek { .. } => 0.001,
             SliderKind::Volume => 0.01,
         };
+        let preferences = matches!(kind, SliderKind::Seek { tooltip: true }).then(|| {
+            crate::preferences::observe(crate::preferences::Scope::SeekTooltip, cx, |this, cx| {
+                if this.active && this.visible {
+                    cx.notify();
+                }
+            })
+        });
         let state = cx.new(|_| SliderState::new().min(0.).max(1.).step(step));
         let events = cx.subscribe(&state, move |this, _, event, cx| {
             match event {
@@ -199,6 +207,7 @@ impl ValueSlider {
             _seek_state: seek_state_updates,
             _visibility: Vec::new(),
             _events: events,
+            _preferences: preferences,
         }
     }
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -301,7 +310,7 @@ impl ValueSlider {
         style: SliderStyle,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self._visibility.is_empty() {
             self.visible = crate::visibility::is_visible(window, cx);
             self._visibility = crate::visibility::observe(window, cx, |this, visible, cx| {
@@ -325,7 +334,8 @@ impl ValueSlider {
                     }
                 }));
         }
-        if self.style != style {
+        let style_changed = self.style != style;
+        if style_changed {
             self.style = style;
             cx.notify();
         }
@@ -338,6 +348,7 @@ impl ValueSlider {
                 state.set_value(ratio.clamp(0., 1.), window, cx)
             });
         }
+        style_changed
     }
 }
 impl Render for ValueSlider {

@@ -440,6 +440,23 @@ mod tests {
     }
 
     #[test]
+    fn lyric_renderer_effect_controls_are_available_and_not_listed_as_unavailable() {
+        use crate::settings::{Status, lyrics::settings};
+
+        let unavailable = crate::settings::unavailable::settings()
+            .map(|setting| setting.key)
+            .collect::<Vec<_>>();
+        for setting in [
+            settings::BALANCED_WRAP,
+            settings::FLOAT_ANIMATION,
+            settings::EMPHASIZE_EFFECT,
+        ] {
+            assert!(matches!(setting.status, Status::Available));
+            assert!(!unavailable.contains(&setting.key));
+        }
+    }
+
+    #[test]
     fn refresh_tracks_dynamic_descriptions_and_available_rows() {
         let first = crate::settings::download::settings::DOWNLOAD_FOLDER;
         let second = crate::settings::appearance::settings::THEME_MODE;

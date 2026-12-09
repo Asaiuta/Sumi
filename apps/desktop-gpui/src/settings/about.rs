@@ -1,13 +1,21 @@
 use super::*;
 use crate::assets::Icon;
+use crate::software_update::{self, Channel};
 use crate::{controls::ActionButton, typography::label};
 
-pub(super) const UPDATE_GROUP: &str = "settings.group_updates";
-pub(super) const UPDATE_UNAVAILABLE: &str = "settings.requires_updates";
+const UPDATE_GROUP: &str = "settings.group_updates";
+pub(super) const APP_VERSION: &str = if software_update::RELEASE_VERSION.is_empty() {
+    env!("CARGO_PKG_VERSION")
+} else {
+    software_update::RELEASE_VERSION
+};
 
 impl SettingsView {
-    pub(super) fn about(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
+    pub(super) fn about(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         let colors = crate::theme::colors(cx);
+        let update_dialog = self.update_dialog.clone();
+        let checking = update_dialog.read(cx).is_checking();
+        let update_available = update_dialog.read(cx).available();
         let brand = setting_card(self.scale, cx)
             .px(self.unit(16.))
             .py(self.unit(12.))
@@ -40,7 +48,7 @@ impl SettingsView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(colors.accent))
                                     .bg(tint(colors.accent, 0.10))
-                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                                    .child(format!("v{APP_VERSION}")),
                             ),
                     ),
             )
@@ -49,16 +57,26 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(self.unit(8.))
-                    .child(
-                        ActionButton::labeled(
-                            "about-check-update",
-                            crate::i18n::text(settings::CHECK_UPDATE.key),
-                            36.,
+                    .when(software_update::SUPPORTED, |actions| {
+                        actions.child(
+                            ActionButton::labeled(
+                                "about-check-update",
+                                if update_available {
+                                    crate::tr!("settings.update_dialog_title")
+                                } else {
+                                    crate::i18n::text(settings::CHECK_UPDATE.key)
+                                },
+                                36.,
+                            )
+                            .icon(Icon::Refresh)
+                            .scaled(self.scale)
+                            .disabled(checking)
+                            .on_click(move |_, window, cx| {
+                                update_dialog
+                                    .update(cx, |this, cx| this.check_manually(window, cx));
+                            }),
                         )
-                        .icon(Icon::Refresh)
-                        .scaled(self.scale)
-                        .disabled(true),
-                    )
+                    })
                     .child(
                         ActionButton::labeled("about-logs", crate::tr!("settings.open_logs"), 36.)
                             .scaled(self.scale)
@@ -78,7 +96,8 @@ impl SettingsView {
                                 ),
                             }),
                     ),
-            );
+            )
+            .children(self.release_status(cx));
         let link_grid = || div().grid().grid_cols(3).gap(self.unit(10.));
         let projects = link_grid().children(
             [
@@ -143,7 +162,7 @@ impl SettingsView {
             .line_height(self.unit(20.))
             .children(
                 [
-                    (crate::tr!("settings.version"), env!("CARGO_PKG_VERSION")),
+                    (crate::tr!("settings.version"), APP_VERSION),
                     (crate::tr!("settings.interface"), "GPUI / Rust"),
                     (
                         crate::tr!("settings.operating_system"),
@@ -162,13 +181,20 @@ impl SettingsView {
                         .child(label(value))
                 }),
             );
-        vec![
-            self.section(
-                "settings.about",
-                [SettingRow::block(settings::APPLICATION_VERSION, brand)],
+        let mut update_rows = vec![SettingRow::block(settings::APPLICATION_VERSION, brand)];
+        if software_update::SUPPORTED {
+            update_rows.push(self.update_channel(window, cx));
+            update_rows.push(self.toggle(
+                "update-check-on-startup",
+                settings::AUTO_CHECK_UPDATE,
+                |p| p.software_update.check_on_startup,
+                |p, enabled| p.software_update.check_on_startup = enabled,
+                window,
                 cx,
-            ),
-            unavailable::section(UPDATE_GROUP, self, cx),
+            ));
+        }
+        vec![
+            self.section(UPDATE_GROUP, update_rows, cx),
             self.section(
                 "settings.special_thanks",
                 [SettingRow::block(settings::OPEN_SOURCE_PROJECTS, projects)],
@@ -189,6 +215,84 @@ impl SettingsView {
             ),
         ]
     }
+
+    fn update_channel(&self, window: &mut Window, cx: &mut Context<Self>) -> SettingRow {
+        let update_dialog = self.update_dialog.clone();
+        self.row(
+            settings::UPDATE_CHANNEL,
+            |_, cx| {
+                let current = cx.global::<Preferences>().software_update.channel;
+                let selected = Channel::ALL.iter().position(|&channel| channel == current);
+                crate::select_field::SelectField::new(
+                    "update-channel",
+                    crate::i18n::text(settings::UPDATE_CHANNEL.key),
+                    &[
+                        crate::tr!("settings.update_channel_installed"),
+                        crate::tr!("settings.update_channel_stable"),
+                        crate::tr!("settings.update_channel_preview"),
+                    ],
+                    selected.unwrap_or_default(),
+                )
+                .scaled(self.scale)
+                .on_change(move |index, window, cx| {
+                    let channel = Channel::ALL[index];
+                    if cx.global::<Preferences>().software_update.channel == channel {
+                        return;
+                    }
+                    preferences::change(cx, |p| p.software_update.channel = channel);
+                    update_dialog.update(cx, |this, cx| this.reset(window, cx));
+                })
+            },
+            cx,
+            window,
+        )
+    }
+
+    fn release_status(&self, cx: &App) -> Option<Div> {
+        use software_update::Status;
+        let mut release = None;
+        let update = self.update_dialog.read(cx);
+        let message = if update.is_checking() {
+            crate::tr!("settings.update_checking").into()
+        } else {
+            match update.result()? {
+                Ok(Status::Available(details)) => {
+                    crate::tf!("settings.update_available", version = details.version)
+                }
+                Ok(Status::Published(details)) => {
+                    release = Some(&details.version);
+                    crate::tf!("settings.update_published", version = details.version)
+                }
+                Ok(Status::UpToDate) => crate::tr!("settings.update_up_to_date").into(),
+                Ok(Status::NoRelease) => crate::tr!("settings.update_no_release").into(),
+                Err(()) => crate::tr!("settings.update_check_failed").into(),
+            }
+        };
+        let colors = crate::theme::colors(cx);
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(self.unit(8.))
+                .text_color(rgb(colors.muted))
+                .child(div().min_w_0().child(label(message)))
+                .when_some(release, |row, version| {
+                    let url = software_update::release_url(version);
+                    row.child(
+                        ActionButton::labeled(
+                            "about-open-release",
+                            crate::tr!("settings.update_open_release"),
+                            36.,
+                        )
+                        .scaled(self.scale)
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                }),
+        )
+    }
+
     fn about_link(
         &self,
         id: &'static str,
@@ -233,10 +337,16 @@ describe_settings! {
         "settings.application_version",
         "settings.application_version",
     );
-    CHECK_UPDATE = Setting::text(Category::About, "settings.option_check_update_now", UPDATE_UNAVAILABLE)
-        .with_status(Status::Unavailable)
+    CHECK_UPDATE = Setting::text(Category::About, "settings.option_check_update_now", "settings.update_check_help")
         .in_group(UPDATE_GROUP)
+        .when(|_, _| software_update::SUPPORTED)
         .located_at(settings::APPLICATION_VERSION);
+    UPDATE_CHANNEL = Setting::text(Category::About, "settings.option_update_channel", "settings.update_channel_help")
+        .in_group(UPDATE_GROUP)
+        .when(|_, _| software_update::SUPPORTED);
+    AUTO_CHECK_UPDATE = Setting::text(Category::About, "settings.option_auto_check_update", "settings.update_auto_check_help")
+        .in_group(UPDATE_GROUP)
+        .when(|_, _| software_update::SUPPORTED);
     OPEN_SOURCE_PROJECTS = Setting::text(
         Category::About,
         "settings.open_source_projects",

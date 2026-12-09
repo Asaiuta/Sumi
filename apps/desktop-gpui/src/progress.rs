@@ -53,6 +53,8 @@ mod tests {
             translated: None,
             roman: None,
             words: Vec::new(),
+            speaker: None,
+            background: vec![],
         });
         assert_eq!(snap(&lines, 1.), 1.);
         assert_eq!(snap(&lines, 2.5), 5.);

@@ -49,6 +49,7 @@ macro_rules! preferences {
 
 preferences! {
     locale: crate::i18n::Locale = crate::i18n::Locale::default() => Locale;
+    onboarding_completed: bool = false => Passive;
     track_sorts: std::collections::BTreeMap<String, crate::track_sort::Sort> = Default::default() => Passive;
     color_mode: ColorMode = ColorMode::System => Theme;
     theme_source: ThemeSource = ThemeSource::Default => Theme;
@@ -58,47 +59,36 @@ preferences! {
     reduce_motion: bool = false => Motion;
     route_transition: RouteTransition = RouteTransition::Fade => RouteMotion;
     seamless_transition: bool = false => SharedElements;
-    collapsed_sidebar: bool = false => Shell;
+    collapsed_sidebar: bool = false => SidebarLayout;
     #[serde(flatten)]
-    sidebar: crate::sidebar_preferences::SidebarPreferences = Default::default() => Shell;
-    media_sources_enabled: bool = true => Shell;
-    online_playlists: bool = false => Shell;
-    sidebar_playlist_cover: bool = false => Shell;
-    compact_tracks: bool = false => RouteContent;
-    #[serde(default)]
+    sidebar: crate::sidebar_preferences::SidebarPreferences = Default::default() => Sidebar;
+    media_sources_enabled: bool = true => Sidebar;
+    online_playlists: bool = false => Sidebar;
+    sidebar_playlist_cover: bool = false => Sidebar;
+    compact_tracks: bool = false => TrackLayout;
     search_play_scope: PlayScope = PlayScope::Track => Passive;
-    #[serde(default)]
     song_list_play_scope: PlayScope = PlayScope::Track => Passive;
-    bar_lyrics: bool = false => Player;
-    #[serde(default)]
-    bar_lyric_mode: BarLyricMode = BarLyricMode::Original => Player;
-    #[serde(default)]
+    bar_lyrics: bool = false => TimedText;
+    bar_lyric_mode: BarLyricMode = BarLyricMode::Original => TimedText;
     show_bar_quality_switch: bool = false => Player;
-    #[serde(default = "show_source_by_default")]
-    show_playback_source: bool = show_source_by_default() => Player;
-    #[serde(default)]
+    show_playback_source: bool = true => Player;
     keep_screen_awake: bool = false => Passive;
-    progress_tooltip: bool = true => Player;
-    progress_lyrics: bool = false => Player;
-    snap_to_lyric: bool = false => Player;
-    time_format: TimeFormat = TimeFormat::default() => Player;
+    progress_tooltip: bool = true => SeekTooltip;
+    progress_lyrics: bool = false => SeekTooltip;
+    snap_to_lyric: bool = false => Passive;
+    time_format: TimeFormat = TimeFormat::default() => TimedText;
     auto_center_cover: bool = true => Player;
     auto_immersive: bool = true => Player;
-    spectrum_enabled: bool = false => Player;
-    spectrum_bar_width: u8 = 4 => Player;
-    spectrum_reverse: bool = false => Player;
-    #[serde(default)]
+    spectrum_enabled: bool = false => Spectrum;
+    spectrum_bar_width: u8 = 4 => Spectrum;
+    spectrum_reverse: bool = false => Spectrum;
     motion_cover_source: MotionCoverSource = MotionCoverSource::Off => Player;
-    player_background: PlayerBackground = PlayerBackground::default() => Player;
-    #[serde(default)]
-    fluid_background: FluidBackground = FluidBackground::default() => Player;
-    #[serde(default)]
+    player_background: PlayerBackground = PlayerBackground::default() => PlayerSpectrum;
+    fluid_background: FluidBackground = FluidBackground::default() => PlayerSpectrum;
     player_layout: PlayerLayout = PlayerLayout::Classic => Player;
     cover_ratio: f32 = 0.45 => Player;
-    lyrics: LyricStyle = LyricStyle::default() => Player;
-    #[serde(default)]
+    lyrics: LyricStyle = LyricStyle::default() => PlayerLyrics;
     lyric_exclusion: LyricExclusion = LyricExclusion::default() => LyricExclusion;
-    #[serde(default)]
     lyric_resolution: LyricResolutionOptions = LyricResolutionOptions::default() => LyricResolution;
     local_lyrics: LocalLyricLibrary = LocalLyricLibrary::default() => LyricLibrary;
     lyric_offsets: LyricOffsets = LyricOffsets::default() => Lyrics;
@@ -107,11 +97,9 @@ preferences! {
     shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
     global_shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
     global_enabled: bool = true => Shortcuts;
-    #[serde(default)]
     show_performance_monitor: bool = false => Passive;
-    #[serde(default)]
     auto_play_on_startup: bool = false => Passive;
-    #[serde(default)]
+    software_update: crate::software_update::Preferences = Default::default() => Passive;
     remember_playback_progress: bool = false => Passive;
     remember_window_state: bool = true => Passive;
     close_action: CloseAction = CloseAction::default() => Passive;
@@ -136,9 +124,6 @@ pub enum RouteTransition {
 
 impl RouteTransition {
     pub const ALL: [Self; 4] = [Self::None, Self::Fade, Self::Slide, Self::Zoom];
-}
-fn show_source_by_default() -> bool {
-    true
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,66 +348,34 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
 }
 
 #[cfg(test)]
-mod preference_compatibility_tests {
-    use super::{BarLyricMode, Preferences};
+mod preference_document_tests {
+    use super::Preferences;
 
     #[test]
-    fn older_documents_keep_the_original_playback_presentation() {
-        let mut document = serde_json::to_value(Preferences::default()).unwrap();
-        let fields = document.as_object_mut().unwrap();
-        for key in [
-            "bar_lyric_mode",
-            "show_bar_quality_switch",
+    fn documents_require_current_fields() {
+        for field in [
+            "onboarding_completed",
             "show_playback_source",
-            "keep_screen_awake",
+            "software_update",
+            "sidebar_nav_groups",
         ] {
-            fields.remove(key);
+            let mut document = serde_json::to_value(Preferences::default()).unwrap();
+            document.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<Preferences>(document).is_err(),
+                "{field}"
+            );
         }
-        fields
-            .get_mut("lyrics")
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("auto_timing");
-        let loaded: Preferences = serde_json::from_value(document).unwrap();
-        assert!(loaded.bar_lyric_mode == BarLyricMode::Original);
-        assert!(loaded.show_playback_source);
-        assert!(!loaded.show_bar_quality_switch);
-        assert!(!loaded.keep_screen_awake);
-        assert!(!loaded.lyrics.auto_timing);
     }
 
     #[test]
-    fn legacy_sidebar_json_flattens_into_one_sidebar_state() {
-        let mut document = serde_json::to_value(Preferences::default()).unwrap();
-        let fields = document.as_object_mut().unwrap();
-        fields.insert(
-            "sidebar_hidden_keys".into(),
-            serde_json::json!(["/history", "group-my-playlists"]),
-        );
-        for key in [
-            "sidebar_nav_groups",
-            "sidebar_keep_empty_divider",
-            "sidebar_name_with_divider",
-            "sidebar_playlist_order",
-        ] {
-            fields.remove(key);
-        }
+    fn fresh_preferences_show_onboarding_until_completion_is_saved() {
+        let fresh = Preferences::default();
+        assert!(!fresh.onboarding_completed);
 
-        let mut loaded: Preferences = serde_json::from_value(document).unwrap();
-        loaded.normalize();
-        assert!(loaded.sidebar.hidden_keys.contains("/history"));
-        assert!(loaded.sidebar.hidden_keys.contains("group-my-playlists"));
-        assert_eq!(
-            loaded.sidebar.nav_groups,
-            crate::sidebar_preferences::default_navigation_groups()
-        );
-
-        let serialized = serde_json::to_value(loaded).unwrap();
-        let fields = serialized.as_object().unwrap();
-        assert!(fields.contains_key("sidebar_hidden_keys"));
-        assert!(fields.contains_key("sidebar_nav_groups"));
-        assert!(!fields.contains_key("sidebar"));
+        let saved = serde_json::to_value(fresh).unwrap();
+        let loaded: Preferences = serde_json::from_value(saved).unwrap();
+        assert!(!loaded.onboarding_completed);
     }
 }
 
