@@ -94,7 +94,7 @@ pub(crate) fn validate_path(path: &str) -> Result<String, String> {
     }
 }
 
-pub(crate) fn looks_like_http_url(path: &str) -> bool {
+pub fn looks_like_http_url(path: &str) -> bool {
     path.get(..7)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
         || path

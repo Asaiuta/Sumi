@@ -1,5 +1,6 @@
 //! Library catalog facts and view rules, independent of storage and application lifetime.
 pub(crate) mod path;
+pub use crate::source_policy::looks_like_http_url;
 mod query;
 pub(crate) mod summary;
 mod types;
