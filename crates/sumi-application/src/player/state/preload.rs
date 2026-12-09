@@ -1,5 +1,14 @@
 use super::*;
 
+/// Control-side completion of one preload. Internal callback phases stay in player.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GaplessCompletion {
+    Pending,
+    Activated,
+    Abandoned,
+    Stale,
+}
+
 struct GaplessIdentityPublicationGuard<'a> {
     pending: &'a AtomicBool,
 }
@@ -40,6 +49,43 @@ pub(crate) enum GaplessTrackPublicationAttempt<'a> {
 }
 
 impl SharedState {
+    pub(crate) fn gapless_completion(
+        &self,
+        load_generation: u64,
+        generation: u64,
+    ) -> GaplessCompletion {
+        if self.loading.load_generation.load(Ordering::Acquire) != load_generation {
+            return GaplessCompletion::Stale;
+        }
+        if self.gapless_generation_published(generation, None) {
+            return GaplessCompletion::Activated;
+        }
+        match self.gapless_owner_receipt() {
+            (token, OUTCOME_ACTIVATED) if token == generation => {
+                return GaplessCompletion::Activated;
+            }
+            (token, OUTCOME_ABANDONED) if token == generation => {
+                return GaplessCompletion::Abandoned;
+            }
+            _ => {}
+        }
+        let (current, phase) = self.preload_claim_snapshot();
+        if current != generation {
+            return GaplessCompletion::Stale;
+        }
+        match phase {
+            PreloadClaimPhase::Cancelled | PreloadClaimPhase::Withdrawn => {
+                GaplessCompletion::Abandoned
+            }
+            // Installation alone is insufficient: wait for the audio owner's receipt.
+            _ => GaplessCompletion::Pending,
+        }
+    }
+
+    pub(crate) fn release_armed_manual_promote(&self) -> bool {
+        self.release_manual_promote_to_staged(self.preload_generation())
+    }
+
     pub(crate) fn gapless_generation_published(
         &self,
         generation: u64,
@@ -1155,6 +1201,30 @@ impl SharedState {
 #[cfg(test)]
 mod claim_tests {
     use super::*;
+
+    #[test]
+    fn completion_waits_for_owner_and_preserves_published_receipt() {
+        let shared = SharedState::new();
+        let load = shared.loading.load_generation.load(Ordering::Acquire);
+        let token = shared.begin_preload("next.wav".into(), Some(9)).unwrap();
+        assert!(shared.publish_pending_preload_owner(token));
+        assert_eq!(shared.claim_preload_for_activation(token), Some(false));
+        assert!(shared.mark_preload_swapped(token, false));
+        assert_eq!(shared.mark_preload_installed(token), Some(false));
+        assert_eq!(
+            shared.gapless_completion(load, token),
+            GaplessCompletion::Pending
+        );
+        shared.publish_gapless_owner_receipt();
+        assert_eq!(
+            shared.gapless_completion(load, token),
+            GaplessCompletion::Activated
+        );
+        assert_eq!(
+            shared.gapless_completion(load.wrapping_add(1), token),
+            GaplessCompletion::Stale
+        );
+    }
 
     #[test]
     fn timeout_cancel_and_callback_claim_are_mutually_exclusive() {

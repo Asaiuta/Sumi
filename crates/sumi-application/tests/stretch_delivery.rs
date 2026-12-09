@@ -27,8 +27,8 @@ struct Tone {
 
 const TEST_IDENTITY: DeliveryIdentity = DeliveryIdentity {
     track_identity: 1,
-    seek_serial: 0,
-    window_seek_serial: 0,
+    segment_serial: 0,
+
     parameter_revision: 0,
 };
 
@@ -468,7 +468,7 @@ fn worker_backpressure_seek_rejects_old_partial_block_and_joins() {
                 ..Controls::default()
             },
             DeliveryIdentity {
-                seek_serial: 1,
+                segment_serial: 1,
                 ..TEST_IDENTITY
             },
         )
@@ -477,7 +477,7 @@ fn worker_backpressure_seek_rejects_old_partial_block_and_joins() {
     wait_for(&worker, second, || worker.ready_blocks(second) > 10);
     let before = allocations::snapshot();
     let current_identity = DeliveryIdentity {
-        seek_serial: 1,
+        segment_serial: 1,
         ..TEST_IDENTITY
     };
     let span = consumer.read(second, current_identity, &mut output);

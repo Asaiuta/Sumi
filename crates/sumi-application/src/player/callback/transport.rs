@@ -1,7 +1,13 @@
-//! Seek publication and the callback side of the preload claim protocol.
-use super::source::SourceState;
-use crate::player::state::{RetiredAudioResource, SharedState};
+//! Seek publication and realtime track transitions.
+use super::{crossfade::Crossfade, source::SourceState};
 use crate::player::streaming::rt_view::StreamingRtView;
+use crate::player::{
+    fade::FadeEnvelope,
+    state::{
+        EVENT_NEEDS_PRELOAD_RESET, EVENT_TRACK_CHANGED, EVENT_TRACK_EOF, PlayerState,
+        RetiredAudioResource, SharedState,
+    },
+};
 use std::sync::{Arc, atomic::Ordering};
 /// Consume the lock-free seek-request slot at the top of a callback.
 ///
@@ -87,6 +93,211 @@ pub(super) fn request_gapless_preload_if_needed(
         && !shared.preload_failed_for_load(shared.loading.load_generation.load(Ordering::Acquire))
     {
         shared.preload.needs_preload.store(true, Ordering::Release);
+    }
+}
+
+pub(super) enum TrackBoundary {
+    Promoted(u64),
+    Superseded,
+    Continue,
+}
+
+pub(super) enum EndOfTrack {
+    Promoted(u64),
+    Superseded,
+    WaitForPreload,
+    Drain { waiting_for_fade: bool },
+}
+
+/// Owns the interaction between the fade envelopes and the staged successor.
+pub(crate) struct TrackTransition {
+    pub(super) gapless: GaplessState,
+    crossfade: Crossfade,
+    pub(in crate::player) fade: FadeEnvelope,
+}
+
+impl TrackTransition {
+    pub(super) fn new(channels: usize) -> Self {
+        Self {
+            gapless: GaplessState::default(),
+            crossfade: Crossfade::new(channels),
+            fade: FadeEnvelope::default(),
+        }
+    }
+
+    pub(super) fn reset(&mut self, shared: &SharedState) {
+        self.reset_overlap(shared);
+        self.gapless.reset_wait();
+    }
+
+    pub(super) fn reset_overlap(&mut self, shared: &SharedState) {
+        self.crossfade.reset(shared);
+    }
+
+    pub(super) fn observe_seek(&mut self, shared: &SharedState, serial: u64) {
+        self.crossfade.observe_seek(shared, serial);
+    }
+
+    pub(super) fn begin_render(&mut self, shared: &SharedState, frame: usize) {
+        self.fade.observe_track(
+            shared.loading.load_generation.load(Ordering::Acquire),
+            frame as f64,
+            &shared.fade,
+        );
+        if !shared.manual_promotion_pending() {
+            self.fade.cancel_manual_transition(&shared.fade);
+        }
+    }
+
+    pub(super) fn before_read(
+        &mut self,
+        shared: &SharedState,
+        source: &mut SourceState,
+        active: Option<&Arc<StreamingRtView>>,
+        can_promote: bool,
+    ) -> TrackBoundary {
+        if !can_promote
+            || !shared.manual_promotion_pending()
+            || !self.fade.manual_transition_ready(&shared.fade)
+        {
+            return TrackBoundary::Continue;
+        }
+        match self.gapless.manual_promote(shared, source, active) {
+            GaplessTransition::Activated => TrackBoundary::Promoted(0),
+            GaplessTransition::Obsolete => {
+                self.gapless.abandon(shared);
+                TrackBoundary::Superseded
+            }
+            _ => TrackBoundary::Continue,
+        }
+    }
+
+    pub(super) fn decoded_end(
+        &self,
+        shared: &SharedState,
+        source: &SourceState,
+        active: Option<&Arc<StreamingRtView>>,
+        empty: bool,
+    ) -> Option<u64> {
+        if empty || shared.fade.enabled() || shared.crossfade_enabled.load(Ordering::Acquire) {
+            active.and_then(|rt| source.decoded_end_frame(rt))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn at_eof(
+        &mut self,
+        shared: &SharedState,
+        source: &mut SourceState,
+        successor: Option<&Arc<StreamingRtView>>,
+        frame: u64,
+        output_frames: usize,
+    ) -> EndOfTrack {
+        let waiting_for_fade = if shared.manual_promotion_pending() {
+            !self.fade.manual_transition_ready(&shared.fade)
+        } else {
+            shared.fade.has_pending_fade_out()
+        };
+        if !waiting_for_fade && let Some(active) = successor {
+            let (promotion, start) = self
+                .crossfade
+                .successor_offset(shared, active, frame)
+                .map_or((Promotion::Natural, 0), |(token, start)| {
+                    (Promotion::Crossfade(token), start)
+                });
+            match self.gapless.activate(shared, source, active, promotion) {
+                GaplessTransition::Activated => return EndOfTrack::Promoted(start),
+                GaplessTransition::Obsolete => {
+                    self.gapless.abandon(shared);
+                    return EndOfTrack::Superseded;
+                }
+                GaplessTransition::Waiting if self.gapless.wait(shared, output_frames) => {
+                    return EndOfTrack::WaitForPreload;
+                }
+                _ => {}
+            }
+        }
+        EndOfTrack::Drain { waiting_for_fade }
+    }
+
+    pub(super) fn commit(&mut self, shared: &SharedState, start: u64) -> u64 {
+        let seek = shared.begin_gapless_track(start, || {});
+        self.reset(shared);
+        self.fade.begin_gapless_track(
+            shared.loading.load_generation.load(Ordering::Acquire),
+            start,
+            &shared.fade,
+        );
+        seek
+    }
+
+    pub(super) fn announce_successor(&self, shared: &SharedState) {
+        shared.events.event_flags.fetch_or(
+            EVENT_TRACK_CHANGED | EVENT_NEEDS_PRELOAD_RESET,
+            Ordering::Release,
+        );
+        shared.request_pending_streaming_swap();
+    }
+
+    pub(super) fn finish_eof(&mut self, shared: &SharedState, streaming: bool) {
+        self.gapless.reset_wait();
+        if shared.state.load() == PlayerState::Playing {
+            shared.state.store(PlayerState::Stopped);
+            shared
+                .events
+                .playback_end_count
+                .fetch_add(1, Ordering::AcqRel);
+            shared
+                .events
+                .event_flags
+                .fetch_or(EVENT_TRACK_EOF, Ordering::Release);
+        }
+        if streaming {
+            self.gapless.abandon(shared);
+        }
+    }
+
+    pub(super) fn shape_source(
+        &mut self,
+        shared: &SharedState,
+        samples: &mut [f64],
+        span: std::ops::Range<f64>,
+        channels: usize,
+        decoded_end: Option<u64>,
+        overlap: Option<&Arc<StreamingRtView>>,
+    ) {
+        let frames = samples.len() / channels;
+        let plain_frames = match overlap {
+            Some(active) => self.crossfade.mix(
+                shared,
+                active,
+                span.start.round() as u64,
+                decoded_end,
+                channels,
+                samples,
+            ),
+            None => {
+                self.reset_overlap(shared);
+                None
+            }
+        }
+        .unwrap_or(frames);
+
+        if plain_frames > 0 {
+            let end = decoded_end.unwrap_or_else(|| shared.total_frames.load(Ordering::Acquire));
+            let plain_end =
+                span.start + (span.end - span.start) * plain_frames as f64 / frames as f64;
+            self.fade.apply_source(
+                &mut samples[..plain_frames * channels],
+                channels,
+                span.start..plain_end,
+                end,
+                shared.sample_rate.load(Ordering::Acquire) as u32,
+                &shared.fade,
+            );
+        }
+        self.crossfade.restore_outgoing_gain(samples, channels);
     }
 }
 

@@ -110,6 +110,32 @@ impl SourceState {
             let delivery = stretch.read(&mut self.process_buffer);
             self.process_buffer
                 .truncate(delivery.span.frames * channels);
+            if let Some(rt) = rt
+                && self
+                    .callback_window
+                    .refresh(
+                        rt,
+                        || shared.try_reserve_audio_resource(),
+                        |credit, window| {
+                            shared.retire_audio_resource(
+                                credit,
+                                RetiredAudioResource::Window { _window: window },
+                            );
+                        },
+                    )
+                    .is_some()
+                && let Some(reader) = self.callback_window.reader_mut()
+            {
+                stretch.blend_entry(
+                    &mut self.process_buffer,
+                    channels,
+                    delivery.span,
+                    |frame, output| {
+                        render_window_frames(reader, rt.identity().epoch, frame, output)
+                            .rendered_frames
+                    },
+                );
+            }
             stretch.leave_unity(delivery);
             return Some(delivery);
         }

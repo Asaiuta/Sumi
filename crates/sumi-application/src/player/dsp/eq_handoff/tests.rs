@@ -216,7 +216,7 @@ fn eq_handoff_parked_fir_chain_does_not_block_active_and_resumes_safely() {
     drive(&ctx, &runtime, &mut active, 0.5);
     assert_eq!(runtime.eq_acknowledgement(2), Some(Ok(())));
     assert!(parked.control.is_enabled());
-    ctx.eq_transition.lock().fast_poll_until = Some(std::time::Instant::now());
+    ctx.eq_publication.lock().fast_poll_until = Some(std::time::Instant::now());
     assert!(!ctx.maintain_eq_transition(&runtime));
     // A later same-mode IIR drag can update shared values while this
     // consumer still owns FIR. Its local gate must remain closed.
@@ -346,7 +346,7 @@ fn eq_handoff_finish_does_not_forge_hold_and_reset_can_resume() {
             .finish(AudioBlockMut::new(&mut empty, 2).unwrap())
     });
     let _ = result.unwrap();
-    ctx.eq_transition.lock().fast_poll_until = Some(std::time::Instant::now());
+    ctx.eq_publication.lock().fast_poll_until = Some(std::time::Instant::now());
     assert!(!ctx.maintain_eq_transition(&runtime));
     assert_eq!(chain.gate.held.load(Ordering::Acquire), 0);
     assert!(runtime.eq_acknowledgement(1).is_none());
@@ -377,7 +377,7 @@ fn eq_handoff_failed_kernel_keeps_previous_plan_and_iir_edit_is_direct() {
         &runtime,
     );
     assert!(matches!(runtime.eq_acknowledgement(1), Some(Err(_))));
-    assert!(ctx.fir_ir_kernel.lock().is_none());
+    assert!(ctx.eq_publication.lock().fir.is_none());
     assert_eq!(chain.gate.requested.load(Ordering::Acquire), 0);
     drive(&ctx, &runtime, &mut chain, 0.75);
 }

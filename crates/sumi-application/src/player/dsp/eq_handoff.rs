@@ -21,7 +21,6 @@ pub(super) struct EqGate {
     ready: AtomicU64,
     generation: AtomicU64,
     drain: AtomicBool,
-    allow_iir: AtomicBool,
     candidate: AtomicU64,
     applied: AtomicU64,
 }
@@ -34,7 +33,6 @@ impl EqGate {
             ready: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             drain: AtomicBool::new(false),
-            allow_iir: AtomicBool::new(true),
             candidate: AtomicU64::new(0),
             applied: AtomicU64::new(0),
         }
@@ -62,10 +60,9 @@ impl EqGate {
     /// Only after `held == epoch`, or before the chain has been installed.
     /// That boundary guarantees a previous block cannot still read the prior
     /// ready payload. A new request must get a new hold receipt before reuse.
-    pub(super) fn release(&self, epoch: u64, generation: u64, drain: bool, allow_iir: bool) {
+    pub(super) fn release(&self, epoch: u64, generation: u64, drain: bool) {
         self.generation.store(generation, Ordering::Relaxed);
         self.drain.store(drain, Ordering::Relaxed);
-        self.allow_iir.store(allow_iir, Ordering::Relaxed);
         self.ready.store(epoch, Ordering::Release);
     }
 }
@@ -116,13 +113,14 @@ impl GatedEqPreamp {
         }
         let generation = self.gate.generation.load(Ordering::Relaxed);
         let status = self.control.status();
-        let reached = if self.gate.drain.load(Ordering::Relaxed) {
+        let drain = self.gate.drain.load(Ordering::Relaxed);
+        let reached = if drain {
             status.audio_drained_generation >= generation
         } else {
             status.latest_adopted_generation >= generation
         };
         if reached {
-            self.allowed = self.gate.allow_iir.load(Ordering::Relaxed);
+            self.allowed = drain;
         }
         (epoch, reached)
     }
@@ -166,14 +164,15 @@ pub(super) enum PendingEq {
     Hold {
         epoch: u64,
         kernel: Option<FFTConvolver>,
-        fir: bool,
     },
     Receipt {
         epoch: u64,
     },
 }
 #[derive(Default)]
-pub(super) struct EqTransition {
+pub(super) struct EqPublication {
+    pub(super) controls: Vec<RegisteredConvolver>,
+    pub(super) fir: Option<(Vec<f64>, usize)>,
     pub(super) epoch: u64,
     pub(super) request_id: Option<u64>,
     pub(super) fast_poll_until: Option<std::time::Instant>,
@@ -189,16 +188,15 @@ impl RegisteredConvolver {
         if !self.eq_gate.is_held(*epoch) {
             return Ok(());
         }
-        let Some(PendingEq::Hold { epoch, kernel, fir }) = self.pending_eq.take() else {
+        let Some(PendingEq::Hold { epoch, kernel }) = self.pending_eq.take() else {
             return Ok(());
         };
-        self.publish_eq(epoch, kernel, fir)
+        self.publish_eq(epoch, kernel)
     }
     pub(super) fn publish_eq(
         &mut self,
         epoch: u64,
         kernel: Option<FFTConvolver>,
-        fir: bool,
     ) -> Result<(), String> {
         let (generation, drain) = if let Some(kernel) = kernel {
             let generation = self
@@ -211,7 +209,7 @@ impl RegisteredConvolver {
             self.control.set_enabled(false);
             (self.control.status().latest_published_generation, true)
         };
-        self.eq_gate.release(epoch, generation, drain, !fir);
+        self.eq_gate.release(epoch, generation, drain);
         self.pending_eq = Some(PendingEq::Receipt { epoch });
         Ok(())
     }

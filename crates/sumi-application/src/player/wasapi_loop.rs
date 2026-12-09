@@ -209,14 +209,17 @@ fn build_wasapi_callback(
             cb_shared.state.load() == PlayerState::Stopped
         }
         DspCallbackEvent::Finalize(data, channels, sample_rate, silence) => {
-            *silence =
-                callback_scratch
-                    .fade
-                    .apply_output(&cb_shared.fade, data, channels, sample_rate);
+            *silence = callback_scratch.transition.fade.apply_output(
+                &cb_shared.fade,
+                data,
+                channels,
+                sample_rate,
+            );
             false
         }
         DspCallbackEvent::Commit => {
             callback_scratch
+                .transition
                 .fade
                 .publish_acknowledgement(&cb_shared.fade);
             false

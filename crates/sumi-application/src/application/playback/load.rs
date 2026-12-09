@@ -13,7 +13,7 @@ use crate::application::state_view::{
 };
 use crate::application::{AppError, state::AppState};
 use crate::player::{
-    OUTCOME_ABANDONED, OUTCOME_ACTIVATED, PendingPromotionReadiness, PlayerState, SharedState,
+    GaplessCompletion, PendingPromotionReadiness, PlayerState, SharedState,
     pending_promotion_readiness,
 };
 use std::sync::Arc;
@@ -149,14 +149,6 @@ pub(crate) struct ManualPromoteWait {
     receipt: tokio::sync::watch::Receiver<(u64, u64)>,
 }
 
-pub(crate) fn release_armed_manual_promote(shared: &SharedState) -> bool {
-    let (request_id, phase) = shared.preload_claim_snapshot();
-    matches!(
-        phase,
-        crate::player::PreloadClaimPhase::Armed | crate::player::PreloadClaimPhase::PublishedArmed
-    ) && shared.release_manual_promote_to_staged(request_id)
-}
-
 pub(crate) fn request_manual_promote_for_playback(
     data: &AppState,
     entry_id: i64,
@@ -189,21 +181,9 @@ pub(crate) fn request_manual_promote_for_playback(
     if matches!(
         readiness,
         PendingPromotionReadiness::Mismatch | PendingPromotionReadiness::Unavailable
-    ) {
-        let (request_id, phase) = shared.preload_claim_snapshot();
-        if request_id != shared.preload_generation()
-            || !matches!(
-                phase,
-                crate::player::PreloadClaimPhase::ClaimedNatural
-                    | crate::player::PreloadClaimPhase::ClaimedManual
-                    | crate::player::PreloadClaimPhase::SwappedNatural
-                    | crate::player::PreloadClaimPhase::SwappedManual
-                    | crate::player::PreloadClaimPhase::InstalledNatural
-                    | crate::player::PreloadClaimPhase::InstalledManual
-            )
-        {
-            return Ok(None);
-        }
+    ) && !shared.preload_swap_claimed()
+    {
+        return Ok(None);
     }
 
     let request_id = shared.preload_generation();
@@ -273,33 +253,11 @@ where
     tokio::pin!(deadline);
     let mut expired = false;
     loop {
-        if shared.loading.load_generation.load(Ordering::Acquire) != expected_load_generation {
-            return Ok(ManualPromoteOutcome::Stale);
-        }
-        if shared.gapless_generation_published(request_id, None) {
-            return Ok(ManualPromoteOutcome::Activated);
-        }
-        let receipt_value = *receipt.borrow();
-        if receipt_value == (request_id, OUTCOME_ACTIVATED) {
-            return Ok(ManualPromoteOutcome::Activated);
-        }
-        if receipt_value == (request_id, OUTCOME_ABANDONED) {
-            return Ok(ManualPromoteOutcome::Abandoned);
-        }
-        let (current_id, phase) = shared.preload_claim_snapshot();
-        if current_id != request_id {
-            return Ok(ManualPromoteOutcome::Stale);
-        }
-        match phase {
-            crate::player::PreloadClaimPhase::InstalledNatural
-            | crate::player::PreloadClaimPhase::InstalledManual => {
-                return Ok(ManualPromoteOutcome::Activated);
-            }
-            crate::player::PreloadClaimPhase::Cancelled
-            | crate::player::PreloadClaimPhase::Withdrawn => {
-                return Ok(ManualPromoteOutcome::Abandoned);
-            }
-            _ => {}
+        match shared.gapless_completion(expected_load_generation, request_id) {
+            GaplessCompletion::Activated => return Ok(ManualPromoteOutcome::Activated),
+            GaplessCompletion::Abandoned => return Ok(ManualPromoteOutcome::Abandoned),
+            GaplessCompletion::Stale => return Ok(ManualPromoteOutcome::Stale),
+            GaplessCompletion::Pending => {}
         }
 
         tokio::select! {
@@ -451,13 +409,9 @@ pub(crate) fn commit_manual_next_for_playback(
         .queue_entry_by_id("active", entry.entry_id)?
         .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
 
-    let (_, phase) = shared.preload_claim_snapshot();
     if (promote_outcome == ManualPromoteOutcome::Activated
-        || matches!(
-            phase,
-            crate::player::PreloadClaimPhase::InstalledNatural
-                | crate::player::PreloadClaimPhase::InstalledManual
-        ))
+        || shared.gapless_completion(load_generation, shared.preload_generation())
+            == GaplessCompletion::Activated)
         && let Some(phase_generation) = shared.gapless_swap_generation()
     {
         match publish_gapless_swap_for_playback(
@@ -479,32 +433,14 @@ pub(crate) fn commit_manual_next_for_playback(
         }
     }
 
-    let (claim_generation, phase) = shared.preload_claim_snapshot();
-    match phase {
-        crate::player::PreloadClaimPhase::ClaimedNatural
-        | crate::player::PreloadClaimPhase::ClaimedManual
-        | crate::player::PreloadClaimPhase::SwappedNatural
-        | crate::player::PreloadClaimPhase::SwappedManual
-        | crate::player::PreloadClaimPhase::InstalledNatural
-        | crate::player::PreloadClaimPhase::InstalledManual => {
-            return Err(AppError::Conflict(
-                "Gapless transition is already claimed; refusing a duplicate cold load".into(),
-            ));
-        }
-        crate::player::PreloadClaimPhase::Staged
-        | crate::player::PreloadClaimPhase::Armed
-        | crate::player::PreloadClaimPhase::Published
-        | crate::player::PreloadClaimPhase::PublishedArmed => {
-            if !shared.cancel_manual_promote(claim_generation) {
-                return Err(AppError::Conflict(
-                    "Gapless transition won the cancellation race; refusing a cold load".into(),
-                ));
-            }
-            data.player.lock().cancel_preload();
-        }
-        crate::player::PreloadClaimPhase::Idle
-        | crate::player::PreloadClaimPhase::Cancelled
-        | crate::player::PreloadClaimPhase::Withdrawn => {}
+    if !data
+        .player
+        .lock()
+        .cancel_preload_generation(shared.preload_generation())
+    {
+        return Err(AppError::Conflict(
+            "Gapless transition won the cancellation race; refusing a cold load".into(),
+        ));
     }
 
     load_queue_entry_for_playback(data, current, true)
@@ -776,7 +712,7 @@ mod tests {
         let token = shared.begin_preload("next.wav".into(), Some(9)).unwrap();
         assert!(shared.arm_manual_promote(token));
 
-        assert!(release_armed_manual_promote(&shared));
+        assert!(shared.release_armed_manual_promote());
         assert_eq!(
             shared.preload_claim_snapshot().1,
             crate::player::PreloadClaimPhase::Staged

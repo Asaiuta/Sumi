@@ -19,7 +19,7 @@ mod initialize;
 mod output;
 mod preload;
 pub(in crate::player) mod track;
-pub(crate) use preload::GaplessTrackPublicationAttempt;
+pub(crate) use preload::{GaplessCompletion, GaplessTrackPublicationAttempt};
 mod queue;
 mod realtime;
 mod retired;
@@ -57,7 +57,9 @@ pub const EVENT_PLAYBACK_STOPPED: u32 = 1 << 10;
 
 pub const EVENT_PLAYBACK_SEEKED: u32 = 1 << 11;
 pub const EVENT_PLAYBACK_HISTORY_UPDATED: u32 = 1 << 12;
-pub(crate) const EVENT_OUTPUT_CHANGED: u32 = 1 << 13;
+/// Coalesced invalidation for transport snapshot fields owned by output and
+/// playback-control workers. It does not represent a user-visible event.
+pub(crate) const EVENT_TRANSPORT_INVALIDATED: u32 = 1 << 13;
 pub(crate) const EVENT_PRELOAD_FAILED: u32 = 1 << 14;
 
 /// The accepted format of an opened output stream, published off the realtime path.

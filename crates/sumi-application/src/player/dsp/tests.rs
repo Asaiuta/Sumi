@@ -18,7 +18,7 @@ fn process_full_block(
 
 fn publish_fir(ctx: &LockfreeDspContext, ir: &[f64], channels: usize) {
     let runtime = super::super::settings_runtime::RuntimeSettingsState::default();
-    let request_id = ctx.eq_transition.lock().epoch + 1;
+    let request_id = ctx.eq_publication.lock().epoch + 1;
     runtime.eq_requested.store(request_id, Ordering::Release);
     ctx.begin_eq_transition(
         EqTransitionRequest {

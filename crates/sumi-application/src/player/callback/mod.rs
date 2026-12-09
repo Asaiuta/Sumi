@@ -27,9 +27,7 @@ pub struct CallbackScratch {
     source: source::SourceState,
     output: output::OutputState,
     spectrum: spectrum::SpectrumPublisher,
-    gapless: transport::GaplessState,
-    crossfade: crossfade::Crossfade,
-    pub(super) fade: super::fade::FadeEnvelope,
+    pub(super) transition: transport::TrackTransition,
 }
 
 pub struct CallbackContext<'a> {
@@ -48,9 +46,7 @@ impl CallbackScratch {
             source: source::SourceState::new(channels),
             output: output::OutputState::new(channels),
             spectrum: spectrum::SpectrumPublisher::new(),
-            gapless: transport::GaplessState::default(),
-            crossfade: crossfade::Crossfade::new(channels),
-            fade: super::fade::FadeEnvelope::default(),
+            transition: transport::TrackTransition::new(channels),
         }
     }
     pub(crate) fn attach_stretch(
@@ -87,13 +83,12 @@ impl CallbackScratch {
             return;
         }
         self.output.reset();
-        self.crossfade.reset(shared);
+        self.transition.reset(shared);
         if let Some(rs) = resampler
             && rs.reset().is_err()
         {
             shared.mark_dsp_stage_error();
         }
-        self.gapless.reset_wait();
     }
 }
 
@@ -124,7 +119,9 @@ fn audio_callback_impl(data: &mut [f32], context: CallbackContext<'_>, defer_out
     // sets `dsp_reset_pending`, so the reset (including the resample-leftover
     // clear) is applied in this same invocation, ahead of any rendering.
     let observed_seek_serial = consume_pending_seek_slot(shared);
-    scratch.crossfade.observe_seek(shared, observed_seek_serial);
+    scratch
+        .transition
+        .observe_seek(shared, observed_seek_serial);
     // Shared output keeps delivering silent callbacks while paused. Resident
     // streaming seeks still need their normal identity/range validation and
     // acknowledgement; waiting for the rendering path leaves the clock frozen
@@ -144,7 +141,7 @@ fn audio_callback_impl(data: &mut [f32], context: CallbackContext<'_>, defer_out
                 .source
                 .consume_window_seek(shared, rt, &mut position)
             {
-                scratch.crossfade.reset(shared);
+                scratch.transition.reset_overlap(shared);
                 shared.reset_render_clock(position as u64);
                 shared
                     .preload
@@ -175,7 +172,7 @@ fn audio_callback_impl(data: &mut [f32], context: CallbackContext<'_>, defer_out
     let state = shared.state.load();
     if state != PlayerState::Playing {
         if state == PlayerState::Stopped {
-            scratch.crossfade.reset(shared);
+            scratch.transition.reset_overlap(shared);
         }
         shared.mark_output_callback_silenced_inactive();
         data.fill(0.0);
@@ -245,7 +242,7 @@ fn audio_callback_impl(data: &mut [f32], context: CallbackContext<'_>, defer_out
         } else {
             output_rate
         };
-        Some((&mut scratch.fade, output_rate as u32))
+        Some((&mut scratch.transition.fade, output_rate as u32))
     };
     scratch.output.finish(
         data,
@@ -256,7 +253,10 @@ fn audio_callback_impl(data: &mut [f32], context: CallbackContext<'_>, defer_out
         transport,
     );
     if !defer_output_fade {
-        scratch.fade.publish_acknowledgement(&shared.fade);
+        scratch
+            .transition
+            .fade
+            .publish_acknowledgement(&shared.fade);
     }
     let spectrum_rate = if resampler.is_some() {
         shared

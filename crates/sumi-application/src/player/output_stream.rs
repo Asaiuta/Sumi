@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(shared.state.load(), PlayerState::Paused);
         assert_eq!(
             shared.events.event_flags.swap(0, Ordering::AcqRel),
-            super::super::state::EVENT_OUTPUT_CHANGED
+            super::super::state::EVENT_TRANSPORT_INVALIDATED
         );
         assert!(!refresh_cpal_output(&mut slot, &shared));
         assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
@@ -1020,7 +1020,7 @@ mod tests {
                 assert_eq!(drops.load(Ordering::Relaxed), 1);
                 assert_eq!(
                     shared.events.event_flags.swap(0, Ordering::AcqRel),
-                    super::super::state::EVENT_OUTPUT_CHANGED
+                    super::super::state::EVENT_TRANSPORT_INVALIDATED
                 );
                 assert!(!refresh_cpal_output(&mut slot, &shared));
                 assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);

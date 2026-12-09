@@ -121,7 +121,7 @@ impl SharedState {
 
         self.events
             .event_flags
-            .fetch_or(EVENT_OUTPUT_CHANGED, Ordering::Release);
+            .fetch_or(EVENT_TRANSPORT_INVALIDATED, Ordering::Release);
     }
 
     pub fn clear_active_output_stream(&self) {

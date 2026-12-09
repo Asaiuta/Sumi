@@ -44,10 +44,15 @@ pub(crate) use preload::{
 };
 pub use source_access::MediaSourceAccess;
 pub use spectrum::{SPECTRUM_BINS, SpectrumBatch, SpectrumFrame};
+#[cfg(test)]
 pub(crate) use state::PreloadClaimPhase;
-pub(crate) use state::{GaplessTrackPublicationAttempt, PendingPreloadReadiness};
+#[cfg(not(test))]
+use state::PreloadClaimPhase;
+pub(crate) use state::{
+    GaplessCompletion, GaplessTrackPublicationAttempt, PendingPreloadReadiness,
+};
 
-pub(crate) use state::EVENT_OUTPUT_CHANGED;
+pub(crate) use state::EVENT_TRANSPORT_INVALIDATED;
 pub(crate) use state::EVENT_PRELOAD_FAILED;
 #[cfg(test)]
 pub(crate) use state::RetiredAudioResource;

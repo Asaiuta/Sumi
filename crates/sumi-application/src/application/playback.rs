@@ -292,7 +292,7 @@ pub(super) fn apply_transport(
     command: Transport,
 ) -> Result<PlaybackSnapshot, AppError> {
     let shared = Arc::clone(&state.player_shared);
-    load::release_armed_manual_promote(&shared);
+    shared.release_armed_manual_promote();
     state.playback.intent.fetch_add(1, Ordering::AcqRel);
     let (runtime, path, snapshot) = {
         let mut player = state.player.lock();

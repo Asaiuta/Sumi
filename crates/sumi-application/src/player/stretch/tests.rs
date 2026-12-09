@@ -99,8 +99,8 @@ fn consumer_rejects_a_partially_consumed_block_after_epoch_change() {
             Controls::default(),
             DeliveryIdentity {
                 track_identity: 1,
-                seek_serial: 1,
-                window_seek_serial: 0,
+                segment_serial: 1,
+
                 parameter_revision: 0,
             },
         )
@@ -110,8 +110,8 @@ fn consumer_rejects_a_partially_consumed_block_after_epoch_change() {
     let mut output = [0.0; BLOCK_FRAMES * 2];
     let identity = DeliveryIdentity {
         track_identity: 1,
-        seek_serial: 1,
-        window_seek_serial: 0,
+        segment_serial: 1,
+
         parameter_revision: 0,
     };
     let consumed = consumer.read(second, identity, &mut output);

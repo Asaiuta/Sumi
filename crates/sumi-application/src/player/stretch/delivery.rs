@@ -34,23 +34,23 @@ struct Job {
 /// Sources are resolved by the worker, never by the realtime request sender.
 pub(super) trait RequestSource: Send + 'static {
     fn poll(&mut self) -> Option<Request>;
-    fn successor(&mut self) -> Option<Request> {
+    fn successor(&mut self, _segment_serial: u64) -> Option<Request> {
         None
     }
     fn successor_current(&self, _identity: DeliveryIdentity) -> bool {
         true
-    }
-    fn active_identity(&self) -> Option<DeliveryIdentity> {
-        None
-    }
-    fn adopted_source(&self) -> Option<Arc<dyn Source>> {
-        None
     }
     fn needs_poll(&self) -> bool {
         true
     }
 }
 pub(super) enum Request {
+    Adopt {
+        epoch: u64,
+        identity: DeliveryIdentity,
+        controls: Controls,
+        source: Arc<dyn Source>,
+    },
     Replace {
         epoch: u64,
         identity: DeliveryIdentity,
@@ -75,16 +75,26 @@ pub(super) enum Request {
 #[derive(Clone)]
 pub(super) struct Port(Arc<Shared>);
 impl Port {
+    #[cfg(test)]
+    pub(super) fn ready(&self, epoch: u64) -> bool {
+        self.0.epoch.load(Ordering::Acquire) == epoch
+            && self.0.prepared_epoch.load(Ordering::Acquire) == epoch
+            && !self.0.ready[0].is_empty()
+    }
     pub(super) fn invalidate(&self, epoch: u64) {
         self.0.epoch.store(epoch, Ordering::Release);
     }
-    pub(super) fn ready(&self, epoch: u64) -> bool {
-        self.0.prepared_epoch.load(Ordering::Acquire) == epoch
-            && self.0.epoch.load(Ordering::Acquire) == epoch
-            && self.0.ready.iter().any(|queue| !queue.is_empty())
-    }
     pub(super) fn failed(&self, epoch: u64) -> bool {
-        self.0.failed.load(Ordering::Acquire) == epoch || self.0.pool_fault.load(Ordering::Acquire)
+        epoch != 0 && self.0.failed.load(Ordering::Acquire) == epoch
+    }
+    pub(super) fn fail(&self, epoch: u64) {
+        self.0.failed.store(epoch, Ordering::Release);
+    }
+    pub(super) fn next_segment(&self) -> u64 {
+        self.0
+            .next_segment
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1)
     }
     pub(super) fn successor_ready(&self, identity: u64) -> bool {
         identity != 0
@@ -94,12 +104,25 @@ impl Port {
                     && !self.0.ready[lane].is_empty()
             })
     }
-    pub(super) fn return_ready(&self, identity: DeliveryIdentity, origin: u64) -> bool {
-        (0..2).any(|lane| {
-            self.0.lane_prepared[lane].load(Ordering::Acquire)
-                && self.0.lane_matches(lane, identity)
+    pub(super) fn prepared(
+        &self,
+        track: u64,
+        origin: u64,
+        current_segment: u64,
+    ) -> Option<DeliveryIdentity> {
+        (0..2).find_map(|lane| {
+            let segment = self.0.lane_segment[lane].load(Ordering::Acquire);
+            (segment != current_segment
+                && self.0.lane_prepared[lane].load(Ordering::Acquire)
+                && self.0.lane_identity[lane].load(Ordering::Acquire) == track
                 && self.0.lane_origin[lane].load(Ordering::Acquire) == origin
                 && !self.0.ready[lane].is_empty()
+                && self.0.lane_segment[lane].load(Ordering::Acquire) == segment)
+                .then_some(DeliveryIdentity {
+                    track_identity: track,
+                    segment_serial: segment,
+                    parameter_revision: 0,
+                })
         })
     }
 }
@@ -107,26 +130,31 @@ impl Port {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DeliveryIdentity {
     pub track_identity: u64,
-    pub seek_serial: u64,
-    pub window_seek_serial: u64,
+    /// Identity of this prepared source segment, independent of transport seeks.
+    pub segment_serial: u64,
     pub parameter_revision: u64,
 }
+impl DeliveryIdentity {
+    fn same_segment(self, other: Self) -> bool {
+        self.track_identity == other.track_identity && self.segment_serial == other.segment_serial
+    }
+}
+
 struct Shared {
     free: ArrayQueue<Box<Block>>,
     ready: [ArrayQueue<Box<Block>>; 2],
     lane_identity: [AtomicU64; 2],
-    lane_seek: [AtomicU64; 2],
-    lane_window_seek: [AtomicU64; 2],
+    lane_segment: [AtomicU64; 2],
     lane_origin: [AtomicU64; 2],
     lane_prepared: [AtomicBool; 2],
     job: Mutex<Option<Job>>,
     transition: Mutex<Option<(u64, Controls, DeliveryIdentity)>>,
     transition_pending: AtomicBool,
     epoch: AtomicU64,
+    next_segment: AtomicU64,
     prepared_epoch: AtomicU64,
     closed: AtomicBool,
     failed: AtomicU64,
-    pool_fault: AtomicBool,
     read_ahead: AtomicU64,
     achieved_speed: AtomicU64,
     adapter_bytes: AtomicU64,
@@ -136,21 +164,20 @@ struct Shared {
 impl Shared {
     fn lane_matches(&self, lane: usize, identity: DeliveryIdentity) -> bool {
         self.lane_identity[lane].load(Ordering::Acquire) == identity.track_identity
-            && self.lane_seek[lane].load(Ordering::Acquire) == identity.seek_serial
-            && self.lane_window_seek[lane].load(Ordering::Acquire) == identity.window_seek_serial
+            && self.lane_segment[lane].load(Ordering::Acquire) == identity.segment_serial
     }
     fn publish_lane(&self, lane: usize, job: &Job) {
-        self.lane_seek[lane].store(job.identity.seek_serial, Ordering::Release);
-        self.lane_window_seek[lane].store(job.identity.window_seek_serial, Ordering::Release);
+        self.lane_prepared[lane].store(false, Ordering::Release);
         self.lane_origin[lane].store(job.origin, Ordering::Release);
         self.lane_identity[lane].store(job.identity.track_identity, Ordering::Release);
+        self.lane_segment[lane].store(job.identity.segment_serial, Ordering::Release);
     }
     fn recycle(&self, block: Box<Block>) {
-        if let Err(block) = self.free.push(block) {
-            // A pool invariant failure must not free memory or panic on the
-            // callback. Keep the block allocated and make later reads silent.
-            self.pool_fault.store(true, Ordering::Release);
-            std::mem::forget(block);
+        if let Err(_block) = self.free.push(block) {
+            // The free queue can hold every block ever allocated. Exclusive
+            // Box ownership makes overflow an internal ownership violation,
+            // not backpressure or a recoverable DSP failure.
+            std::process::abort();
         }
     }
 }
@@ -241,18 +268,17 @@ impl Worker {
             free: ArrayQueue::new(pool_blocks),
             ready: [ArrayQueue::new(blocks), ArrayQueue::new(blocks)],
             lane_identity: [AtomicU64::new(0), AtomicU64::new(0)],
-            lane_seek: [AtomicU64::new(0), AtomicU64::new(0)],
-            lane_window_seek: [AtomicU64::new(0), AtomicU64::new(0)],
+            lane_segment: [AtomicU64::new(0), AtomicU64::new(0)],
             lane_origin: [AtomicU64::new(0), AtomicU64::new(0)],
             lane_prepared: [AtomicBool::new(false), AtomicBool::new(false)],
             job: Mutex::new(None),
             transition: Mutex::new(None),
             transition_pending: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
+            next_segment: AtomicU64::new(0),
             prepared_epoch: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             failed: AtomicU64::new(0),
-            pool_fault: AtomicBool::new(false),
             read_ahead: AtomicU64::new(0),
             achieved_speed: AtomicU64::new(1.0f64.to_bits()),
             adapter_bytes: AtomicU64::new(0),
@@ -366,9 +392,6 @@ impl Worker {
     pub fn failed(&self, epoch: u64) -> bool {
         self.shared.failed.load(Ordering::Acquire) == epoch
     }
-    pub fn pool_faulted(&self) -> bool {
-        self.shared.pool_fault.load(Ordering::Acquire)
-    }
     pub fn shutdown(&mut self) -> Result<(), String> {
         self.shared.closed.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
@@ -387,6 +410,54 @@ impl Drop for Worker {
     }
 }
 impl Consumer {
+    /// Catch up a late entry without replacing the worker's preparation. Drain
+    /// at most one queue capacity; the callback never waits for new output.
+    pub(super) fn align_to(
+        &mut self,
+        epoch: u64,
+        identity: DeliveryIdentity,
+        source_frame: u64,
+    ) -> bool {
+        if self.shared.epoch.load(Ordering::Acquire) != epoch {
+            return false;
+        }
+        let lane = usize::from(self.shared.lane_matches(1, identity));
+        for _ in 0..=self.shared.ready[lane].capacity() {
+            if self.block.is_none() {
+                self.block = self.shared.ready[lane].pop();
+                self.offset = 0;
+            }
+            let Some(block) = &self.block else {
+                return false;
+            };
+            if block.epoch > epoch {
+                return false;
+            }
+            if block.epoch == epoch && block.identity.same_segment(identity) {
+                let target = source_frame as f64;
+                if target < block.span.source_start {
+                    return false;
+                }
+                if target < block.span.source_end && block.span.frames > 0 {
+                    self.offset = (((target - block.span.source_start)
+                        / (block.span.source_end - block.span.source_start)
+                        * block.span.frames as f64)
+                        .ceil() as usize)
+                        .max(self.offset);
+                    if self.offset < block.span.frames {
+                        self.ended = None;
+                        return self.shared.epoch.load(Ordering::Acquire) == epoch;
+                    }
+                }
+            }
+            if let Some(block) = self.block.take() {
+                self.shared.recycle(block);
+            }
+            self.offset = 0;
+        }
+        false
+    }
+
     /// Callback-sized bounded reads; never executes kernel work or wakes a thread.
     pub fn read(&mut self, epoch: u64, identity: DeliveryIdentity, output: &mut [f64]) -> Rendered {
         self.read_impl(epoch, identity, output, true).span
@@ -419,12 +490,10 @@ impl Consumer {
         };
         let matches = |candidate: DeliveryIdentity| {
             candidate.track_identity == identity.track_identity
-                && candidate.seek_serial == identity.seek_serial
-                && candidate.window_seek_serial == identity.window_seek_serial
+                && candidate.segment_serial == identity.segment_serial
                 && (!strict || candidate.parameter_revision == identity.parameter_revision)
         };
         if epoch != self.shared.epoch.load(Ordering::Acquire)
-            || self.shared.pool_fault.load(Ordering::Acquire)
             || !output.len().is_multiple_of(self.channels)
         {
             return delivery;
@@ -634,6 +703,29 @@ fn run(
     while !shared.closed.load(Ordering::Acquire) {
         if let Some(request) = resolver.as_mut().and_then(|resolver| resolver.poll()) {
             match request {
+                Request::Adopt {
+                    epoch,
+                    identity,
+                    controls,
+                    source,
+                } => {
+                    if epoch == shared.epoch.load(Ordering::Acquire)
+                        && staged.as_ref().is_some_and(|engine| {
+                            engine.job.epoch == epoch && engine.job.identity.same_segment(identity)
+                        })
+                    {
+                        if let Some(mut previous) = active.take() {
+                            previous.clear(&shared);
+                        }
+                        active = staged.take();
+                        let engine = active.as_mut().expect("adopted prepared segment");
+                        engine.job.source = source;
+                        *shared.transition.lock() = Some((epoch, controls, identity));
+                        shared.transition_pending.store(true, Ordering::Release);
+                    } else {
+                        shared.failed.store(epoch, Ordering::Release);
+                    }
+                }
                 Request::Replace {
                     epoch,
                     identity,
@@ -698,29 +790,13 @@ fn run(
                 }
             }
         }
-        if let Some(resolver) = resolver.as_ref() {
-            if staged.as_ref().is_some_and(|engine| {
-                resolver.successor_current(engine.job.identity)
-                    && resolver.active_identity().is_some_and(|identity| {
-                        identity.track_identity == engine.job.identity.track_identity
-                            && identity.seek_serial == engine.job.identity.seek_serial
-                            && identity.window_seek_serial == engine.job.identity.window_seek_serial
-                    })
-            }) {
-                if let Some(mut previous) = active.take() {
-                    previous.clear(&shared);
-                }
-                active = staged.take();
-                if let (Some(engine), Some(source)) = (active.as_mut(), resolver.adopted_source()) {
-                    engine.job.source = source;
-                }
-            } else if staged
+        if let Some(resolver) = resolver.as_ref()
+            && staged
                 .as_ref()
                 .is_some_and(|engine| !resolver.successor_current(engine.job.identity))
-                && let Some(mut previous) = staged.take()
-            {
-                previous.clear(&shared);
-            }
+            && let Some(mut previous) = staged.take()
+        {
+            previous.clear(&shared);
         }
         let Some(engine) = active.as_mut() else {
             if resolver
@@ -744,9 +820,7 @@ fn run(
             };
             if let Some((epoch, controls, identity)) = request
                 && epoch == engine.job.epoch
-                && identity.track_identity == engine.job.identity.track_identity
-                && identity.seek_serial == engine.job.identity.seek_serial
-                && identity.window_seek_serial == engine.job.identity.window_seek_serial
+                && identity.same_segment(engine.job.identity)
             {
                 if engine.job.controls == controls {
                     engine.job.identity = identity;
@@ -769,7 +843,14 @@ fn run(
                 origin,
                 source,
                 fade_in,
-            }) = resolver.as_mut().and_then(|resolver| resolver.successor())
+            }) = resolver.as_mut().and_then(|resolver| {
+                resolver.successor(
+                    shared
+                        .next_segment
+                        .fetch_add(1, Ordering::Relaxed)
+                        .wrapping_add(1),
+                )
+            })
             && epoch == requested
         {
             let job = Job {

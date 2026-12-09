@@ -92,7 +92,7 @@ fn output_snapshot_changes_are_complete_and_invalidate_only_on_change() {
     assert_eq!(*shared.output.read(), Some(output.clone()));
     assert_eq!(
         shared.events.event_flags.swap(0, Ordering::AcqRel),
-        EVENT_OUTPUT_CHANGED
+        EVENT_TRANSPORT_INVALIDATED
     );
     shared.publish_output(Some(output.clone()));
     assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);
@@ -108,7 +108,7 @@ fn output_snapshot_changes_are_complete_and_invalidate_only_on_change() {
     assert!(shared.output.read().is_none());
     assert_eq!(
         shared.events.event_flags.swap(0, Ordering::AcqRel),
-        EVENT_OUTPUT_CHANGED
+        EVENT_TRANSPORT_INVALIDATED
     );
     shared.clear_active_output_stream();
     assert_eq!(shared.events.event_flags.swap(0, Ordering::AcqRel), 0);

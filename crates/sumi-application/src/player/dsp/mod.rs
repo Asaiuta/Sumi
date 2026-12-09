@@ -15,7 +15,7 @@ use std::sync::{
 
 mod chain;
 mod eq_handoff;
-use eq_handoff::{EqGate, EqTransition, PendingEq};
+use eq_handoff::{EqGate, EqPublication, PendingEq};
 
 pub(super) struct EqTransitionRequest {
     pub request_id: u64,
@@ -175,24 +175,9 @@ pub struct LockfreeDspContext {
     pub dynamic_loudness_params: Arc<AtomicDynamicLoudnessParams>,
     pub dynamic_loudness_telemetry: Arc<AtomicDynamicLoudnessTelemetry>,
 
-    /// Control handles of every live `ConvolverProcessor` built for this context
-    /// (main chain, WASAPI chain, fallback chains, rebuilds). The core owns the
-    /// wait-free publish/adopt/retire hand-off; the publisher clones the handle
-    /// per chain, publishes FIR EQ kernels into every live control, and reclaims
-    /// retired kernels here so the audio thread never frees one. An entry is
-    /// removed only after its owning chain has actually been dropped, tracked by
-    /// [`TrackedConvolverProcessor`] rather than by probing core state. Only
-    /// touched from non-realtime paths.
-    convolver_controls: parking_lot::Mutex<Vec<RegisteredConvolver>>,
-    /// Serializes control publication, registration and handoff maintenance.
-    eq_transition: parking_lot::Mutex<EqTransition>,
-
-    /// Control-plane enabled state mirrored onto every new control handle.
-    convolver_enabled: AtomicBool,
-
-    /// Current FIR EQ kernel, retained to seed chains built after publication.
-    /// Only accessed from control-side registration and command handling.
-    fir_ir_kernel: parking_lot::Mutex<Option<(Vec<f64>, usize)>>,
+    /// One control-side owner for the FIR plan, live chains and handoff receipts.
+    /// Callbacks consume only their per-chain atomics; they never lock this state.
+    eq_publication: parking_lot::Mutex<EqPublication>,
 }
 
 impl LockfreeDspContext {
@@ -209,10 +194,7 @@ impl LockfreeDspContext {
             noise_shaper_params: params.noise_shaper_params,
             dynamic_loudness_params: params.dynamic_loudness_params,
             dynamic_loudness_telemetry: params.dynamic_loudness_telemetry,
-            convolver_controls: parking_lot::Mutex::new(Vec::new()),
-            eq_transition: parking_lot::Mutex::new(EqTransition::default()),
-            convolver_enabled: AtomicBool::new(false),
-            fir_ir_kernel: parking_lot::Mutex::new(None),
+            eq_publication: parking_lot::Mutex::new(EqPublication::default()),
         }
     }
 
@@ -223,13 +205,13 @@ impl LockfreeDspContext {
         registration: ConvolverChainRegistration,
         sample_rate_hz: u32,
     ) {
-        let transition = self.eq_transition.lock();
+        let mut publication = self.eq_publication.lock();
         let ConvolverChainRegistration {
             control,
             chain_alive,
             eq_gate,
         } = registration;
-        let source = self.fir_ir_kernel.lock().clone();
+        let source = publication.fir.as_ref();
         let fir = source.is_some();
         let mut entry = RegisteredConvolver {
             control,
@@ -244,10 +226,10 @@ impl LockfreeDspContext {
             .transpose()
             .map_err(|e| format!("Build seed EQ kernel: {e}"));
         match kernel {
-            Ok(kernel) if fir || transition.request_id.is_some() => {
-                let epoch = transition.epoch;
+            Ok(kernel) if fir || publication.request_id.is_some() => {
+                let epoch = publication.epoch;
                 entry.eq_gate.hold(epoch);
-                match entry.publish_eq(epoch, kernel, fir) {
+                match entry.publish_eq(epoch, kernel) {
                     Ok(()) if !fir => entry.eq_gate.authorize_initial_iir(epoch),
                     Ok(()) => {}
                     Err(error) => {
@@ -258,13 +240,12 @@ impl LockfreeDspContext {
             Ok(_) => entry.control.set_enabled(false),
             Err(error) => {
                 // Fail closed if a required FIR seed cannot be constructed.
-                entry.eq_gate.hold(transition.epoch.max(1));
+                entry.eq_gate.hold(publication.epoch.max(1));
                 log::warn!("Failed to seed convolver kernel for new chain: {error}");
             }
         }
-        let mut controls = self.convolver_controls.lock();
-        Self::prune_convolvers(&mut controls);
-        controls.push(entry);
+        Self::prune_convolvers(&mut publication.controls);
+        publication.controls.push(entry);
     }
 
     fn prune_convolvers(controls: &mut Vec<RegisteredConvolver>) {
@@ -275,14 +256,13 @@ impl LockfreeDspContext {
     }
 
     /// Prepare every FFT before mutating the current plan. This method and
-    /// registration/maintenance are serialized by `eq_transition`, never RT.
+    /// registration/maintenance share the same publication lock, never RT.
     fn replace_convolver_plan(
-        &self,
+        publication: &mut EqPublication,
         fir: Option<(Vec<f64>, usize)>,
-        transition: &mut EqTransition,
     ) -> Result<(), String> {
-        let mut controls = self.convolver_controls.lock();
-        Self::prune_convolvers(&mut controls);
+        Self::prune_convolvers(&mut publication.controls);
+        let controls = &mut publication.controls;
         let build = || {
             fir.as_ref()
                 .map(|(ir, channels)| FFTConvolver::new(ir, *channels))
@@ -300,23 +280,17 @@ impl LockfreeDspContext {
             }
             kernels.push(build()?);
         }
-        transition.epoch = transition
+        publication.epoch = publication
             .epoch
             .checked_add(1)
             .ok_or("EQ handoff epoch exhausted")?;
-        let epoch = transition.epoch;
-        transition.fast_poll_until =
+        let epoch = publication.epoch;
+        publication.fast_poll_until =
             Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
-        let has_fir = fir.is_some();
-        *self.fir_ir_kernel.lock() = fir;
-        self.convolver_enabled.store(has_fir, Ordering::Release);
+        publication.fir = fir;
         for (entry, kernel) in controls.iter_mut().zip(kernels) {
             entry.eq_gate.hold(epoch);
-            entry.pending_eq = Some(PendingEq::Hold {
-                epoch,
-                kernel,
-                fir: has_fir,
-            });
+            entry.pending_eq = Some(PendingEq::Hold { epoch, kernel });
         }
         Ok(())
     }
@@ -334,17 +308,17 @@ impl LockfreeDspContext {
             iir_enabled,
             preamp_gain,
         } = request;
-        let mut transition = self.eq_transition.lock();
+        let mut publication = self.eq_publication.lock();
         let fir = ir_data.map(|ir| (ir, channels));
-        if let Err(error) = self.replace_convolver_plan(fir, &mut transition) {
+        if let Err(error) = Self::replace_convolver_plan(&mut publication, fir) {
             runtime.acknowledge_eq(request_id, Err(error));
             return;
         }
         self.eq_preamp_params.set_gain(preamp_gain);
         self.eq_preamp_params.set_active(iir_enabled);
         self.eq_params.write(&gains, iir_enabled);
-        transition.request_id = Some(request_id);
-        drop(transition);
+        publication.request_id = Some(request_id);
+        drop(publication);
         self.maintain_eq_transition(runtime);
     }
 
@@ -356,17 +330,23 @@ impl LockfreeDspContext {
         &self,
         runtime: &super::settings_runtime::RuntimeSettingsState,
     ) -> bool {
-        let mut transition = self.eq_transition.lock();
-        let mut controls = self.convolver_controls.lock();
-        Self::prune_convolvers(&mut controls);
+        let mut publication = self.eq_publication.lock();
+        Self::prune_convolvers(&mut publication.controls);
+        let EqPublication {
+            controls,
+            epoch,
+            request_id,
+            fast_poll_until,
+            ..
+        } = &mut *publication;
         for entry in controls.iter_mut() {
             let advancing = matches!(entry.pending_eq.as_ref(), Some(PendingEq::Hold { epoch, .. }) if entry.eq_gate.is_held(*epoch));
             if advancing {
-                transition.fast_poll_until =
+                *fast_poll_until =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
             }
             if let Err(error) = entry.advance_eq()
-                && let Some(request) = transition.request_id.take()
+                && let Some(request) = request_id.take()
             {
                 runtime.acknowledge_eq(request, Err(error));
             }
@@ -379,20 +359,17 @@ impl LockfreeDspContext {
         if (controls.is_empty()
             || controls
                 .iter()
-                .any(|entry| entry.eq_gate.is_applied(transition.epoch)))
-            && let Some(request) = transition.request_id.take()
+                .any(|entry| entry.eq_gate.is_applied(*epoch)))
+            && let Some(request) = request_id.take()
         {
             runtime.acknowledge_eq(request, Ok(()));
         }
         // Paused/parked/finished chains may never reach another boundary. Keep
         // their pending state, but use the ordinary control-loop cadence once
         // the bounded fast window expires; resume will advance it there.
-        let pending = transition.request_id.is_some()
-            || controls.iter().any(|entry| entry.pending_eq.is_some());
-        pending
-            && transition
-                .fast_poll_until
-                .is_some_and(|until| std::time::Instant::now() < until)
+        let pending =
+            request_id.is_some() || controls.iter().any(|entry| entry.pending_eq.is_some());
+        pending && fast_poll_until.is_some_and(|until| std::time::Instant::now() < until)
     }
 
     /// Get parameter references for main thread updates
@@ -426,13 +403,13 @@ impl LockfreeDspContext {
 
     /// Control-plane convolver enabled state, used to seed a chain built later.
     pub fn convolver_is_enabled(&self) -> bool {
-        self.convolver_enabled.load(Ordering::Acquire)
+        self.eq_publication.lock().fir.is_some()
     }
 
     /// Number of chains currently registered to receive published kernels.
     #[cfg(test)]
     fn registered_convolver_count(&self) -> usize {
-        self.convolver_controls.lock().len()
+        self.eq_publication.lock().controls.len()
     }
 }
 #[cfg(test)]

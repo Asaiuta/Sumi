@@ -141,9 +141,16 @@ fn retained_ab_returns_use_prepared_audio_without_callback_underruns() {
             fixture.render(&mut output);
             std::thread::sleep(Duration::from_millis(6));
         }
+        // Several transport requests may coalesce before the callback applies
+        // A. Prepared output must not depend on the serial being exactly +1.
+        rt.request_seek(5200, 1, 1, WindowSeekKind::Backward);
         let serial = rt.request_seek(4800, 1, 1, WindowSeekKind::Backward);
         fixture.render(&mut output);
         assert_eq!(rt.applied_seek().unwrap().serial, serial);
+        assert!(
+            fixture.scratch.source.stretch_active(),
+            "lap {lap} lost its prepared segment"
+        );
         assert_eq!(
             fixture
                 .shared
@@ -543,6 +550,9 @@ fn undersized_new_stream_reports_failure_and_can_return_to_direct_playback() {
     std::thread::sleep(Duration::from_millis(100));
     fixture.render(&mut output);
     assert!(fixture.shared.stretch.failed());
+    assert!(!fixture.scratch.source.stretch_active());
+    assert_eq!(fixture.shared.stretch.rate(), 1.);
+    assert!(output.iter().all(|sample| (*sample - 0.25).abs() < 1e-6));
     fixture
         .shared
         .stretch

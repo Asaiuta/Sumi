@@ -175,7 +175,7 @@ fn release_output_stream(stream_slot: &mut Option<BuiltOutputStream>, shared_sta
     shared_state.clear_active_output_stream();
 }
 
-fn park_output_stream_for_recovery(
+pub(super) fn park_output_stream_for_recovery(
     stream_slot: &mut Option<BuiltOutputStream>,
     parked_streams: &mut Vec<BuiltOutputStream>,
     shared_state: &SharedState,
@@ -565,7 +565,7 @@ mod tests {
         assert!(shared.output.read().is_none());
         assert_eq!(
             shared.events.event_flags.swap(0, Ordering::AcqRel),
-            super::super::state::EVENT_OUTPUT_CHANGED
+            super::super::state::EVENT_TRANSPORT_INVALIDATED
         );
         shared.publish_output(Some(output.clone()));
         shared.exclusive_mode.store(true, Ordering::Relaxed);

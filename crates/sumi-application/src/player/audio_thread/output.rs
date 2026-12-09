@@ -10,6 +10,7 @@ use super::output_watchdog::OutputWatchdog;
 use crate::config::PhaseResponse;
 use crate::player::command_handlers::{
     AudioCommandFlow, CpalCommandBackend, SharedAudioCommandContext, handle_audio_command,
+    park_output_stream_for_recovery,
 };
 use crate::player::dsp::LockfreeDspContext;
 use crate::player::output_stream::{
@@ -285,10 +286,7 @@ impl OutputController {
                 "Audio output stalled; rebuilding endpoint (attempt {})",
                 self.watchdog.retries()
             );
-            if let Some(stream) = self.stream.take() {
-                pause_output_before_drop(&stream, "rebuilding a stalled endpoint");
-                drop(stream);
-            }
+            park_output_stream_for_recovery(&mut self.stream, &mut self.parked_streams, shared);
             #[cfg(windows)]
             drop(self.exclusive_player.take());
             self.shared_state.clear_active_output_stream();

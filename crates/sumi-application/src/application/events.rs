@@ -3,10 +3,10 @@ use super::state_view::{capture_player_state, enrich_player_state};
 use super::{AppError, state::AppState};
 use super::{changes::Domain, messages::Event};
 use crate::player::{
-    EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_OUTPUT_CHANGED,
-    EVENT_PLAYBACK_ENDED, EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED,
-    EVENT_PLAYBACK_SEEKED, EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_PRELOAD_FAILED,
-    EVENT_QUEUE_UPDATED, EVENT_TRACK_CHANGED,
+    EVENT_LOAD_COMPLETE, EVENT_LOAD_ERROR, EVENT_NEEDS_PRELOAD_RESET, EVENT_PLAYBACK_ENDED,
+    EVENT_PLAYBACK_HISTORY_UPDATED, EVENT_PLAYBACK_PAUSED, EVENT_PLAYBACK_SEEKED,
+    EVENT_PLAYBACK_STARTED, EVENT_PLAYBACK_STOPPED, EVENT_PRELOAD_FAILED, EVENT_QUEUE_UPDATED,
+    EVENT_TRACK_CHANGED, EVENT_TRANSPORT_INVALIDATED,
 };
 use std::{
     sync::{Arc, atomic::Ordering},
@@ -50,8 +50,11 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
             };
             let data = state;
             let mut events = shared_state.events.event_flags.swap(0, Ordering::AcqRel);
+            // The callback cannot wake this worker. Fold its effective
+            // playback-control changes into the same readback invalidation as
+            // output startup/teardown; the bit is not an output event.
             if shared_state.stretch.take_changed() {
-                events |= EVENT_OUTPUT_CHANGED;
+                events |= EVENT_TRANSPORT_INVALIDATED;
             }
             if events != 0 {
                 handle_control_events(&data, &shared_state, events).await;
@@ -80,9 +83,10 @@ async fn handle_control_events(
     shared_state: &Arc<crate::player::SharedState>,
     events: u32,
 ) {
-    // Output startup/teardown can complete after the transport command's event.
-    // Invalidate readback without inventing another transport action or clock tick.
-    if events & EVENT_OUTPUT_CHANGED != 0 {
+    // Output startup/teardown and effective playback-control changes can finish
+    // after their command events. Invalidate readback without inventing a
+    // transport action or clock tick.
+    if events & EVENT_TRANSPORT_INVALIDATED != 0 {
         data.changes.publish(&[Domain::Transport]);
     }
     let mut payloads = Vec::new();
@@ -222,33 +226,13 @@ async fn apply_gapless_swap_side_effects(
     };
     let mut owner_receipt = shared_state.subscribe_gapless_owner_receipt();
     loop {
-        if shared_state.loading.load_generation.load(Ordering::Acquire) != load_generation {
-            return false;
-        }
-        if !shared_state.gapless_swap_pending() {
-            return shared_state.gapless_generation_published(preload_generation, None);
-        }
-        if shared_state.gapless_swap_generation() != Some(preload_generation) {
-            return false;
-        }
-        let (claim_generation, phase) = shared_state.preload_claim_snapshot();
-        if claim_generation == preload_generation
-            && matches!(
-                phase,
-                crate::player::PreloadClaimPhase::InstalledNatural
-                    | crate::player::PreloadClaimPhase::InstalledManual
-            )
-            && *owner_receipt.borrow() == (preload_generation, crate::player::OUTCOME_ACTIVATED)
-        {
-            break;
-        }
-        if claim_generation != preload_generation
-            || phase == crate::player::PreloadClaimPhase::Cancelled
-        {
-            return false;
-        }
-        if phase == crate::player::PreloadClaimPhase::Withdrawn {
-            break;
+        match shared_state.gapless_completion(load_generation, preload_generation) {
+            crate::player::GaplessCompletion::Activated => break,
+            crate::player::GaplessCompletion::Abandoned
+            | crate::player::GaplessCompletion::Stale => {
+                return false;
+            }
+            crate::player::GaplessCompletion::Pending => {}
         }
         tokio::select! {
             biased;
@@ -769,10 +753,7 @@ mod tests {
         let Event::SettingsChanged(preview) = preview else {
             panic!("expected settings snapshot");
         };
-        assert_eq!(
-            preview.active_preview.as_ref().unwrap().session_id,
-            "ws-preview"
-        );
+        assert!(preview.has_active_preview);
         let Event::SettingsChanged(other) = second.recv().await.unwrap() else {
             panic!("expected fanout");
         };
@@ -791,7 +772,7 @@ mod tests {
         let Event::SettingsChanged(cancelled) = cancelled else {
             panic!("expected settings snapshot");
         };
-        assert!(cancelled.active_preview.is_none());
+        assert!(!cancelled.has_active_preview);
         assert!(cancelled.state_revision > preview.state_revision);
         let Event::SettingsChanged(other) = second.recv().await.unwrap() else {
             panic!("expected fanout");

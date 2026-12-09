@@ -677,6 +677,7 @@ fn obsolete_gapless_promotion_preserves_new_active_track() {
     let mut scratch = CallbackScratch::new(2);
     let transition =
         scratch
+            .transition
             .gapless
             .activate(&shared, &mut scratch.source, &old, Promotion::Natural);
     assert_eq!(transition, GaplessTransition::Obsolete);
@@ -735,7 +736,7 @@ fn stale_windowed_preload_failure_does_not_suppress_or_requeue_new_successor() {
         .store(Some(Arc::clone(&old_pending)));
 
     let mut scratch = CallbackScratch::new(2);
-    let transition = scratch.gapless.activate(
+    let transition = scratch.transition.gapless.activate(
         &shared,
         &mut scratch.source,
         &Arc::new(StreamingRtView::new()),
@@ -744,7 +745,7 @@ fn stale_windowed_preload_failure_does_not_suppress_or_requeue_new_successor() {
 
     assert_eq!(transition, GaplessTransition::Unavailable);
     assert_eq!(
-        scratch.gapless.pending_abandon_generation(),
+        scratch.transition.gapless.pending_abandon_generation(),
         stale_generation
     );
     assert!(!shared.preload_failed_for_load(4));
