@@ -1,7 +1,7 @@
 //! Service-owned settings with a responsive draft and one ordered request lane.
 mod state;
 
-use crate::service_adapter::{Client, Command};
+use crate::service_adapter::Client;
 use anyhow::Result;
 use gpui_kit::{Context, EventEmitter, Task};
 use state::{Operation, State};
@@ -114,9 +114,6 @@ impl<T: Configuration> ServiceConfig<T> {
             let _ = this.update(cx, |this, cx| {
                 this.request = None;
                 let committed = this.state.complete(result);
-                if committed {
-                    this.client.send(Command::Refresh);
-                }
                 if mutation {
                     cx.emit(if committed {
                         CommitOutcome::Succeeded
