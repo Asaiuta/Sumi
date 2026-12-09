@@ -9,6 +9,9 @@ use std::{
     time::Duration,
 };
 
+mod parse;
+use parse::{media_parts, variant, video_url};
+
 const DOCUMENT_LIMIT: usize = 4 * 1024 * 1024;
 
 fn allowed(url: &Url) -> bool {
@@ -24,6 +27,15 @@ async fn get(
     url: &Url,
     limit: usize,
     cancel: &Cancellation,
+) -> Result<Option<Arc<[u8]>>, AppError> {
+    get_part(url, limit, cancel, None).await
+}
+
+async fn get_part(
+    url: &Url,
+    limit: usize,
+    cancel: &Cancellation,
+    range: Option<std::ops::Range<u64>>,
 ) -> Result<Option<Arc<[u8]>>, AppError> {
     if !allowed(url) {
         return Err(AppError::Upstream(
@@ -48,7 +60,7 @@ async fn get(
         .clone()
         .map_err(AppError::Failed)?;
     Ok(
-        remote::fetch_with_client(url.as_str(), limit, cancel, client)
+        remote::fetch_range_with_client(url.as_str(), limit, cancel, client, range)
             .await?
             .map(|asset| asset.bytes),
     )
@@ -99,74 +111,6 @@ fn collection(track: &MotionTrack, response: &Value) -> Option<u64> {
         .map(|(_, id)| id)
 }
 
-fn video_url(html: &str) -> Result<Option<Url>, AppError> {
-    let json = html
-        .split_once("id=\"serialized-server-data\"")
-        .and_then(|(_, s)| s.split_once('>'))
-        .and_then(|(_, s)| s.split_once("</script>"))
-        .map(|(s, _)| s)
-        .ok_or_else(format_error)?;
-    let data: Value = serde_json::from_str(json).map_err(|_| format_error())?;
-    let header = data
-        .pointer("/data/0/data/sections")
-        .and_then(Value::as_array)
-        .and_then(|s| {
-            s.iter().find(|section| {
-                section
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| v.starts_with("album-detail-header"))
-            })
-        })
-        .ok_or_else(format_error)?;
-    header
-        .pointer("/items/0/videoArtwork/dictionary/motionDetailSquare/video")
-        .and_then(Value::as_str)
-        .map(|s| Url::parse(s).map_err(|_| format_error()))
-        .transpose()
-}
-
-fn variant(master: &str) -> Option<&str> {
-    let mut lines = master.lines().map(str::trim).peekable();
-    let mut choices = Vec::new();
-    while let Some(line) = lines.next() {
-        let Some(params) = line.strip_prefix("#EXT-X-STREAM-INF:") else {
-            continue;
-        };
-        if !params.contains("avc1") {
-            continue;
-        }
-        let field = |key: &str| params.split(',').find_map(|p| p.strip_prefix(key));
-        let Some((w, h)) = field("RESOLUTION=").and_then(|v| v.split_once('x')) else {
-            continue;
-        };
-        let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) else {
-            continue;
-        };
-        if let Some(uri) = lines
-            .peek()
-            .filter(|uri| !uri.is_empty() && !uri.starts_with('#'))
-        {
-            let edge = w.min(h);
-            let rate = field("BANDWIDTH=")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            choices.push((
-                (
-                    edge < 768,
-                    if edge >= 768 { edge } else { u32::MAX - edge },
-                    std::cmp::Reverse(rate),
-                ),
-                *uri,
-            ));
-        }
-    }
-    choices
-        .into_iter()
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, uri)| uri)
-}
-
 async fn clip(track: &MotionTrack, cancel: &Cancellation) -> Result<Option<Arc<[u8]>>, AppError> {
     static NEXT: tokio::sync::Mutex<Option<tokio::time::Instant>> =
         tokio::sync::Mutex::const_new(None);
@@ -199,37 +143,40 @@ async fn clip(track: &MotionTrack, cancel: &Cancellation) -> Result<Option<Arc<[
         };
         let Some(master) = video_url(std::str::from_utf8(&page).map_err(|_| format_error())?)?
         else {
-            return Ok(None);
+            continue;
         };
         let manifest = get(&master, DOCUMENT_LIMIT, cancel)
             .await?
             .ok_or_else(format_error)?;
-        let selected = join(
-            &master,
-            variant(std::str::from_utf8(&manifest).map_err(|_| format_error())?)
-                .ok_or_else(format_error)?,
-        )?;
+        let selected = join(&master, &variant(&manifest)?)?;
         let media = get(&selected, DOCUMENT_LIMIT, cancel)
             .await?
             .ok_or_else(format_error)?;
-        let uri = std::str::from_utf8(&media)
-            .map_err(|_| format_error())?
-            .lines()
-            .filter_map(|l| l.strip_prefix("#EXT-X-MAP:"))
-            .find_map(|l| {
-                l.split_once("URI=\"")?
-                    .1
-                    .split_once('"')
-                    .map(|(uri, _)| uri)
-            })
-            .ok_or_else(format_error)?;
-        return get(&join(&selected, uri)?, MAX_CLIP_BYTES, cancel).await;
+        let parts = media_parts(&selected, &media)?;
+        let mut clip = Vec::new();
+        for part in parts {
+            cancel.check()?;
+            let remaining = MAX_CLIP_BYTES.saturating_sub(clip.len());
+            if remaining == 0 {
+                return Err(AppError::Upstream(
+                    "Motion cover exceeds the size limit".into(),
+                ));
+            }
+            let bytes = get_part(&part.url, remaining, cancel, part.range)
+                .await?
+                .ok_or_else(format_error)?;
+            clip.extend_from_slice(&bytes);
+        }
+        return Ok(Some(clip.into()));
     }
     Ok(None)
 }
 
 pub(super) fn cache_path(track: &MotionTrack, dir: &Path) -> PathBuf {
     let identity = serde_json::to_vec(&(
+        // Older entries fetched only the initialization URI and may contain no
+        // media fragments. Never reuse those as complete motion clips.
+        "complete-hls-v1",
         &track.title,
         &track.artist,
         &track.album,
@@ -317,20 +264,4 @@ pub(super) async fn resolve(
         }
     }
     Ok(bytes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn hls_selects_smallest_eligible_avc_variant() {
-        let list = "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1024x1024,CODECS=\"avc1\",BANDWIDTH=300\nbig\n#EXT-X-STREAM-INF:RESOLUTION=768x768,CODECS=\"avc1\",BANDWIDTH=500\nbest\n#EXT-X-STREAM-INF:RESOLUTION=768x768,CODECS=\"hvc1\"\nhevc";
-        assert_eq!(variant(list), Some("best"));
-    }
-    #[test]
-    fn missing_data_and_an_album_without_video_are_distinct() {
-        assert!(video_url("no album page").is_err());
-        let html = r#"<script id="serialized-server-data">{"data":[{"data":{"sections":[{"id":"album-detail-header","items":[]}]}}]}</script>"#;
-        assert_eq!(video_url(html).unwrap(), None);
-    }
 }
