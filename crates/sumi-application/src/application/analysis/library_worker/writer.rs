@@ -174,13 +174,6 @@ pub(super) fn commit_batch(
                 AppError::Failed(message)
             }
         })?;
-    if parsed_report.fallback_count > 0 {
-        log::debug!(
-            "Local scan metadata batch used safe identity fallback for {} of {} records",
-            parsed_report.fallback_count,
-            parsed_report.results.len()
-        );
-    }
     for (track, result) in parsed_tracks.into_iter().zip(parsed_report.results) {
         let path = &track.source_path;
         match result {

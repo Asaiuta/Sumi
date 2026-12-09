@@ -21,7 +21,6 @@ const QUIET: Duration = Duration::from_millis(600);
 const MAX_DELAY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct LibraryScanSettings {
     pub scan_on_startup: bool,
     pub watch_folders: bool,

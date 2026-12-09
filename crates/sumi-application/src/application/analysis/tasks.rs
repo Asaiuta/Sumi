@@ -107,16 +107,11 @@ impl From<&crate::loudness_db::TrackLoudness> for LoudnessResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LibraryScanProgress {
     pub root_id: i64,
-    #[serde(default)]
     pub source_kind: String,
     pub source_key: Option<String>,
-    #[serde(default)]
     pub display_name: String,
-    #[serde(default)]
     pub scanned_files: u64,
-    #[serde(default)]
     pub indexed_files: u64,
-    #[serde(default)]
     pub removed_files: u64,
     pub scan_status: Option<String>,
     pub partial_reason: Option<String>,

@@ -8,7 +8,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct OnlineSettings {
     /// Cache resolved NCM streams to disk for instant re-play.
     pub cache_enabled: bool,
@@ -232,14 +231,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_and_partial_json_fall_back_to_defaults_per_field() {
-        // `#[serde(default)]` fills omitted fields.
-        let partial = serde_json::json!({ "allow_trial_playback": true }).to_string();
-        let parsed: OnlineSettings = serde_json::from_str(&partial).unwrap();
-        assert!(parsed.allow_trial_playback);
-        assert!(!parsed.ncm_scrobble_enabled);
-        assert!(parsed.cache_enabled); // defaulted
-        assert_eq!(parsed.default_level, "exhigh"); // defaulted
+    fn persisted_settings_require_the_current_document() {
+        let partial = serde_json::json!({ "allow_trial_playback": true });
+        assert!(serde_json::from_value::<OnlineSettings>(partial).is_err());
+        let current = OnlineSettings::default();
+        let document = serde_json::to_value(&current).unwrap();
+        assert_eq!(
+            serde_json::from_value::<OnlineSettings>(document).unwrap(),
+            current
+        );
     }
 
     #[test]

@@ -52,11 +52,12 @@ fn unchanged_local_scan_marks_seen_when_file_backed_cover_exists() {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis() as f64)
         .unwrap_or(0.0);
+    let stored_media_id = crate::app_database::media_id_for_path(&canonical_path);
     let mut snapshot = HashMap::new();
     snapshot.insert(
         canonical_path.clone(),
         LibraryScanSnapshotRecord {
-            media_id: "stored-legacy-media-id".to_string(),
+            media_id: stored_media_id.clone(),
             mtime: Some(mtime),
             size_bytes: Some(metadata.len()),
             cover_file_path: Some(cover_path.to_string_lossy().to_string()),
@@ -75,9 +76,7 @@ fn unchanged_local_scan_marks_seen_when_file_backed_cover_exists() {
     };
     let result = probe.probe(&track_path, &token).unwrap();
 
-    assert!(
-        matches!(result, Some(ProbeResult::Seen(media_id)) if media_id == "stored-legacy-media-id")
-    );
+    assert!(matches!(result, Some(ProbeResult::Seen(media_id)) if media_id == stored_media_id));
     let _ = fs::remove_dir_all(temp_dir);
 }
 

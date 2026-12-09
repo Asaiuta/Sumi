@@ -25,10 +25,11 @@ pub(crate) fn validate_update(update: &EngineSettingsUpdate) -> Result<(), Strin
         return Err("EQ type must be IIR or FIR".to_string());
     }
     if let Some(eq_bands) = update.eq_bands.as_ref() {
-        let mut unknown_bands = Vec::new();
-        normalize_eq_bands(eq_bands.clone(), |name| {
-            unknown_bands.push(name.to_string())
-        });
+        let unknown_bands: Vec<_> = eq_bands
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !EQ_BAND_KEYS.contains(name))
+            .collect();
         if !unknown_bands.is_empty() {
             return Err(format!("Unknown EQ bands: {}", unknown_bands.join(", ")));
         }

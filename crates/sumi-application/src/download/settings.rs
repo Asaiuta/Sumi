@@ -35,7 +35,6 @@ pub enum LyricFormat {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct DownloadSettings {
     pub enabled: bool,
     /// None selects the platform's default music directory at download admission.

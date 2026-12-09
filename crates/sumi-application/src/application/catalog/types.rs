@@ -300,7 +300,6 @@ pub struct CollectionReference {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
 pub struct TrackDisplay {
     pub artists: Vec<CollectionReference>,
     pub album: Option<CollectionReference>,

@@ -182,38 +182,6 @@ pub const EQ_PRESETS: [EqPreset; 9] = [
     },
 ];
 
-fn canonicalize_eq_band_name(name: &str) -> Option<&'static str> {
-    match name {
-        "31" => Some("31"),
-        "62" => Some("62"),
-        "125" => Some("125"),
-        "250" => Some("250"),
-        "500" => Some("500"),
-        "1000" | "1k" => Some("1000"),
-        "2000" | "2k" => Some("2000"),
-        "4000" | "4k" => Some("4000"),
-        "8000" | "8k" => Some("8000"),
-        "16000" | "16k" => Some("16000"),
-        _ => None,
-    }
-}
-
-pub fn normalize_eq_bands(
-    bands: HashMap<String, f64>,
-    on_unknown: impl FnMut(&str),
-) -> HashMap<String, f64> {
-    let mut on_unknown = on_unknown;
-    let mut normalized = HashMap::with_capacity(EQ_BAND_KEYS.len());
-    for (name, gain) in bands {
-        if let Some(canonical) = canonicalize_eq_band_name(name.as_str()) {
-            normalized.insert(canonical.to_string(), gain);
-        } else {
-            on_unknown(name.as_str());
-        }
-    }
-    normalized
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionMode {
@@ -228,23 +196,16 @@ pub struct EngineSettings {
     pub resample_quality: ResampleQuality,
     pub phase_response: PhaseResponse,
     pub preemptive_resample: bool,
-    #[serde(default = "default_streaming_pcm_window_limit_mib")]
     pub streaming_pcm_window_limit_mib: u64,
-    #[serde(default = "default_use_next_prefetch")]
     pub use_next_prefetch: bool,
     pub eq_type: EqType,
-    #[serde(default = "default_eq_enabled")]
     pub eq_enabled: bool,
-    #[serde(default)]
     pub eq_preamp_db: f64,
     pub volume: f32,
     pub device_id: Option<usize>,
     pub exclusive_mode: bool,
-    #[serde(default)]
     pub fade_enabled: bool,
-    #[serde(default = "default_fade_duration_ms")]
     pub fade_duration_ms: u32,
-    #[serde(default)]
     pub transition_mode: TransitionMode,
     pub loudness: LoudnessConfig,
     pub dynamic_loudness: DynamicLoudnessConfig,
@@ -267,7 +228,7 @@ impl Default for EngineSettings {
             streaming_pcm_window_limit_mib: DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB,
             use_next_prefetch: true,
             eq_type: EqType::Iir,
-            eq_enabled: default_eq_enabled(),
+            eq_enabled: false,
             eq_preamp_db: 0.0,
             volume: 0.7,
             device_id: None,
@@ -334,8 +295,9 @@ impl EngineSettings {
         self.dynamic_loudness.pre_gain_db = clamp(self.dynamic_loudness.pre_gain_db, PREAMP_DB);
         if let Some(eq_bands) = self.eq_bands.take() {
             self.eq_bands = Some(
-                normalize_eq_bands(eq_bands, |_| {})
+                eq_bands
                     .into_iter()
+                    .filter(|(key, _)| EQ_BAND_KEYS.contains(&key.as_str()))
                     .map(|(key, gain)| {
                         (
                             key,
@@ -452,21 +414,6 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-pub(crate) fn default_streaming_pcm_window_limit_mib() -> u64 {
-    DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB
-}
-
-pub(crate) fn default_eq_enabled() -> bool {
-    false
-}
-pub(crate) fn default_fade_duration_ms() -> u32 {
-    DEFAULT_FADE_DURATION_MS
-}
-
-fn default_use_next_prefetch() -> bool {
-    true
-}
-
 pub fn parse_resample_quality(value: &str) -> Option<ResampleQuality> {
     Some(match value.to_ascii_lowercase().as_str() {
         "low" => ResampleQuality::Low,
@@ -568,21 +515,6 @@ mod tests {
         );
         assert_eq!(settings.fir_taps, Some(1023));
         assert_eq!(settings.resample_quality, ResampleQuality::High);
-    }
-
-    #[test]
-    fn fade_settings_default_and_load_from_legacy_json() {
-        let defaults = EngineSettings::default();
-        assert!(!defaults.fade_enabled);
-        assert_eq!(defaults.fade_duration_ms, DEFAULT_FADE_DURATION_MS);
-
-        let mut legacy = serde_json::to_value(defaults).unwrap();
-        let object = legacy.as_object_mut().unwrap();
-        object.remove("fade_enabled");
-        object.remove("fade_duration_ms");
-        let loaded: EngineSettings = serde_json::from_value(legacy).unwrap();
-        assert!(!loaded.fade_enabled);
-        assert_eq!(loaded.fade_duration_ms, DEFAULT_FADE_DURATION_MS);
     }
 
     #[test]
@@ -699,37 +631,46 @@ mod tests {
     }
 
     #[test]
-    fn normalize_eq_bands_maps_legacy_aliases_to_canonical_names() {
-        let bands = HashMap::from([
-            ("1k".to_string(), 1.5),
-            ("2k".to_string(), -0.5),
-            ("16000".to_string(), 0.75),
-        ]);
-
-        let normalized = normalize_eq_bands(bands, |_| {});
-
-        assert_eq!(normalized.get("1000"), Some(&1.5));
-        assert_eq!(normalized.get("2000"), Some(&-0.5));
-        assert_eq!(normalized.get("16000"), Some(&0.75));
-        assert!(!normalized.contains_key("1k"));
-        assert!(!normalized.contains_key("2k"));
+    fn engine_settings_require_current_persisted_fields() {
+        for field in [
+            "streaming_pcm_window_limit_mib",
+            "use_next_prefetch",
+            "eq_enabled",
+            "eq_preamp_db",
+            "fade_enabled",
+            "fade_duration_ms",
+            "transition_mode",
+        ] {
+            let mut document = serde_json::to_value(EngineSettings::default()).unwrap();
+            document.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<EngineSettings>(document).is_err(),
+                "{field}"
+            );
+        }
     }
 
     #[test]
-    fn engine_settings_normalized_rewrites_eq_band_aliases() {
-        let settings = EngineSettings {
-            eq_bands: Some(HashMap::from([
-                ("1k".to_string(), 2.0),
-                ("4k".to_string(), -1.0),
-            ])),
-            ..EngineSettings::default()
+    fn eq_updates_reject_noncanonical_band_names_without_changing_settings() {
+        let mut settings = EngineSettings::default();
+        let before = serde_json::to_value(&settings).unwrap();
+        for name in ["1k", "2k", "4k", "8k", "16k"] {
+            assert!(
+                settings
+                    .apply_update(EngineSettingsUpdate {
+                        eq_bands: Some(HashMap::from([(name.into(), 2.0)])),
+                        ..Default::default()
+                    })
+                    .is_err()
+            );
+            assert_eq!(serde_json::to_value(&settings).unwrap(), before);
         }
-        .normalized();
-
-        let bands = settings.eq_bands.expect("eq bands should remain present");
-        assert_eq!(bands.get("1000"), Some(&2.0));
-        assert_eq!(bands.get("4000"), Some(&-1.0));
-        assert!(!bands.contains_key("1k"));
-        assert!(!bands.contains_key("4k"));
+        settings
+            .apply_update(EngineSettingsUpdate {
+                eq_bands: Some(HashMap::from([("1000".into(), 2.0)])),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(settings.eq_bands.unwrap()["1000"], 2.0);
     }
 }

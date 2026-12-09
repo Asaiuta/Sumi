@@ -297,35 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn old_eq_json_defaults_disabled_and_keeps_curve_on_restart() {
-        let path = unique_settings_path("legacy-eq");
-        let mut value = serde_json::to_value(EngineSettings {
-            eq_bands: Some(HashMap::from([
-                ("31".into(), 15.0),
-                ("16000".into(), -15.0),
-            ])),
-            ..Default::default()
-        })
-        .unwrap();
-        let object = value.as_object_mut().unwrap();
-        object.remove("eq_enabled");
-        object.remove("eq_preamp_db");
-        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        let loaded = load_or_create(&path, EngineSettings::application_defaults()).unwrap();
-        assert!(!loaded.eq_enabled);
-        assert_eq!(loaded.eq_preamp_db, 0.0);
-        assert_eq!(loaded.eq_bands.as_ref().unwrap()["31"], 15.0);
-        assert_eq!(loaded.eq_bands.as_ref().unwrap()["16000"], -15.0);
-        save(&path, &loaded).unwrap();
-        assert!(
-            !load_or_create(&path, EngineSettings::application_defaults())
-                .unwrap()
-                .eq_enabled
-        );
-        fs::remove_file(path).expect("remove legacy EQ settings fixture");
-    }
-
-    #[test]
     fn engine_settings_round_trips_json() {
         let path = unique_settings_path("roundtrip");
         let mut settings = EngineSettings {

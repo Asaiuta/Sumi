@@ -25,7 +25,6 @@ pub struct DownloadTrack {
     pub duration_secs: Option<f64>,
     #[serde(default)]
     pub download_max_level: Option<NcmQuality>,
-    #[serde(default)]
     pub provider_metadata: ProviderTrackMetadata,
 }
 
