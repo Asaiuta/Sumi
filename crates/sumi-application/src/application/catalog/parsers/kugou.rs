@@ -100,48 +100,35 @@ pub(in crate::application::catalog) fn parse_kugou_page(
 }
 pub(super) fn read_kugou_track(value: &Value) -> Option<CatalogTrack> {
     let hash = first_native_id(value, &["hash", "FileHash"])?;
-    let id = TrackId::from_parts("kugou", &hash)?;
     let artist_rows = value.get("Singers").or_else(|| value.get("singers"));
     let artists = if artist_rows.is_some_and(Value::is_array) {
-        read_artist_references(
-            Provider::Kugou,
-            artist_rows,
-            &["author_id", "id"],
-            &["author_name", "name"],
-        )
+        kugou_artists(artist_rows)
     } else {
         split_artist_text(value.get("singername"))
     };
     let album_id_text = first_native_id(value, &["album_id", "AlbumID"]);
-    let album_id = album_id_text.as_ref().and_then(|native_id| {
-        CollectionId::new(Provider::Kugou, CollectionKind::Album, native_id.clone()).ok()
-    });
-    let album = related_reference(album_id, first_text(value, &["album_name", "AlbumName"]));
+    let album = kugou_album(
+        album_id_text.as_deref(),
+        first_text(value, &["album_name", "AlbumName"]),
+    );
     let duration_secs = first_number(value, &["duration", "Duration"]);
     let variants = read_kugou_search_variants(value);
 
-    Some(CatalogTrack {
-        ncm: None,
-        id,
-        title: first_text(value, &["songname", "filename", "SongName"]).unwrap_or_default(),
+    kugou_track(
+        hash,
+        first_text(value, &["songname", "filename", "SongName"]).unwrap_or_default(),
         artists,
         album,
-        artwork_url: value
+        value
             .get("trans_param")
             .and_then(|params| first_text(params, &["union_cover"]))
             .or_else(|| first_text(value, &["cover", "img"]))
             .map(kugou_cover),
         duration_secs,
-        quality_label: variants.display_label,
-        provider_metadata: ProviderTrackMetadata::Kugou {
-            album_audio_id: first_native_id(
-                value,
-                &["album_audio_id", "MixSongID", "AlbumAudioId"],
-            ),
-            album_id: album_id_text,
-            quality_hashes: variants.hashes,
-        },
-    })
+        variants,
+        first_native_id(value, &["album_audio_id", "MixSongID", "AlbumAudioId"]),
+        album_id_text,
+    )
 }
 pub(in crate::application::catalog) fn read_kugou_playlist_track(
     value: &Value,
@@ -172,16 +159,8 @@ pub(in crate::application::catalog) fn read_kugou_playlist_track(
         .and_then(|value| value.as_str())
         .map(normalize_provider_text)
         .filter(|text| !text.is_empty());
-    let album_id_ref = album_id.as_ref().and_then(|native_id| {
-        CollectionId::new(Provider::Kugou, CollectionKind::Album, native_id.clone()).ok()
-    });
     let artists = if value.get("singerinfo").is_some_and(Value::is_array) {
-        read_artist_references(
-            Provider::Kugou,
-            value.get("singerinfo"),
-            &["author_id", "id"],
-            &["author_name", "name"],
-        )
+        kugou_artists(value.get("singerinfo"))
     } else {
         split_artist_names(artist)
     };
@@ -200,24 +179,19 @@ pub(in crate::application::catalog) fn read_kugou_playlist_track(
         }),
     );
 
-    Some(CatalogTrack {
-        ncm: None,
-        id: TrackId::from_parts("kugou", &hash_128)?,
-        title: title.to_owned(),
+    kugou_track(
+        hash_128,
+        title.to_owned(),
         artists,
-        album: related_reference(album_id_ref, album_name),
-        artwork_url: first_text(value, &["cover"])
+        kugou_album(album_id.as_deref(), album_name),
+        first_text(value, &["cover"])
             .map(|cover| normalize_provider_text(&cover))
             .map(kugou_cover),
-        duration_secs: first_resource_number(value, &["timelen"])
-            .map(|milliseconds| milliseconds / 1000.0),
-        quality_label: variants.display_label,
-        provider_metadata: ProviderTrackMetadata::Kugou {
-            album_audio_id: value.get("mixsongid").and_then(read_native_id),
-            album_id,
-            quality_hashes: variants.hashes,
-        },
-    })
+        first_resource_number(value, &["timelen"]).map(|milliseconds| milliseconds / 1000.0),
+        variants,
+        value.get("mixsongid").and_then(read_native_id),
+        album_id,
+    )
 }
 pub(in crate::application::catalog) fn read_kugou_resource_track(
     value: &Value,
@@ -229,7 +203,6 @@ pub(in crate::application::catalog) fn read_kugou_resource_track(
     let album_info = value.get("album_info").unwrap_or(&Value::Null);
 
     let hash = first_resource_text(audio, &["hash", "hash_128"])?;
-    let id = TrackId::from_parts("kugou", &hash)?;
     let variants = KugouVariants::from_variants(
         [
             (
@@ -257,14 +230,11 @@ pub(in crate::application::catalog) fn read_kugou_resource_track(
         }),
     );
 
-    let album_id_text = read_kugou_resource_id(base.get("album_id")).or_else(|| {
-        album_metadata.and_then(|metadata| read_kugou_resource_id(metadata.get("album_id")))
+    let album_id_text = base.get("album_id").and_then(read_native_id).or_else(|| {
+        album_metadata.and_then(|metadata| metadata.get("album_id").and_then(read_native_id))
     });
-    let album_id = album_id_text.as_ref().and_then(|native_id| {
-        CollectionId::new(Provider::Kugou, CollectionKind::Album, native_id.clone()).ok()
-    });
-    let album_reference = related_reference(
-        album_id,
+    let album_reference = kugou_album(
+        album_id_text.as_deref(),
         first_resource_text(album_info, &["album_name"]).or_else(|| {
             album_metadata.and_then(|metadata| first_resource_text(metadata, &["album_name"]))
         }),
@@ -284,9 +254,7 @@ pub(in crate::application::catalog) fn read_kugou_resource_track(
         }])
     };
     let artists = match artist_rows {
-        Some(Value::Array(authors)) if !authors.is_empty() => {
-            read_kugou_resource_artists(Some(artist_rows.unwrap()))
-        }
+        Some(Value::Array(authors)) if !authors.is_empty() => kugou_resource_artists(artist_rows),
         Some(Value::Array(_)) | None => fallback_artist().unwrap_or_default(),
         Some(_) if fallback_artist_id.is_some() => fallback_artist().unwrap_or_default(),
         Some(_) => return None,
@@ -317,28 +285,63 @@ pub(in crate::application::catalog) fn read_kugou_resource_track(
     )
     .map(|milliseconds| milliseconds / 1000.0);
 
+    kugou_track(
+        hash,
+        first_resource_text(base, &["audio_name"]).unwrap_or_default(),
+        artists,
+        album_reference,
+        artwork_url,
+        duration_secs,
+        variants,
+        base.get("album_audio_id").and_then(read_native_id),
+        album_id_text,
+    )
+}
+
+fn kugou_track(
+    hash: String,
+    title: String,
+    artists: Vec<CollectionReference>,
+    album: Option<CollectionReference>,
+    artwork_url: Option<String>,
+    duration_secs: Option<f64>,
+    variants: KugouVariants,
+    album_audio_id: Option<String>,
+    album_id: Option<String>,
+) -> Option<CatalogTrack> {
     Some(CatalogTrack {
         ncm: None,
-        id,
-        title: first_resource_text(base, &["audio_name"]).unwrap_or_default(),
+        id: TrackId::from_parts("kugou", &hash)?,
+        title,
         artists,
-        album: album_reference,
+        album,
         artwork_url,
         duration_secs,
         quality_label: variants.display_label,
         provider_metadata: ProviderTrackMetadata::Kugou {
-            album_audio_id: read_kugou_resource_id(base.get("album_audio_id")),
-            album_id: album_id_text,
+            album_audio_id,
+            album_id,
             quality_hashes: variants.hashes,
         },
     })
 }
-fn read_kugou_resource_artists(values: Option<&Value>) -> Vec<CollectionReference> {
+fn kugou_artists(values: Option<&Value>) -> Vec<CollectionReference> {
+    read_artist_references(
+        Provider::Kugou,
+        values,
+        &["author_id", "id"],
+        &["author_name", "name"],
+    )
+}
+
+fn kugou_resource_artists(values: Option<&Value>) -> Vec<CollectionReference> {
     values
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|artist| {
+            // The resource endpoint treats a present canonical key, even null,
+            // as authoritative over its alias.
             let name = artist
                 .get("author_name")
                 .or_else(|| artist.get("name"))
@@ -354,6 +357,13 @@ fn read_kugou_resource_artists(values: Option<&Value>) -> Vec<CollectionReferenc
         })
         .collect()
 }
+
+fn kugou_album(native_id: Option<&str>, name: Option<String>) -> Option<CollectionReference> {
+    let id = native_id.and_then(|id| {
+        CollectionId::new(Provider::Kugou, CollectionKind::Album, id.to_owned()).ok()
+    });
+    related_reference(id, name)
+}
 fn first_resource_number(value: &Value, fields: &[&str]) -> Option<f64> {
     fields.iter().find_map(|field| {
         value.get(*field).and_then(|value| {
@@ -362,14 +372,6 @@ fn first_resource_number(value: &Value, fields: &[&str]) -> Option<f64> {
                 .or_else(|| value.as_str()?.parse::<f64>().ok())
                 .filter(|number| number.is_finite() && *number >= 0.0)
         })
-    })
-}
-fn read_kugou_resource_id(value: Option<&Value>) -> Option<String> {
-    value.and_then(|value| {
-        value
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| value.as_u64().map(|number| number.to_string()))
     })
 }
 fn read_kugou_search_variants(value: &Value) -> KugouVariants {
