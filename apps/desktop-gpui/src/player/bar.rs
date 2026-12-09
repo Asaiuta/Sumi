@@ -68,12 +68,7 @@ impl PlayerView {
         owner: &WeakEntity<Self>,
         cx: &App,
     ) -> crate::menu::Menu {
-        let local_path = self
-            .snapshot
-            .playback
-            .file_path
-            .clone()
-            .filter(|path| !path.starts_with("http://") && !path.starts_with("https://"));
+        let local_path = self.snapshot.playback.local_path().map(str::to_owned);
         let track_id = self.snapshot.playback.track_id;
         let copy_source = match (track_id, local_path.as_deref()) {
             (Some(track), _) if crate::downloads::has_completed_download(track, cx) => {
@@ -255,6 +250,7 @@ impl PlayerView {
                                 div()
                                     .flex()
                                     .items_center()
+                                    .min_w_0()
                                     .gap(px(8.))
                                     .child(self.bar_track_info(true, cx).flex_1())
                                     .child(self.time_bar.clone()),
