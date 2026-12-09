@@ -38,7 +38,6 @@ crates/
     src/app_database/schema.sql # Canonical current SQLite schema
   sumi-bench/            # Rust benchmark targets and shared reporting support
   sumi-mcp/              # Streamable HTTP adapter over AppServices
-  audio-runtime-paths/   # Shared runtime path constants
   windows-runtime-stage/ # Windows PE dependency closure verification
 scripts/                 # Workspace build and staging entrypoints
 tools/performance/       # Optional measurement tooling
@@ -59,7 +58,6 @@ declared tool surface; it is not a general HTTP/WS application API.
 
 ```toml
 audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442" }
-audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442" }
 ```
 
 A local checkout may exist for reading. Do not replace the pinned Git dependency
@@ -88,7 +86,7 @@ propose that boundary and get the user's approval before changing the workspace.
 - **Application crate**: Keep playback, database, provider policy, settings and runtime ownership in `crates/sumi-application`. Native views belong in `apps/desktop-gpui`; protocol-specific behavior belongs to an explicitly supported adapter such as `crates/sumi-mcp`.
 - **Adapters**: Application code adapts to the core's current API. Do not add a local shim that re-creates a removed core API; migrate the call sites instead.
 - **Re-exports**: The app library, config, diagnostics and runtime modules re-export core types to preserve the app-facing API. Do not add new compatibility layers unless a current compile boundary requires them.
-- **Canonical owners (core 2.1)**: Analysis types live in `analysis`, loudness persistence in `loudness_db`, block views in `audio_block`, scalar DSP helpers in `dsp`, and decode diagnostics in `decode_budget`. AutoMix lives in the separate `audio-automix` package at the same revision.
+- **Canonical owners (core 2.1)**: Analysis types live in `analysis`, loudness persistence in `loudness_db`, block views in `audio_block`, scalar DSP helpers in `dsp`, and decode diagnostics in `decode_budget`. The unused AutoMix application service/cache and `audio-automix` dependency are removed; the unconnected settings UI remains. The Apple and Linux task-poll patches are retained as archived source records, excluded from the Windows workspace patch set, and are not in its target dependency graph.
 - **Resampling**: Keep core default features (`http`, `loudness-db`, `rubato`). In v2.1, `rubato` selects the pure Rust CoreSinc implementation (`RESAMPLER_BACKEND_NAME == "rust"`). Do not enable `soxr` transitively; it would take precedence over the default backend.
 - **Build scripts**: The root has no native-link `build.rs`. Verify the linked PE with `windows-runtime-stage`; no unconditional SoXR installation or DLL staging.
 - **Revision bumps**: Migrate call sites and lockfile together, then verify all targets and the resolved feature graph. Keep dependency changes scoped to the upgrade; do not edit cached core sources.

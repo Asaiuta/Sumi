@@ -9,9 +9,10 @@ description = "Native GPUI desktop application for Sumi"
 [dependencies]
 sumi-application = { workspace = true }
 sumi-mcp = { path = "../../crates/sumi-mcp" }
+sumi-vcp = { path = "../../crates/sumi-vcp" }
 futures-lite = "2"
 futures-util = { workspace = true }
-tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "time"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "time", "process", "io-util"] }
 tokio-util = { workspace = true }
 toml_edit = "0.22"
 gpui-kit = { version = "=0.9.1", default-features = false, features = ["component"] }
@@ -19,23 +20,27 @@ gpui-component = { version = "=0.9.1", default-features = false }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 rust-i18n = "=4.2.4"
+semver = "1"
 anyhow = { workspace = true }
 log = { workspace = true }
 async-channel = "2"
 raw-window-handle = "0.6"
 rand = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-base64 = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
+markdown = "=1.0.0"
 material-colors = "=0.4.2"
 sha2 = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
+reqwest = { workspace = true, features = ["blocking", "rustls-tls"] }
 icu_collator = "=2.3.0"
 icu_locale = "=2.3.0"
+unicode-segmentation = "1.13"
 
 [build-dependencies]
 embed-resource = "=3.0.12"
+semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 wry = { version = "=0.54.4", default-features = false }
@@ -43,6 +48,7 @@ windows = { workspace = true, features = ["Media", "Storage_Streams", "Win32_Fou
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell"] }
 
 [dev-dependencies]
+base64 = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "json"] }
 
 [features]

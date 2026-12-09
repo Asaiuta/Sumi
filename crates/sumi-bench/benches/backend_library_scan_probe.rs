@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam::channel::{Receiver, Sender, bounded};
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use sumi_bench::bench_gate::{self, GateMode};
 
@@ -1820,36 +1820,6 @@ fn record_track_stub_with_identity(
         } else {
             "local"
         };
-    let existing_by_id = tx
-        .query_row(
-            "SELECT media_id FROM media_items WHERE media_id = ?1",
-            params![media_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .expect("read benchmark media item by id");
-    let existing_by_path = tx
-        .query_row(
-            "SELECT media_id FROM media_items WHERE source_path = ?1",
-            params![track.source_path],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .expect("read benchmark media item by source path");
-    if let (None, Some(path_media_id)) = (existing_by_id.as_deref(), existing_by_path.as_deref())
-        && path_media_id != media_id
-    {
-        tx.execute(
-            "UPDATE media_items SET source_path = ?1, updated_at = ?2 WHERE media_id = ?3",
-            params![
-                format!("{}#legacy-media-id:{}", track.source_path, path_media_id),
-                now_epoch_secs_i64(),
-                path_media_id
-            ],
-        )
-        .expect("release benchmark legacy source path");
-    }
-
     tx.execute(
         r#"
         INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at)

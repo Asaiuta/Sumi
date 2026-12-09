@@ -44,6 +44,7 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    composition_enabled: bool,
     font_info: &'static FontInfo,
 
     width: u32,
@@ -63,7 +64,6 @@ pub(crate) struct DirectXRendererDevices {
     pub(crate) dxgi_factory: IDXGIFactory6,
     pub(crate) device: ID3D11Device,
     pub(crate) device_context: ID3D11DeviceContext,
-    dxgi_device: Option<IDXGIDevice>,
     annotation: Option<ID3DUserDefinedAnnotation>,
 }
 
@@ -90,6 +90,8 @@ struct DirectXRenderPipelines {
     path_sprite_pipeline: PipelineState<PathSprite>,
     underline_pipeline: PipelineState<Underline>,
     mono_sprites: PipelineState<MonochromeSprite>,
+    mono_screen_blend: ID3D11BlendState,
+    mono_plus_lighter_blend: ID3D11BlendState,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
 }
@@ -122,31 +124,22 @@ struct DirectComposition {
 }
 
 impl DirectXRendererDevices {
-    pub(crate) fn new(
-        directx_devices: &DirectXDevices,
-        disable_direct_composition: bool,
-    ) -> Result<Self> {
+    pub(crate) fn new(directx_devices: &DirectXDevices) -> Self {
         let DirectXDevices {
             adapter,
             dxgi_factory,
             device,
             device_context,
         } = directx_devices;
-        let dxgi_device = if disable_direct_composition {
-            None
-        } else {
-            Some(device.cast().context("Creating DXGI device")?)
-        };
         let annotation = device_context.cast().ok();
 
-        Ok(Self {
+        Self {
             adapter: adapter.clone(),
             dxgi_factory: dxgi_factory.clone(),
             device: device.clone(),
             device_context: device_context.clone(),
-            dxgi_device,
             annotation,
-        })
+        }
     }
 }
 
@@ -160,27 +153,16 @@ impl DirectXRenderer {
             log::info!("Direct Composition is disabled.");
         }
 
-        let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
-            .context("Creating DirectX devices")?;
+        let devices = DirectXRendererDevices::new(directx_devices);
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
 
-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
-            .context("Creating DirectX resources")?;
+        let composition_enabled = !disable_direct_composition;
+        let (resources, direct_composition) =
+            Self::create_output(&devices, hwnd, 1, 1, composition_enabled)?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
-
-        let direct_composition = if disable_direct_composition {
-            None
-        } else {
-            let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
-                .context("Creating DirectComposition")?;
-            composition
-                .set_swap_chain(&resources.swap_chain)
-                .context("Setting swap chain for DirectComposition")?;
-            Some(composition)
-        };
 
         Ok(DirectXRenderer {
             hwnd,
@@ -190,11 +172,56 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
+            composition_enabled,
             font_info: Self::get_font_info(),
             width: 1,
             height: 1,
             skip_draws: false,
         })
+    }
+
+    fn create_output(
+        devices: &DirectXRendererDevices,
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        composition_enabled: bool,
+    ) -> Result<(DirectXResources, Option<DirectComposition>)> {
+        let resources = DirectXResources::new(devices, width, height, hwnd, !composition_enabled)
+            .context("Creating DirectX resources")?;
+        let composition = if composition_enabled {
+            let dxgi_device = devices.device.cast().context("Getting DXGI device")?;
+            let composition = DirectComposition::new(&dxgi_device, hwnd)
+                .context("Creating DirectComposition")?;
+            composition
+                .set_swap_chain(&resources.swap_chain)
+                .context("Setting swap chain for DirectComposition")?;
+            Some(composition)
+        } else {
+            None
+        };
+        Ok((resources, composition))
+    }
+
+    pub(crate) fn composition_enabled(&self) -> bool {
+        self.composition_enabled
+    }
+
+    pub(crate) fn set_composition_enabled(&mut self, enabled: bool) -> Result<()> {
+        let devices = self.devices.as_ref().context("DirectX devices missing")?;
+        let (resources, composition) =
+            Self::create_output(devices, self.hwnd, self.width, self.height, enabled)?;
+        if let Some(previous) = &self.direct_composition {
+            previous.detach()?;
+        }
+        // Keep the D3D device, atlas and pipelines. Only output-size resources
+        // belong to the old swap chain.
+        unsafe { devices.device_context.OMSetRenderTargets(None, None) };
+        self.resources = Some(resources);
+        self.direct_composition = composition;
+        self.composition_enabled = enabled;
+        unsafe { devices.device_context.Flush() };
+        Ok(())
     }
 
     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -261,8 +288,6 @@ impl DirectXRenderer {
     }
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
-        let disable_direct_composition = self.direct_composition.is_none();
-
         unsafe {
             #[cfg(debug_assertions)]
             if let Some(devices) = &self.devices {
@@ -286,29 +311,18 @@ impl DirectXRenderer {
             self.devices.take();
         }
 
-        let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
-            .context("Recreating DirectX devices")?;
-        let resources = DirectXResources::new(
+        let devices = DirectXRendererDevices::new(directx_devices);
+        let (resources, direct_composition) = Self::create_output(
             &devices,
+            self.hwnd,
             self.width,
             self.height,
-            self.hwnd,
-            disable_direct_composition,
-        )
-        .context("Creating DirectX resources")?;
+            self.composition_enabled,
+        )?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectXGlobalElements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectXRenderPipelines")?;
-
-        let direct_composition = if disable_direct_composition {
-            None
-        } else {
-            let composition =
-                DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
-            composition.set_swap_chain(&resources.swap_chain)?;
-            Some(composition)
-        };
 
         self.atlas
             .handle_device_lost(&devices.device, &devices.device_context);
@@ -375,8 +389,8 @@ impl DirectXRenderer {
                     self.draw_paths_from_intermediate(paths)
                 }
                 PrimitiveBatch::Underlines(range) => self.draw_underlines(range.start, range.len()),
-                PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                    self.draw_monochrome_sprites(texture_id, range.start, range.len())
+                PrimitiveBatch::MonochromeSprites { texture_id, blend_mode, range } => {
+                    self.draw_monochrome_sprites(texture_id, blend_mode, range.start, range.len())
                 }
                 PrimitiveBatch::SubpixelSprites { texture_id, range } => {
                     self.draw_subpixel_sprites(texture_id, range.start, range.len())
@@ -738,6 +752,7 @@ impl DirectXRenderer {
     fn draw_monochrome_sprites(
         &mut self,
         texture_id: AtlasTextureId,
+        blend_mode: u32,
         start: usize,
         len: usize,
     ) -> Result<()> {
@@ -748,7 +763,12 @@ impl DirectXRenderer {
         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
             return Ok(());
         };
-        self.pipelines.mono_sprites.draw_range_with_texture(
+        let blend = match blend_mode {
+            1 => &self.pipelines.mono_screen_blend,
+            2 => &self.pipelines.mono_plus_lighter_blend,
+            _ => &self.pipelines.mono_sprites.blend_state,
+        };
+        self.pipelines.mono_sprites.draw_range_with_texture_and_blend(
             &devices.device_context,
             &texture_view,
             self.globals
@@ -758,6 +778,7 @@ impl DirectXRenderer {
             slice::from_ref(&self.globals.sampler),
             start as u32,
             len as u32,
+            blend,
         )
     }
 
@@ -983,6 +1004,8 @@ impl DirectXRenderPipelines {
             512,
             create_blend_state(device)?,
         )?;
+        let mono_screen_blend = create_blend_state_for_screen(device)?;
+        let mono_plus_lighter_blend = create_blend_state_for_plus_lighter(device)?;
         let subpixel_sprites = PipelineState::new(
             device,
             "subpixel_sprite_pipeline",
@@ -1005,6 +1028,8 @@ impl DirectXRenderPipelines {
             path_sprite_pipeline,
             underline_pipeline,
             mono_sprites,
+            mono_screen_blend,
+            mono_plus_lighter_blend,
             subpixel_sprites,
             poly_sprites,
         })
@@ -1029,6 +1054,18 @@ impl DirectComposition {
             self.comp_visual.SetContent(swap_chain)?;
             self.comp_target.SetRoot(&self.comp_visual)?;
             self.comp_device.Commit()?;
+        }
+        Ok(())
+    }
+
+    fn detach(&self) -> Result<()> {
+        unsafe {
+            self.comp_target.SetRoot(None::<&IDCompositionVisual>)?;
+            if let Err(error) = self.comp_device.Commit() {
+                self.comp_target.SetRoot(&self.comp_visual).log_err();
+                self.comp_device.Commit().log_err();
+                return Err(error.into());
+            }
         }
         Ok(())
     }
@@ -1242,6 +1279,27 @@ impl<T> PipelineState<T> {
         first_instance: u32,
         instance_count: u32,
     ) -> Result<()> {
+        self.draw_range_with_texture_and_blend(
+            device_context,
+            texture,
+            batch_params_buffer,
+            sampler,
+            first_instance,
+            instance_count,
+            &self.blend_state,
+        )
+    }
+
+    fn draw_range_with_texture_and_blend(
+        &self,
+        device_context: &ID3D11DeviceContext,
+        texture: &[Option<ID3D11ShaderResourceView>],
+        batch_params_buffer: &ID3D11Buffer,
+        sampler: &[Option<ID3D11SamplerState>],
+        first_instance: u32,
+        instance_count: u32,
+        blend_state: &ID3D11BlendState,
+    ) -> Result<()> {
         anyhow::ensure!(
             first_instance as usize + instance_count as usize <= self.buffer_size,
             "DirectX instance range exceeds the {} buffer",
@@ -1254,7 +1312,7 @@ impl<T> PipelineState<T> {
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
             &self.vertex,
             &self.fragment,
-            &self.blend_state,
+            blend_state,
         );
         unsafe {
             device_context.PSSetSamplers(0, Some(sampler));
@@ -1501,6 +1559,42 @@ fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
     desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
     desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    unsafe {
+        let mut state = None;
+        device.CreateBlendState(&desc, Some(&mut state))?;
+        Ok(state.unwrap())
+    }
+}
+
+#[inline]
+fn create_blend_state_for_screen(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0].BlendEnable = true.into();
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_COLOR;
+    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    unsafe {
+        let mut state = None;
+        device.CreateBlendState(&desc, Some(&mut state))?;
+        Ok(state.unwrap())
+    }
+}
+
+#[inline]
+fn create_blend_state_for_plus_lighter(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0].BlendEnable = true.into();
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
     desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
     unsafe {
         let mut state = None;

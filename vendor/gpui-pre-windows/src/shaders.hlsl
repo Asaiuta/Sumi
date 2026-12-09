@@ -1152,6 +1152,8 @@ struct MonochromeSpriteVertexOutput {
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
+    nointerpolation float4 tile_bounds: TEXCOORD1;
+    nointerpolation uint effect: TEXCOORD2;
 };
 
 struct MonochromeSpriteFragmentInput {
@@ -1159,6 +1161,8 @@ struct MonochromeSpriteFragmentInput {
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
+    nointerpolation float4 tile_bounds: TEXCOORD1;
+    nointerpolation uint effect: TEXCOORD2;
 };
 
 StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
@@ -1178,13 +1182,57 @@ MonochromeSpriteVertexOutput monochrome_sprite_vertex(uint vertex_id: SV_VertexI
     output.tile_position = tile_position;
     output.color = color;
     output.clip_distance = clip_distance;
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    output.tile_bounds = float4(
+        float2(sprite.tile.bounds.origin) / atlas_size,
+        float2(sprite.tile.bounds.origin + sprite.tile.bounds.size) / atlas_size
+    );
+    output.effect = sprite.pad;
     return output;
 }
 
+float monochrome_glyph_sample(float2 position, float4 tile_bounds) {
+    if (any(position < tile_bounds.xy) || any(position >= tile_bounds.zw)) {
+        return 0.0;
+    }
+    return t_sprite.Sample(s_sprite, position).r;
+}
+
+float blurred_glyph_sample(MonochromeSpriteFragmentInput input) {
+    uint blur_half_pixels = input.effect >> 2;
+    if (blur_half_pixels == 0) {
+        return monochrome_glyph_sample(input.tile_position, input.tile_bounds);
+    }
+
+    float radius = float(blur_half_pixels) * 0.5;
+    float sigma = max(radius * 0.5, 0.5);
+    float2 dx = ddx(input.tile_position);
+    float2 dy = ddy(input.tile_position);
+    float total = 0.0;
+    float weight_total = 0.0;
+    [unroll] for (int y = -2; y <= 2; ++y) {
+        [unroll] for (int x = -2; x <= 2; ++x) {
+            float2 offset = dx * (float(x) * radius * 0.5)
+                          + dy * (float(y) * radius * 0.5);
+            float distance_squared = float(x * x + y * y) * radius * radius * 0.25;
+            float weight = exp(-distance_squared / (2.0 * sigma * sigma));
+            total += monochrome_glyph_sample(input.tile_position + offset, input.tile_bounds) * weight;
+            weight_total += weight;
+        }
+    }
+    return total / max(weight_total, 0.0001);
+}
+
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
-    float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
+    float sample = blurred_glyph_sample(input);
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
-    return float4(input.color.rgb, input.color.a * alpha_corrected);
+    float alpha = input.color.a * alpha_corrected;
+    uint blend_mode = input.effect & 0x3;
+    if (blend_mode != 0) {
+        return float4(input.color.rgb * alpha, alpha);
+    }
+    return float4(input.color.rgb, alpha);
 }
 
 MonochromeSpriteVertexOutput subpixel_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {

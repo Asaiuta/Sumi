@@ -31,9 +31,6 @@ pub use audio_engine_core::{
 
 // Re-exports for convenience
 pub use analysis::{LoudnessMeter, SpectrumAnalyzer, TruePeakDetector};
-pub use audio_automix::{
-    AutomixAnalysis, AutomixAnalysisMode, AutomixAnalysisOptions, analyze_automix,
-};
 pub use config::{LoudnessConfig, NormalizationMode};
 pub use decoder::StreamingDecoder;
 pub use loudness_db::{CURRENT_SCAN_VERSION, DatabaseStats, LoudnessDatabase, TrackLoudness};

@@ -445,7 +445,6 @@ mod tests {
     }
 }
 
-pub mod automix;
 pub mod library;
 pub(crate) mod library_root;
 pub(crate) mod library_scheduler;

@@ -9,6 +9,7 @@ description = "Streamable HTTP MCP adapter for Sumi application services"
 [dependencies]
 sumi-application = { workspace = true }
 anyhow = { workspace = true }
+base64 = { workspace = true }
 bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }

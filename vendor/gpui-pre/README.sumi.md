@@ -11,12 +11,19 @@ but no CPU pixel allocation. Painting asks the platform atlas to generate/cache
 the effect; App::drop_image uses the same image key to release it. The retained
 source allows reconstruction after device loss. Nested effects and invalid or
 unbounded parameters are rejected. Masks accept 2..=16 ordered [position, alpha]
-stops covering 0..1; output dimensions are limited to 2048 per edge.
+stops covering 0..1. Blur outputs are limited to 2048 pixels per edge; masks
+are limited to 4096 pixels per edge and 16 megapixels total.
 
 Windows implements this operation in the separately vendored gpui-pre-windows
-atlas. Other backends report unsupported effects; Sumi uses its existing CPU
-path on those platforms. The scene and sprite layouts remain unchanged.
-Image-effect statistics distinguish CPU submission time from GPU execution.
+atlas. Other backends report unsupported effects; the desktop app requests these
+effects only on Windows. Image-effect statistics distinguish CPU submission
+time from GPU execution.
+
+`Window::with_glyph_effects` applies normal, screen, or plus-lighter blending
+and a bounded Gaussian blur to monochrome glyph sprites in a painted subtree.
+Blur is quantized to half-pixel steps and capped at six logical pixels; affected
+text uses grayscale glyph rendering instead of subpixel rendering. Scene batches
+keep sprites with different blend modes separate.
 
 The local test-support patch keeps `VisualTestContext` values owned by their
 `TestAppContext`; helper borrows no longer rely on raw pointers or a forged

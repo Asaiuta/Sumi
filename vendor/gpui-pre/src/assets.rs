@@ -76,13 +76,15 @@ impl ImageEffect {
     }
     /// Validate before allocating any device resources.
     pub fn validate(&self) -> Result<()> {
+        const MAX_BLUR_EDGE: i32 = 2048;
+        const MAX_MASK_EDGE: i32 = 4096;
+        const MAX_MASK_PIXELS: u64 = 16 * 1024 * 1024;
+
         let size = self.size();
         let source = self.source();
         anyhow::ensure!(
             size.width.0 > 0
                 && size.height.0 > 0
-                && size.width.0 <= 2048
-                && size.height.0 <= 2048
                 && source.effect.is_none()
                 && source.size(0).width.0 > 0
                 && source.size(0).height.0 > 0
@@ -91,14 +93,20 @@ impl ImageEffect {
         );
         match self {
             Self::Blur(v) => anyhow::ensure!(
-                (0.0..=128.0).contains(&v.sigma)
+                size.width.0 <= MAX_BLUR_EDGE
+                    && size.height.0 <= MAX_BLUR_EDGE
+                    && (0.0..=128.0).contains(&v.sigma)
                     && (1.0..=4.0).contains(&v.source_scale)
                     && (0.0..=4.0).contains(&v.saturation)
                     && v.background.iter().all(|v| (0.0..=1.0).contains(v)),
                 "Invalid blur parameters"
             ),
             Self::Mask(v) => anyhow::ensure!(
-                (2..=16).contains(&v.stops.len())
+                size.width.0 <= MAX_MASK_EDGE
+                    && size.height.0 <= MAX_MASK_EDGE
+                    && u64::from(size.width.0 as u32) * u64::from(size.height.0 as u32)
+                        <= MAX_MASK_PIXELS
+                    && (2..=16).contains(&v.stops.len())
                     && v.stops.first().is_some_and(|p| p[0] == 0.)
                     && v.stops.last().is_some_and(|p| p[0] == 1.)
                     && v.stops.iter().flatten().all(|v| (0.0..=1.0).contains(v))
@@ -115,7 +123,7 @@ impl ImageEffect {
 pub struct MaskedImage {
     /// Straight-alpha BGRA pixels.
     pub source: Arc<RenderImage>,
-    /// Output dimensions, each in 1..=2048.
+    /// Output dimensions, each in 1..=4096 and at most 16 megapixels total.
     pub size: Size<DevicePixels>,
     /// 2..=16 strictly increasing [position, alpha] pairs, from position 0 to 1.
     pub stops: Vec<[f32; 2]>,
@@ -246,5 +254,24 @@ mod tests {
         assert_eq!(image.render_size(0), Size::default());
         assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
         let _ = format!("{image:?}");
+    }
+
+    #[test]
+    fn masked_images_allow_bounded_high_resolution_output_only() {
+        let source = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(16, 16),
+        )]));
+        let stops = vec![[0., 1.], [1., 0.]];
+        let mask = |width, height| {
+            ImageEffect::Mask(MaskedImage {
+                source: source.clone(),
+                size: size(DevicePixels(width), DevicePixels(height)),
+                stops: stops.clone(),
+            })
+        };
+
+        assert!(mask(4096, 4096).validate().is_ok());
+        assert!(mask(4097, 1).validate().is_err());
+        assert!(mask(4096, 4097).validate().is_err());
     }
 }

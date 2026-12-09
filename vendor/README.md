@@ -2,10 +2,11 @@
 
 ## Patch set and maintenance
 
-The workspace patches five crates. Ordinary Cargo path patches retain the Rust
-sources needed for offline builds at stable paths. The original publication
-manifests are immutable baselines; [patches.json](./patches.json) records each
-archive URL/checksum and the exact modified, added and omitted files with hashes.
+The workspace patches four crates used by the Windows desktop. Ordinary Cargo
+path patches retain Rust sources for offline builds at stable paths. The original
+publication manifests are immutable baselines; [patches.json](./patches.json)
+records each archive URL/checksum and the exact modified, added and omitted files
+with hashes.
 
 `gpui-base` presence sampling shares the existing target-transition timing and
 reversal algorithm. It retains the outgoing timing policy until sampling the
@@ -17,15 +18,16 @@ reentry, asymmetric repeated reversal, initial absence and reduced motion.
 | Package | Source and local purpose |
 | --- | --- |
 | `gpui-base` 0.9.1 | Longbridge `gpui-kit`, commit `39ab849a93b5f15507b969164d49891db8d5b470`, `crates/base`; input lifecycle, slider terminal events and anchored geometry described below. |
-| `gpui-pre` 0.3.12 | Zed snapshot `d2a4fb6ded7c470be25d1541281da3882495b65b`, `gpui` 0.2.2; [generated images, owned test contexts, ordered tabs, task accounting and paint-space scaling](./gpui-pre/README.sumi.md). |
-| `gpui-pre-apple` 0.3.12 | Same Zed snapshot, `gpui_apple` 0.1.0; [task-poll guard and shared shader inputs](./gpui-pre-apple/README.sumi.md). |
-| `gpui-pre-linux` 0.3.12 | Same Zed snapshot, `gpui_linux` 0.1.0; [worker/timer/foreground task-poll guards](./gpui-pre-linux/README.sumi.md). |
+| `gpui-component` 0.9.1 | Longbridge `gpui-kit`, commit `39ab849a93b5f15507b969164d49891db8d5b470`, `crates/component`; Windows native-menu SVG rendering uses the workspace’s existing `resvg` 0.46.0. |
+| `gpui-pre` 0.3.12 | Zed snapshot `d2a4fb6ded7c470be25d1541281da3882495b65b`, `gpui` 0.2.2; [generated images, owned test contexts, ordered tabs, task accounting, glyph effects, opaque-fullscreen opt-in and paint-space scaling](./gpui-pre/README.sumi.md). |
+| `gpui-pre-apple` 0.3.12 (archived source) | Retained for its reviewed source delta and license record; the Windows desktop no longer patches it into the workspace. |
+| `gpui-pre-linux` 0.3.12 (archived source) | Retained for its reviewed source delta and license record; the Windows desktop no longer patches it into the workspace. |
 | `gpui-pre-windows` 0.3.12 | Same Zed snapshot, `gpui_windows` 0.1.0; [window lifecycle, GPU image effects and activation policy](./gpui-pre-windows/README.sumi.md), plus the shared task-poll guard. |
 
-Each crate retains its Apache-2.0 license. The four `gpui-pre*` packages retain
-their `upstream-manifest.json`; `gpui-base` uses `gpui-base-source.json`. The
+Each crate retains its Apache-2.0 license. The two active `gpui-pre*` packages
+retain their `upstream-manifest.json`; `gpui-base` uses `gpui-base-source.json`. The
 normalized `Cargo.toml` is the build manifest; `Cargo.toml.orig` is provenance.
-Git attributes preserve the original bytes of all five crate directories and
+Git attributes preserve the original bytes of all six crate directories and
 source manifests across Windows and Unix checkouts.
 
 Run `python scripts/check-vendor.py` from the repository root. CI runs the same
@@ -54,6 +56,15 @@ publication hashes or verify a newly chosen upstream archive.
 
 The five crate directories shrank by 64 files before documentation updates.
 No source archive unpacking or patch application is added to normal builds.
+
+## gpui-component 0.9.1
+
+This directory contains the complete crates.io publication of `gpui-component` 0.9.1.
+The archive SHA-256 is `e155c4914bd809d966660610d596f7b57c5cd38979ca2c132215057a91f23f03`;
+its original per-file hashes are recorded in [gpui-component-source.json](./gpui-component-source.json).
+The only local delta updates the Windows-only `resvg` requirement from 0.45.1 to 0.46.0,
+matching the version already used by `gpui-pre`. This removes the duplicate SVG renderer
+and its Windows-only dependency chain while keeping native menu SVG rasterization.
 
 ## gpui-base 0.9.1
 

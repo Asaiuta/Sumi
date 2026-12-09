@@ -6,15 +6,14 @@ members = [
     "crates/sumi-ncm-api",
     "crates/sumi-bench",
     "crates/sumi-mcp",
-    "crates/audio-runtime-paths",
+    "crates/sumi-vcp",
     "crates/windows-runtime-stage",
 ]
 default-members = ["apps/desktop-gpui"]
 exclude = [
     "vendor/gpui-base",
+    "vendor/gpui-component",
     "vendor/gpui-pre",
-    "vendor/gpui-pre-apple",
-    "vendor/gpui-pre-linux",
     "vendor/gpui-pre-windows",
 ]
 
@@ -44,9 +43,8 @@ windows-sys = "0.61"
 
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
+gpui-component = { path = "vendor/gpui-component" }
 gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [profile.dev]

@@ -1,0 +1,17 @@
+[package]
+name = "sumi-vcp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.99"
+description = "VCPToolBox distributed music node and its bounded process protocol"
+
+[dependencies]
+anyhow.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "io-std", "rt", "macros", "net", "time"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+url = "2"

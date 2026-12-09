@@ -2706,6 +2706,10 @@ pub struct WindowOptions {
     /// The appearance of the window background.
     pub window_background: WindowBackgroundAppearance,
 
+    /// Allow an opaque HWND swap chain when this window covers a Windows display.
+    #[cfg(target_os = "windows")]
+    pub opaque_fullscreen: bool,
+
     /// Application identifier of the window. Can by used by desktop environments to group applications together.
     pub app_id: Option<String>,
 
@@ -2738,6 +2742,9 @@ pub struct WindowOptions {
 #[allow(missing_docs)]
 pub struct WindowParams {
     pub bounds: Bounds<Pixels>,
+
+    #[cfg(target_os = "windows")]
+    pub opaque_fullscreen: bool,
 
     /// The titlebar configuration of the window
     #[cfg_attr(feature = "wayland", allow(dead_code))]
@@ -2850,6 +2857,8 @@ impl Default for WindowOptions {
             is_minimizable: true,
             display_id: None,
             window_background: WindowBackgroundAppearance::default(),
+            #[cfg(target_os = "windows")]
+            opaque_fullscreen: false,
             icon: None,
             app_id: None,
             window_min_size: None,

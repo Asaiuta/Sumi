@@ -9,8 +9,6 @@ description = "Shared application services, persistence, and audio playback runt
 [dependencies]
 futures-util = { workspace = true }
 audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442", features = ["stretch"] }
-audio-automix = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "dbe2ed9d676f3220a5d7743dbd151ca46b552442" }
-audio-runtime-paths = { path = "../audio-runtime-paths" }
 # --- Core Audio ---
 lofty = "0.22"
 symphonia = { version = "0.6", features = ["all"] }
@@ -39,7 +37,7 @@ rusqlite = { workspace = true, features = ["bundled", "collation"] }  # Loudness
 
 # --- Utilities ---
 log = { workspace = true }
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false, features = ["humantime", "regex"] }
 thiserror = "2"
 sha2 = { workspace = true }
 sha1 = "0.10"
@@ -52,6 +50,8 @@ encoding_rs = "0.8"
 percent-encoding = "2"
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls", "stream"] }
 quick-xml = { version = "0.36", features = ["serialize"] }
+html5ever = "0.27"
+m3u8-rs = "6"
 sumi-ncm-api = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png"] }
 

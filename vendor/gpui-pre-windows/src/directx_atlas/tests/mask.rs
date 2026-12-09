@@ -22,6 +22,24 @@ fn mask(source: Arc<RenderImage>) -> ImageEffect {
 }
 
 #[test]
+fn mask_validation_accepts_bounded_4k_output() {
+    let source = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::new(16, 16),
+    )]));
+    let mut effect = mask(source);
+    let ImageEffect::Mask(mask) = &mut effect else {
+        unreachable!();
+    };
+    mask.size = size(DevicePixels(4096), DevicePixels(4096));
+    assert!(effect.validate().is_ok());
+    let ImageEffect::Mask(mask) = &mut effect else {
+        unreachable!();
+    };
+    mask.size = size(DevicePixels(4097), DevicePixels(1));
+    assert!(effect.validate().is_err());
+}
+
+#[test]
 fn gpu_mask_matches_svg_crop_cubic_sampling_and_alpha() {
     let atlas = create_atlas().expect("D3D11 WARP required");
     for (index, (w, h, transparent, out_w, out_h)) in [
@@ -31,6 +49,7 @@ fn gpu_mask_matches_svg_crop_cubic_sampling_and_alpha() {
         (96, 64, true, 160, 100),
         (96, 64, false, 768, 800),
         (32, 128, true, 768, 800),
+        (96, 64, false, 2304, 2160),
     ]
     .into_iter()
     .enumerate()

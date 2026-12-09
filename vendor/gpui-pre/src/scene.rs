@@ -554,7 +554,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                 Some(PrimitiveBatch::Underlines(underlines_start..underlines_end))
             }
             PrimitiveKind::MonochromeSprite => {
-                let texture_id = self.monochrome_sprites_iter.peek().unwrap().tile.texture_id;
+                let first = self.monochrome_sprites_iter.peek().unwrap();
+                let texture_id = first.tile.texture_id;
+                let blend_mode = first.pad & 0b11;
                 let sprites_start = self.monochrome_sprites_start;
                 let mut sprites_end = sprites_start + 1;
                 self.monochrome_sprites_iter.next();
@@ -563,6 +565,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .next_if(|sprite| {
                         (sprite.order, batch_kind) < max_order_and_kind
                             && sprite.tile.texture_id == texture_id
+                            && sprite.pad & 0b11 == blend_mode
                     })
                     .is_some()
                 {
@@ -571,6 +574,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.monochrome_sprites_start = sprites_end;
                 Some(PrimitiveBatch::MonochromeSprites {
                     texture_id,
+                    blend_mode,
                     range: sprites_start..sprites_end,
                 })
             }
@@ -650,6 +654,7 @@ pub enum PrimitiveBatch {
     Underlines(Range<usize>),
     MonochromeSprites {
         texture_id: AtlasTextureId,
+        blend_mode: u32,
         range: Range<usize>,
     },
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -672,10 +677,11 @@ impl PrimitiveBatch {
             Self::Quads(range) => format!("quads ({})", range.len()),
             Self::Paths(range) => format!("paths ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
-            Self::MonochromeSprites { texture_id, range } => {
+            Self::MonochromeSprites { texture_id, blend_mode, range } => {
                 format!(
-                    "monochrome sprites ({}) on atlas {}",
+                    "monochrome sprites ({}, blend {}) on atlas {}",
                     range.len(),
+                    blend_mode,
                     texture_id.index
                 )
             }

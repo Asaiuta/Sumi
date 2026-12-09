@@ -1503,6 +1503,8 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     paint_transform_stack: Vec<PaintTransform>,
     pub(crate) element_opacity: f32,
+    /// Packed blend mode and blur radius applied to monochrome glyph sprites.
+    glyph_effects: u32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -1917,6 +1919,8 @@ impl Window {
             is_minimizable,
             display_id,
             window_background,
+            #[cfg(target_os = "windows")]
+            opaque_fullscreen,
             app_id,
             window_min_size,
             window_decorations,
@@ -1940,6 +1944,9 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                #[cfg(target_os = "windows")]
+                opaque_fullscreen: opaque_fullscreen
+                    && window_background == WindowBackgroundAppearance::Opaque,
                 titlebar,
                 kind,
                 is_movable,
@@ -2635,6 +2642,7 @@ impl Window {
             paint_transform_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            glyph_effects: 0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4802,6 +4810,26 @@ impl Window {
             .unwrap_or_default()
     }
 
+    /// Paint a subtree with a monochrome-glyph blend mode and gaussian blur radius.
+    /// `blend_mode` is 0=normal, 1=screen, 2=plus-lighter; blur is quantized to
+    /// half-pixel steps and clamped to 6 logical pixels. Other glyphs are unchanged.
+    pub fn with_glyph_effects<R>(
+        &mut self,
+        blend_mode: u8,
+        blur_half_pixels: u8,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let previous = self.glyph_effects;
+        let blur_device_half_pixels = (f32::from(blur_half_pixels.min(12)) * self.scale_factor)
+            .round()
+            .clamp(0., 24.) as u32;
+        self.glyph_effects = u32::from(blend_mode.min(2)) | (blur_device_half_pixels << 2);
+        let result = f(self);
+        self.glyph_effects = previous;
+        result
+    }
+
     /// Paint a subtree with a positive uniform scale around its layout bounds center.
     /// Layout remains unchanged. This method is valid during prepaint and paint.
     pub fn with_element_transform<R>(
@@ -5585,7 +5613,7 @@ impl Window {
             } else {
                 self.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    pad: self.glyph_effects,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5598,7 +5626,9 @@ impl Window {
     }
 
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
-        if self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque {
+        if self.glyph_effects != 0
+            || self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque
+        {
             return false;
         }
 

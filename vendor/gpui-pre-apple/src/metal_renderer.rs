@@ -909,7 +909,7 @@ impl MetalRenderer {
                 PrimitiveBatch::Underlines(range) => {
                     self.draw_underlines(range, instance_bindings, viewport_size, &command_encoder)
                 }
-                PrimitiveBatch::MonochromeSprites { texture_id, range } => self
+                PrimitiveBatch::MonochromeSprites { texture_id, range, .. } => self
                     .draw_monochrome_sprites(
                         texture_id,
                         range,

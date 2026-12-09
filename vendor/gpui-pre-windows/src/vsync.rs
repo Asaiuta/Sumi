@@ -6,10 +6,16 @@ use std::{
 use anyhow::{Context, Result};
 use gpui::FrameRequestSource;
 use gpui_util::ResultExt;
-use windows::Win32::{
-    Foundation::HWND,
-    Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
-    System::Performance::QueryPerformanceFrequency,
+use windows::{
+    Win32::{
+        Foundation::{HANDLE, HWND},
+        Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
+        System::{
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Performance::QueryPerformanceFrequency,
+        },
+    },
+    core::{s, w},
 };
 
 static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
@@ -22,6 +28,22 @@ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
 
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
+const COMPOSITOR_CLOCK_TIMEOUT_MS: u32 = 100;
+
+type WaitForCompositorClock = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
+
+fn compositor_clock() -> Option<WaitForCompositorClock> {
+    // The renderer already imports dcomp.dll. Look up this Windows 11 export
+    // at runtime so the same executable can still start on Windows 10.
+    unsafe {
+        let module = GetModuleHandleW(w!("dcomp.dll")).ok()?;
+        let address = GetProcAddress(module, s!("DCompositionWaitForCompositorClock"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            WaitForCompositorClock,
+        >(address))
+    }
+}
 
 pub(crate) struct VSyncProvider {
     interval: Duration,
@@ -34,7 +56,12 @@ impl VSyncProvider {
             .context("Failed to get DWM interval")
             .log_err()
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
-        let f = Box::new(|| unsafe { DwmFlush().is_ok() });
+        let f: Box<dyn Fn() -> bool> = match compositor_clock() {
+            Some(wait) => Box::new(move || unsafe {
+                wait(0, std::ptr::null(), COMPOSITOR_CLOCK_TIMEOUT_MS) == 0
+            }),
+            None => Box::new(|| unsafe { DwmFlush().is_ok() }),
+        };
         Self { interval, f }
     }
 
@@ -42,16 +69,11 @@ impl VSyncProvider {
         let vsync_start = Instant::now();
         let wait_succeeded = (self.f)();
         let elapsed = vsync_start.elapsed();
-        // DwmFlush and DCompositionWaitForCompositorClock returns very early
-        // instead of waiting until vblank when the monitor goes to sleep or is
-        // unplugged (nothing to present due to desktop occlusion). We use 1ms as
-        // a threshold for the duration of the wait functions and fallback to
-        // Sleep() if it returns before that. This could happen during normal
-        // operation for the first call after the vsync thread becomes non-idle,
-        // but it shouldn't happen often.
+        // Occlusion or display sleep can make either API return early.
+        // Pace retries so the VSync thread cannot spin without a clock tick.
         if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
             log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
-            std::thread::sleep(self.interval);
+            std::thread::sleep(self.interval.saturating_sub(elapsed));
             FrameRequestSource::LocalSchedule
         } else {
             FrameRequestSource::NativeCallback

@@ -1,4 +1,4 @@
-# GPUI Windows lifecycle and image-effect patches
+# GPUI Windows lifecycle, glyph-effect and image-effect patches
 
 This directory vendors `gpui-pre-windows` 0.3.12, from the crates.io archive with
 SHA-256 `7201762420222d5b5ce5bdf0056996199212a3349bfb2457a3a0238c688681f3`.
@@ -27,6 +27,20 @@ Both app-driven Drop and native WM_DESTROY retire the window. Native list remova
 remains asynchronous; retired entries cannot request another background redraw.
 The lifecycle changes do not filter or suppress errors.
 
+The VSync thread uses the DirectComposition compositor clock when the Windows
+export is available. Windows 10 uses `DwmFlush` through the same frame path.
+An early return or wait error uses the remaining retry interval as a local
+schedule. GPUI's frame-demand and presentation rules continue to apply.
+
+Opaque windows can opt into `WindowOptions::opaque_fullscreen` at creation
+so the HWND supports redirection. At native fullscreen bounds, the renderer
+switches from its composition swap chain to an opaque HWND swap chain. Leaving
+fullscreen restores the composition chain. Move, resize, display, DPI and
+background-appearance changes schedule a coalesced coverage check after native
+geometry settles. The switch reuses the D3D device,
+atlas and pipelines and prepares the replacement before releasing the current
+output. Windows and the graphics driver decide the actual presentation mode.
+
 Activation relies on `SetForegroundWindow` and respects the OS foreground policy. If
 activation is denied, GPUI flashes the requested window instead of synthesizing a
 global Alt-key event.
@@ -47,6 +61,11 @@ effects; size changes replace textures. The last effect removal releases this
 working set, and device reset drops it. Counters distinguish source uploads,
 working allocations, kernel builds, output tile bytes and working texture bytes;
 these byte counts exclude atlas padding and driver allocations.
+
+Mask outputs allow up to 4096 pixels per edge and 16 megapixels total. Blur
+outputs remain limited to 2048 pixels per edge. Monochrome glyph batches support
+normal, screen and plus-lighter blend modes, with an optional bounded Gaussian
+blur; the renderer selects a matching D3D blend state per batch.
 
 The kernel composes resvg's five-box Gaussian approximation into two separable
 passes, with paired linear samples. Intermediates use premultiplied alpha and

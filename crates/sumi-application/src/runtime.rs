@@ -3,10 +3,15 @@ use std::io::{self, LineWriter, Write};
 use std::path::{Path, PathBuf};
 
 pub use audio_engine_core::runtime::flush_subnormal_sample;
-pub use audio_runtime_paths::{
-    ENV_AUDIO_APP_DATA_DIR, ENV_AUDIO_APP_DB_PATH, ENV_AUDIO_CACHE_DIR, ENV_AUDIO_LOG_DIR,
-    ENV_AUDIO_LOUDNESS_DB_PATH, ENV_AUDIO_SETTINGS_PATH, FILE_AUDIO_SETTINGS, FILE_ONLINE_SETTINGS,
-};
+pub const FILE_AUDIO_SETTINGS: &str = "audio_settings.json";
+pub const FILE_DOWNLOAD_SETTINGS: &str = "download-settings.json";
+pub const FILE_ONLINE_SETTINGS: &str = "online-settings.json";
+pub const ENV_AUDIO_APP_DATA_DIR: &str = "AUDIO_APP_DATA_DIR";
+pub const ENV_AUDIO_CACHE_DIR: &str = "AUDIO_CACHE_DIR";
+pub const ENV_AUDIO_LOG_DIR: &str = "AUDIO_LOG_DIR";
+pub const ENV_AUDIO_SETTINGS_PATH: &str = "AUDIO_SETTINGS_PATH";
+pub const ENV_AUDIO_LOUDNESS_DB_PATH: &str = "LOUDNESS_DB_PATH";
+pub const ENV_AUDIO_APP_DB_PATH: &str = "AUDIO_APP_DB_PATH";
 
 static PANIC_HOOK: std::sync::Once = std::sync::Once::new();
 // The callback hook cannot format or log; a later non-real-time panic log reports this count.

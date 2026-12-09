@@ -88,6 +88,8 @@ pub struct WindowsWindowState {
     pub invalidate_devices: Arc<AtomicBool>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+    opaque_fullscreen: bool,
+    fullscreen_output_pending: Cell<bool>,
     fullscreen: Cell<Option<StyleAndBounds>>,
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
@@ -135,6 +137,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         disable_direct_composition: bool,
+        opaque_fullscreen: bool,
         invalidate_devices: Arc<AtomicBool>,
         draw_coordinator: Rc<DrawCoordinator>,
     ) -> Result<Self> {
@@ -204,6 +207,8 @@ impl WindowsWindowState {
             invalidate_devices,
             draw_coordinator,
             direct_manipulation,
+            opaque_fullscreen,
+            fullscreen_output_pending: Cell::new(false),
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
         })
@@ -293,6 +298,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.disable_direct_composition,
+            context.opaque_fullscreen,
             context.invalidate_devices.clone(),
             context.draw_coordinator.clone(),
         )?;
@@ -320,6 +326,11 @@ impl WindowsWindowInner {
         let this = self.clone();
         self.executor
             .spawn(async move {
+                if this.state.is_retired() {
+                    return;
+                }
+                let previous_fullscreen = this.state.fullscreen.get();
+                let previous_style = unsafe { get_window_long(this.hwnd, GWL_STYLE) };
                 let StyleAndBounds {
                     style,
                     x,
@@ -332,12 +343,15 @@ impl WindowsWindowInner {
                         let (window_bounds, _) = this.state.calculate_window_bounds();
                         this.state.fullscreen_restore_bounds.set(window_bounds);
 
-                        let style =
-                            WINDOW_STYLE(unsafe { get_window_long(this.hwnd, GWL_STYLE) } as _);
+                        let style = WINDOW_STYLE(previous_style as _);
                         let mut rc = RECT::default();
-                        unsafe { GetWindowRect(this.hwnd, &mut rc) }
+                        if unsafe { GetWindowRect(this.hwnd, &mut rc) }
                             .context("failed to get window rect")
-                            .log_err();
+                            .log_err()
+                            .is_none()
+                        {
+                            return;
+                        }
                         let _ = this.state.fullscreen.set(Some(StyleAndBounds {
                             style,
                             x: rc.left,
@@ -363,7 +377,7 @@ impl WindowsWindowInner {
                 };
                 set_non_rude_hwnd(this.hwnd, !this.state.is_fullscreen());
                 unsafe { set_window_long(this.hwnd, GWL_STYLE, style.0 as isize) };
-                unsafe {
+                let placement = unsafe {
                     SetWindowPos(
                         this.hwnd,
                         None,
@@ -373,10 +387,70 @@ impl WindowsWindowInner {
                         cy,
                         SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
                     )
+                };
+                if let Err(error) = placement {
+                    log::error!("Failed to set fullscreen bounds: {error}");
+                    this.state.fullscreen.set(previous_fullscreen);
+                    set_non_rude_hwnd(this.hwnd, previous_fullscreen.is_none());
+                    unsafe { set_window_long(this.hwnd, GWL_STYLE, previous_style) };
+                    return;
                 }
-                .log_err();
+                this.schedule_fullscreen_output_update();
             })
             .detach();
+    }
+
+    pub(crate) fn schedule_fullscreen_output_update(self: &Rc<Self>) {
+        if !self.state.opaque_fullscreen || self.state.fullscreen_output_pending.replace(true) {
+            return;
+        }
+        // Resize and monitor notifications can arrive inside SetWindowPos.
+        // Reconcile once the native window has applied the new geometry.
+        let this = Rc::clone(self);
+        self.executor.spawn(async move {
+            this.state.fullscreen_output_pending.set(false);
+            if this.state.is_retired() || unsafe { IsIconic(this.hwnd).as_bool() } {
+                return;
+            }
+            let opaque = this.state.is_fullscreen()
+                && this.state.background_appearance.get() == WindowBackgroundAppearance::Opaque
+                && this.client_covers_display();
+            this.update_fullscreen_output(opaque).log_err();
+        }).detach();
+    }
+
+    fn client_covers_display(&self) -> bool {
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        unsafe {
+            let handle = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL);
+            !handle.is_invalid()
+                && GetMonitorInfoW(handle, &mut monitor).as_bool()
+                && GetClientRect(self.hwnd, &mut client).is_ok()
+                && ClientToScreen(self.hwnd, &mut origin).as_bool()
+                && origin.x == monitor.rcMonitor.left
+                && origin.y == monitor.rcMonitor.top
+                && client.right == monitor.rcMonitor.right - monitor.rcMonitor.left
+                && client.bottom == monitor.rcMonitor.bottom - monitor.rcMonitor.top
+        }
+    }
+
+    fn update_fullscreen_output(&self, opaque: bool) -> Result<()> {
+        let composed = !opaque;
+        let mut renderer = self.state.renderer.borrow_mut();
+        if renderer.composition_enabled() == composed {
+            return Ok(());
+        }
+        renderer
+            .set_composition_enabled(composed)
+            .context("Switching fullscreen swap chain")?;
+        self.state.force_render_pending.set(true);
+        log::debug!("Fullscreen swap chain switched, composition enabled: {composed}");
+        Ok(())
     }
 
     fn set_window_placement(self: &Rc<Self>) -> Result<()> {
@@ -478,6 +552,7 @@ struct WindowCreateContext {
     platform_window_handle: HWND,
     appearance: WindowAppearance,
     disable_direct_composition: bool,
+    opaque_fullscreen: bool,
     directx_devices: DirectXDevices,
     invalidate_devices: Arc<AtomicBool>,
     draw_coordinator: Rc<DrawCoordinator>,
@@ -560,7 +635,10 @@ impl WindowsWindow {
 
             (dwexstyle, dwstyle)
         };
-        if !disable_direct_composition {
+        let opaque_fullscreen = params.opaque_fullscreen && !disable_direct_composition;
+        // Windows fixes the redirection-surface style at HWND creation.
+        // Opted-in windows need redirection available for their HWND chain.
+        if !disable_direct_composition && !opaque_fullscreen {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
 
@@ -591,6 +669,7 @@ impl WindowsWindow {
             platform_window_handle,
             appearance,
             disable_direct_composition,
+            opaque_fullscreen,
             directx_devices,
             invalidate_devices,
             draw_coordinator,
@@ -925,6 +1004,7 @@ impl PlatformWindow for WindowsWindow {
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.state.background_appearance.set(background_appearance);
+        self.0.schedule_fullscreen_output_update();
         let hwnd = self.0.hwnd;
 
         // using Dwm APIs for Mica and MicaAlt backdrops.

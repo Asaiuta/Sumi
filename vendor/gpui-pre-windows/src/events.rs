@@ -162,6 +162,9 @@ impl WindowsWindowInner {
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
         };
+        if matches!(msg, WM_MOVE | WM_SIZE | WM_DPICHANGED | WM_DISPLAYCHANGE) {
+            self.schedule_fullscreen_output_update();
+        }
         if let Some(n) = handled {
             LRESULT(n)
         } else {
