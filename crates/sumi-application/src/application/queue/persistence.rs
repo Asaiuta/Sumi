@@ -9,6 +9,26 @@ use crate::application::{
 };
 use std::sync::Arc;
 impl QueueService {
+    pub fn control_page(
+        &self,
+        offset: Option<u64>,
+        limit: u32,
+    ) -> Result<Ticket<crate::app_database::ControlQueuePage>, AppError> {
+        if !(1..=50).contains(&limit) {
+            return Err(AppError::InvalidInput(
+                "Queue page limit must be 1–50".into(),
+            ));
+        }
+        let state = self.0.state()?;
+        let app_db = Arc::clone(&state.app_db);
+        state.db_jobs.spawn_blocking(move |cancel| {
+            cancel.check()?;
+            app_db
+                .control_queue_page(offset, limit)
+                .map_err(AppError::Database)
+        })
+    }
+
     pub fn entries(&self) -> Result<Ticket<Vec<QueueEntryRecord>>, AppError> {
         let state = self.0.state()?;
         let app_db = Arc::clone(&state.app_db);

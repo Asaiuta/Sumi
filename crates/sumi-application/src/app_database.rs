@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 mod analysis_tasks;
 mod control_query;
-pub use control_query::{ControlQueryError, ControlTrack};
+pub use control_query::{ControlQueryError, ControlQueuePage, ControlTrack};
 mod cue_sheets;
 pub use cue_sheets::{CuePlaybackSource, CueSheetError};
 mod daily_archive;

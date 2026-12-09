@@ -319,7 +319,7 @@ fn local_scan_seen_set_deletes_only_unseen_media_under_root() {
 }
 
 #[test]
-fn deleting_library_root_fully_cleans_legacy_media_references() {
+fn deleting_library_root_cleans_references_with_equivalent_source_paths() {
     let db = AppDatabase::in_memory().unwrap();
     let root_id = db
         .upsert_library_root(
@@ -330,40 +330,27 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
             LibraryRootScanStatus::Completed,
         )
         .unwrap();
-    let actual_media_id = "//?/d:/music/legacy.flac";
-    let canonical_media_id = "d:/music/legacy.flac";
-    let source_path = r"\\?\D:\Music\Legacy.flac";
-    {
-        let conn = db.conn.lock().unwrap();
-        conn.execute(
-            r#"
-            INSERT INTO media_items
-                (media_id, source_path, source_kind, added_at, updated_at)
-            VALUES (?1, ?2, 'local', 1, 1)
-            "#,
-            params![actual_media_id, source_path],
-        )
-        .unwrap();
-    }
-    add_library_membership(&db, root_id, actual_media_id);
+    let source_path = r"\\?\D:\Music\Song.flac";
+    let media_id = db.record_media_stub(source_path).unwrap();
+    add_library_membership(&db, root_id, &media_id);
 
-    let playlist = db.create_local_playlist("Legacy", None).unwrap();
-    db.add_media_to_local_playlist(&playlist.playlist_id, &[actual_media_id.to_string()])
+    let playlist = db.create_local_playlist("Song", None).unwrap();
+    db.add_media_to_local_playlist(&playlist.playlist_id, std::slice::from_ref(&media_id))
         .unwrap();
     let session_id = {
         let conn = db.conn.lock().unwrap();
         conn.execute(
             "UPDATE local_playlists SET cover_media_id = ?1 WHERE playlist_id = ?2",
-            params![actual_media_id, playlist.playlist_id],
+            params![media_id, playlist.playlist_id],
         )
         .unwrap();
         conn.execute(
             r#"
             INSERT INTO cover_art_cache
                 (cover_art_id, media_id, mime_type, image_bytes, byte_len, created_at)
-            VALUES ('legacy-cover', ?1, 'image/jpeg', X'0102', 2, 1)
+            VALUES ('song-cover', ?1, 'image/jpeg', X'0102', 2, 1)
             "#,
-            params![actual_media_id],
+            params![media_id],
         )
         .unwrap();
         conn.execute(
@@ -372,7 +359,7 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
                 (media_id, source_path, status, started_at, updated_at, exclusive_mode)
             VALUES (?1, ?2, 'ended', 1, 1, 0)
             "#,
-            params![actual_media_id, source_path],
+            params![media_id, source_path],
         )
         .unwrap();
         let session_id = conn.last_insert_rowid();
@@ -380,18 +367,18 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
             r#"
             INSERT INTO playback_history
                 (session_id, media_id, source_path, event_type, event_at)
-            VALUES (?1, ?2, 'D:/Music/Legacy.flac', 'load_requested', 1)
+            VALUES (?1, ?2, 'D:/Music/Song.flac', 'load_requested', 1)
             "#,
-            params![session_id, canonical_media_id],
+            params![session_id, media_id],
         )
         .unwrap();
         conn.execute(
             r#"
             INSERT INTO playback_queue_entries
                 (queue_id, position_index, source_path, media_id, status, added_at, updated_at)
-            VALUES ('active', 0, 'D:/Music/Legacy.flac', ?1, 'queued', 1, 1)
+            VALUES ('active', 0, 'D:/Music/Song.flac', ?1, 'queued', 1, 1)
             "#,
-            params![canonical_media_id],
+            params![media_id],
         )
         .unwrap();
         conn.execute(
@@ -409,15 +396,15 @@ fn deleting_library_root_fully_cleans_legacy_media_references() {
                 (media_id, source_path, provider, track_id, resolved_at)
             VALUES (?1, ?2, 'ncm', '42', 1)
             "#,
-            params![actual_media_id, source_path],
+            params![media_id, source_path],
         )
         .unwrap();
         session_id
     };
     db.upsert_queue_snapshot(
         None,
-        Some("D:/Music/Legacy.flac"),
-        Some(r"\\?\D:\Music\Legacy.flac"),
+        Some("D:/Music/Song.flac"),
+        Some(r"\\?\D:\Music\Song.flac"),
         true,
         true,
     )

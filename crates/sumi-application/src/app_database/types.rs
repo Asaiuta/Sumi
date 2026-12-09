@@ -34,20 +34,6 @@ pub enum DbError {
 pub type DbResult<T> = Result<T, DbError>;
 
 #[derive(Debug, Clone, thiserror::Error)]
-pub enum MediaMetadataRecordError {
-    #[error(transparent)]
-    Database(#[from] DbError),
-    #[error(
-        "Fast local scan metadata write failed: {fast_error}; fallback metadata write failed: {fallback_error}"
-    )]
-    FastPathFallback {
-        fast_error: DbError,
-        #[source]
-        fallback_error: DbError,
-    },
-}
-
-#[derive(Debug, Clone, thiserror::Error)]
 pub enum MediaMetadataBatchWriteError {
     #[error(transparent)]
     Database(#[from] DbError),
@@ -218,8 +204,7 @@ pub struct MediaMetadataScanInput<'a> {
 
 #[derive(Debug, Clone)]
 pub struct MediaMetadataBatchWriteReport {
-    pub results: Vec<Result<String, MediaMetadataRecordError>>,
-    pub fallback_count: usize,
+    pub results: Vec<DbResult<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,7 +417,6 @@ pub struct LibraryRootRecord {
     pub source_key: Option<String>,
     pub source_path: String,
     pub source_kind: LibraryRootSourceKind,
-    #[serde(default)]
     pub cue_encoding: String,
     pub display_name: String,
     pub scan_status: LibraryRootScanStatus,
@@ -516,7 +500,6 @@ pub enum QueueEntrySource {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QueueSourceAccess {
     Public,
-    InferWebDav,
     WebDav {
         source_key: String,
     },
@@ -529,7 +512,6 @@ pub struct QueueOnlineIdentity {
     pub track_id: crate::TrackId,
     pub user_id: Option<u64>,
     pub metadata: crate::track_metadata::ProviderTrackMetadata,
-    #[serde(default)]
     pub display: crate::application::catalog::TrackDisplay,
 }
 

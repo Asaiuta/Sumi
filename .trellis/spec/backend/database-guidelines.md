@@ -43,15 +43,14 @@ belongs to [application services](application-services.md), not database modules
 The writer enables foreign keys and WAL; in-memory connections use
 that same schema without WAL.
 
-A fresh version-0 database with no application tables initializes atomically.
-Supported version 2 installs CUE revision triggers, then version 4 probe-failure
-state; version 3 installs the latter. Version 4 credential migration ends at
-version 5, and version 5 upgrades transactionally to version 6. The v5→v6 step
-adds the default library-order expression index and private catalog projection
-revision/triggers; fresh and upgraded schemas must match. Current layouts open as
-is. Unsupported versions and unversioned databases with application tables fail
-explicitly. Update SQL, supported migrations, queries and tests together; no old
-column aliases. `LoudnessDatabase` owns its separate schema initialization.
+A fresh version-0 database with no application objects initializes atomically.
+Only the current version opens; every other nonzero version and unversioned
+database with existing objects fails explicitly, without migration or automatic
+deletion. Update the current SQL, queries and tests together. See the
+[no-compatibility policy](quality-guidelines.md). `LoudnessDatabase` owns its
+separate schema initialization. Media writes use the current canonical identity;
+they do not rename or merge historical IDs. Batch scan errors are isolated per
+record using the same writer, without an alternate identity-repair path.
 
 `app_database::schema::tests` owns layout/index/foreign-key checks, repeated
 initialization and rejected layouts. Entry-point tests cover constructor wiring
@@ -208,7 +207,7 @@ snapshots never contain usernames/passwords.
 |---|---|
 | Public | Persist public access with no key; later membership cannot grant credentials |
 | WebDavExplicit(key) | Require the configured source and retain that exact key |
-| WebDavInfer | Resolve unambiguous membership at write time when possible; otherwise retain infer; reject multiple candidates |
+| WebDavInfer | Resolve membership at write time: persist the exact key for one match, freeze as public when there is no match, and reject multiple candidates. Playback never infers credentials for a stored queue row. |
 | Deleted explicit source | Foreign key clears key; decode as `MissingWebDav`, allow listing but fail playback without fallback |
 | Navigation/status/preload | Carry entry ID plus path/generation; stale work cannot affect a newer occurrence sharing the URL |
 
@@ -247,9 +246,6 @@ and [remote fetch boundaries](remote-fetch-boundaries.md) for runtime ownership.
   backups. If system protection is unavailable, reject new credential writes.
   A Windows profile that cannot unlock a saved credential needs a fresh sign-in
   or password entry.
-- Schema v5 replaces legacy plaintext credential columns in one transaction.
-  Complete compaction and a truncating WAL checkpoint before opening the upgraded
-  database for application use. Retry pending cleanup after an interrupted upgrade.
 - `local_track_likes.added_at_epoch_secs` records first admission. Repeated true
-  preserves it; identity merges retain the earliest known time; NULL stays unknown.
+  preserves it; NULL stays unknown.
   Weekly counts include only known timestamps in the current local-calendar week.

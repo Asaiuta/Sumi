@@ -226,16 +226,18 @@ CREATE TABLE playback_queue_entries (
     queue_id         TEXT NOT NULL,
     position_index   INTEGER NOT NULL,
     shuffle_index    INTEGER,
-    source_path      TEXT NOT NULL,
+    source_path      TEXT CHECK (source_path IS NULL OR length(source_path) > 0),
     source_key       TEXT REFERENCES webdav_sources(source_key) ON DELETE SET NULL,
-    source_identity  TEXT NOT NULL DEFAULT 'infer'
-                     CHECK (source_identity IN ('infer', 'public', 'webdav')),
+    source_identity  TEXT NOT NULL DEFAULT 'public'
+                     CHECK (source_identity IN ('public', 'webdav')),
     media_id         TEXT,
     track_id         TEXT,
     status           TEXT NOT NULL DEFAULT 'queued',
     added_at         INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL
-, online_user_id INTEGER, online_title TEXT, online_artist TEXT, online_album TEXT, online_duration REAL, online_artwork TEXT, online_provider_metadata TEXT);
+, online_user_id INTEGER, online_title TEXT, online_artist TEXT, online_album TEXT, online_duration REAL, online_artwork TEXT, online_provider_metadata TEXT,
+    CHECK (source_path IS NOT NULL OR (track_id IS NOT NULL AND source_identity = 'public' AND source_key IS NULL)),
+    CHECK (source_identity = 'webdav' OR source_key IS NULL));
 
 CREATE TABLE playback_queue_state (
     queue_key            TEXT PRIMARY KEY,
@@ -533,5 +535,5 @@ BEGIN
     UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
 END;
 
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 COMMIT;

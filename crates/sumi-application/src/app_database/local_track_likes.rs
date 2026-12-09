@@ -1,5 +1,5 @@
 use super::{AppDatabase, DbError, DbResult};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior};
 
 impl AppDatabase {
     pub fn local_liked_media_ids(&self) -> DbResult<Vec<String>> {
@@ -64,32 +64,6 @@ fn ordered_ids(conn: &Connection) -> DbResult<Vec<String>> {
         .map_err(|source| DbError::sqlite("read local likes", source))
 }
 
-pub(super) fn reconcile_local_likes(
-    conn: &Connection,
-    old_id: &str,
-    canonical_id: &str,
-) -> super::DbResult<()> {
-    conn.execute(
-        "INSERT INTO local_track_likes (media_id, liked_order, added_at_epoch_secs)
-         SELECT ?2, liked_order, added_at_epoch_secs FROM local_track_likes WHERE media_id = ?1
-         ON CONFLICT(media_id) DO UPDATE SET
-            liked_order = MAX(liked_order, excluded.liked_order),
-            added_at_epoch_secs = CASE
-                WHEN added_at_epoch_secs IS NULL THEN excluded.added_at_epoch_secs
-                WHEN excluded.added_at_epoch_secs IS NULL THEN added_at_epoch_secs
-                ELSE MIN(added_at_epoch_secs, excluded.added_at_epoch_secs)
-            END",
-        params![old_id, canonical_id],
-    )
-    .map_err(|source| super::DbError::sqlite("reconcile local likes", source))?;
-    conn.execute(
-        "DELETE FROM local_track_likes WHERE media_id = ?1",
-        [old_id],
-    )
-    .map_err(|source| super::DbError::sqlite("retire legacy local like", source))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,7 +113,8 @@ mod tests {
         );
         {
             let conn = db.conn.lock().unwrap();
-            reconcile_local_likes(&conn, &a, &b).unwrap();
+            conn.execute("DELETE FROM media_items WHERE media_id = ?1", [&a])
+                .unwrap();
             assert_eq!(ordered_ids(&conn).unwrap(), vec![b.clone()]);
             conn.execute("DELETE FROM media_items WHERE media_id = ?1", [&b])
                 .unwrap();

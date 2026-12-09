@@ -22,8 +22,12 @@ Judge a refactor by ownership and behavior, not field counts or file lengths.
 Extract shared behavior only when its invariants match; do not create wrappers
 for speculative reuse or move unchanged coupling behind cosmetic field groups.
 
-AudioPlayer is unreleased. Migrate active callers and delete obsolete code in the
-same change; no compatibility shims or parallel implementations. A derived cache
+Backward compatibility is out of scope. Update active callers and delete obsolete
+code in the same change; do not retain old database migrations, media-identity
+repair paths, configuration aliases, field/struct defaults for older documents, or
+parallel implementations. The owner explicitly reaffirmed this on 2026-12-09;
+older topic-specific descriptions do not authorize exceptions. Current optional
+inputs and partial-update semantics are not old-version compatibility. A derived cache
 requires one authoritative version, complete invalidation and stale-race coverage.
 Keep side effects/failures with their owner and domain decisions out of UI/persistence.
 Validate external inputs once into typed values. Do not add defenses against
@@ -185,7 +189,9 @@ On a genuine stall, an already-running stream rebuilds immediately; otherwise
 replay once, allow a bounded 250 ms replay-command acknowledgement then a 150 ms
 callback grace before confirming failure. Remove the old active stream before
 replacement; park it while playback is active, releasing only when inactive or
-on audio-thread exit. Expose active key, recovery, heartbeat and parked/released
+on audio-thread exit. Command recovery and the mid-track heartbeat watchdog both
+use `park_output_stream_for_recovery`; the watchdog must not directly destroy a
+shared endpoint during active playback. Expose active key, recovery, heartbeat and parked/released
 counts. Tests cover each decision, generation race, replay/reset and resumed progress;
 real-format/stress evidence uses the [native runner](../../../tools/performance/native/README.md).
 

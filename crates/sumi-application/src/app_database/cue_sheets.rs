@@ -564,10 +564,9 @@ mod tests {
     }
 
     #[test]
-    fn physical_identity_repair_preserves_other_cue_sheet_mappings() {
+    fn scanning_shared_physical_media_preserves_other_cue_sheet_mappings() {
         let db = AppDatabase::in_memory().unwrap();
         let path = "https://music.example.test/shared.flac";
-        let legacy_id = "legacy-physical-id";
         let canonical_id = media_id_for_path(path);
         let other_sheet_path = "https://music.example.test/other.cue";
         let other_virtual_path = virtual_source_path(path, "other-cue", 1);
@@ -576,7 +575,7 @@ mod tests {
             let conn = db.conn.lock().unwrap();
             conn.execute(
                 "INSERT INTO media_items(media_id,source_path,source_kind,title,added_at,updated_at,duration_secs,sample_rate) VALUES(?1,?2,'remote','Physical',1,1,10.0,44100)",
-                rusqlite::params![legacy_id, path],
+                rusqlite::params![canonical_id, path],
             ).unwrap();
             conn.execute(
                 "INSERT INTO cue_sheets(cue_id,source_path,encoding,created_at,updated_at) VALUES('other-cue',?1,'utf8',1,1)",
@@ -588,12 +587,12 @@ mod tests {
             ).unwrap();
             conn.execute(
                 "INSERT INTO cue_tracks(media_id,cue_id,track_number,source_path,physical_media_id,start_tick,file_index,title) VALUES(?1,'other-cue',1,?2,?3,0,0,'Other sheet track')",
-                rusqlite::params![other_virtual_id, other_virtual_path, legacy_id],
+                rusqlite::params![other_virtual_id, other_virtual_path, canonical_id],
             ).unwrap();
         }
         let sheet = CueSheet {
-            cue_id: "repair-cue".into(),
-            source_path: PathBuf::from("https://music.example.test/repair.cue"),
+            cue_id: "new-cue".into(),
+            source_path: PathBuf::from("https://music.example.test/new.cue"),
             encoding: CueTextEncoding::Utf8,
             title: None,
             performer: None,
@@ -604,7 +603,7 @@ mod tests {
             tracks: vec![CueTrack {
                 number: 1,
                 file_index: 0,
-                title: Some("Repair track".into()),
+                title: Some("New track".into()),
                 performer: None,
                 index00: None,
                 start_frame: 0,

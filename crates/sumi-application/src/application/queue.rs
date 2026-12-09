@@ -198,6 +198,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn play_source_now_switches_tracks_after_replacing_a_single_track_queue() {
+        use crate::application::{
+            AppServices, test_support::playback_test_state, test_support::write_wave,
+        };
+        let (state, directory) = playback_test_state("switch-after-play-all");
+        let sources: Vec<_> = ["a.wav", "b.wav", "c.wav"]
+            .into_iter()
+            .map(|name| {
+                let path = directory.join(name);
+                write_wave(&path, 1);
+                QueueSource {
+                    path: path.to_string_lossy().into_owned(),
+                    source_key: None,
+                }
+            })
+            .collect();
+        let services = AppServices::from_state(&state);
+        let queue = services.queue();
+
+        queue
+            .play_source_now(sources[0].clone())
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        queue
+            .replace_and_play(sources.clone(), 0)
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        let before = state.app_db.list_queue_entries("active").unwrap();
+
+        let snapshot = queue
+            .play_source_now(sources[1].clone())
+            .unwrap()
+            .result()
+            .await
+            .unwrap();
+        let after = state.app_db.list_queue_entries("active").unwrap();
+
+        assert_eq!(snapshot.file_path.as_deref(), before[1].source.path());
+        assert_eq!(state.player_shared.current_queue_entry_id(), Some(before[1].entry_id));
+        assert_eq!(
+            after.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+            before.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+        );
+
+        drop((queue, services));
+        state.playback.jobs.drain().await.unwrap();
+        state.db_jobs.drain().await.unwrap();
+        state.control.drain().unwrap();
+        drop(state);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn play_source_now_starts_the_entry_already_queued_next_without_moving_it() {
         use crate::application::{
             AppServices, test_support::playback_test_state, test_support::write_wave,

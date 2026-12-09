@@ -14,7 +14,6 @@ pub(super) const QUEUE_ORDER_KEY_STEP: i64 = 1_i64 << 32;
 struct StoredOnlineMetadata {
     #[serde(flatten)]
     provider: crate::track_metadata::ProviderTrackMetadata,
-    #[serde(default)]
     display: crate::application::catalog::TrackDisplay,
 }
 
@@ -32,16 +31,16 @@ pub enum QueueEntryError {
 
 pub type QueueEntryResult<T> = Result<T, QueueEntryError>;
 
-fn resolve_queue_source_key_tx(
+fn resolve_queue_source_access_tx(
     conn: &rusqlite::Connection,
     source: &QueueEntryInput,
-) -> QueueEntryResult<(Option<String>, &'static str)> {
+) -> QueueEntryResult<QueueSourceAccess> {
     match source {
-        QueueEntryInput::OnlinePending(_) => Ok((None, "public")),
+        QueueEntryInput::OnlinePending(_) => Ok(QueueSourceAccess::Public),
         QueueEntryInput::Path {
             path, selection, ..
         } => match selection {
-            QueueSourceSelection::Public => Ok((None, "public")),
+            QueueSourceSelection::Public => Ok(QueueSourceAccess::Public),
             QueueSourceSelection::WebDavExplicit(source_key) => {
                 let exists = conn
                     .query_row(
@@ -57,21 +56,37 @@ fn resolve_queue_source_key_tx(
                         "WebDAV source '{source_key}' does not exist"
                     )));
                 }
-                Ok((Some(source_key.clone()), "webdav"))
+                Ok(QueueSourceAccess::WebDav {
+                    source_key: source_key.clone(),
+                })
             }
             QueueSourceSelection::WebDavInfer => {
                 let source_keys =
                     super::webdav_sources::webdav_source_keys_for_media_path_tx(conn, path)
                         .map_err(QueueEntryError::from)?;
                 match source_keys.as_slice() {
-                    [] => Ok((None, "infer")),
-                    [source_key] => Ok((Some(source_key.clone()), "webdav")),
+                    [] => Ok(QueueSourceAccess::Public),
+                    [source_key] => Ok(QueueSourceAccess::WebDav {
+                        source_key: source_key.clone(),
+                    }),
                     _ => Err(QueueEntryError::InvalidInput(
                         "Queue entry has ambiguous WebDAV source ownership".into(),
                     )),
                 }
             }
         },
+    }
+}
+
+fn queue_source_storage_fields<'a>(
+    access: &'a QueueSourceAccess,
+) -> QueueEntryResult<(Option<&'a str>, &'static str)> {
+    match access {
+        QueueSourceAccess::Public => Ok((None, "public")),
+        QueueSourceAccess::WebDav { source_key } => Ok((Some(source_key), "webdav")),
+        QueueSourceAccess::MissingWebDav => Err(QueueEntryError::InvalidInput(
+            "A queue entry with a deleted WebDAV source cannot be inserted".into(),
+        )),
     }
 }
 
@@ -127,17 +142,22 @@ fn queue_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntryR
         }
         None => None,
     };
-    let path: String = row.get(4)?;
+    let path: Option<String> = row.get(4)?;
     let source_key: Option<String> = row.get(5)?;
     let identity: String = row.get(6)?;
     let access = match (identity.as_str(), source_key) {
         ("public", None) => QueueSourceAccess::Public,
-        ("infer", None) => QueueSourceAccess::InferWebDav,
         ("webdav", Some(source_key)) => QueueSourceAccess::WebDav { source_key },
         ("webdav", None) => QueueSourceAccess::MissingWebDav,
         _ => return Err(invalid(6, "Invalid queue source access identity".into())),
     };
-    let source = if path.is_empty() {
+    let source = if let Some(path) = path {
+        QueueEntrySource::Path {
+            path,
+            access,
+            online,
+        }
+    } else {
         if access != QueueSourceAccess::Public {
             return Err(invalid(
                 6,
@@ -147,12 +167,6 @@ fn queue_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntryR
         QueueEntrySource::OnlinePending {
             online: online
                 .ok_or_else(|| invalid(17, "Pending queue source has no track identity".into()))?,
-        }
-    } else {
-        QueueEntrySource::Path {
-            path,
-            access,
-            online,
         }
     };
     Ok(QueueEntryRecord {
@@ -533,20 +547,16 @@ fn move_queue_entry_tx(
     } else {
         None
     };
-    if current_key == key {
-        let already_at_position = match position_key {
+    let already_at_position = if current_key == key {
+        match position_key {
             Some(position) => {
                 queue_key_for_entry_tx(tx, queue_id, "position_index", entry_id)? == Some(position)
             }
             None => true,
-        };
-        if already_at_position {
-            return Ok(QueueMoveOutcome {
-                rebalanced,
-                moved: false,
-            });
         }
-    }
+    } else {
+        false
+    };
     tx.execute(
         &format!(
             "UPDATE playback_queue_entries
@@ -574,7 +584,7 @@ fn move_queue_entry_tx(
     .map_err(|error| DbError::sqlite("move queue entry", error))?;
     Ok(QueueMoveOutcome {
         rebalanced,
-        moved: true,
+        moved: !already_at_position,
     })
 }
 
@@ -652,10 +662,11 @@ fn insert_queue_entries_tx(
     let mut entry_ids = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let (source_path, online) = match entry {
-            QueueEntryInput::Path { path, online, .. } => (path.as_str(), online.as_ref()),
-            QueueEntryInput::OnlinePending(track) => ("", Some(track)),
+            QueueEntryInput::Path { path, online, .. } => (Some(path.as_str()), online.as_ref()),
+            QueueEntryInput::OnlinePending(track) => (None, Some(track)),
         };
-        let (source_key, source_identity) = resolve_queue_source_key_tx(tx, entry)?;
+        let source_access = resolve_queue_source_access_tx(tx, entry)?;
+        let (source_key, source_identity) = queue_source_storage_fields(&source_access)?;
         let media_id = entry.media_path().map(media_id_for_path);
         let provider_metadata = online
             .map(|track| {
@@ -763,7 +774,7 @@ impl AppDatabase {
                     track_id = COALESCE(track_id, (SELECT provider || ':' || track_id
                                 FROM online_track_sources WHERE media_id = ?4)),
                     updated_at = ?5
-                WHERE queue_id = ?1 AND entry_id = ?2 AND source_path = ?6
+                WHERE queue_id = ?1 AND entry_id = ?2 AND source_path IS ?6
                 "#,
                 params![
                     queue_id,
@@ -771,7 +782,7 @@ impl AppDatabase {
                     source_path,
                     media_id,
                     updated_at,
-                    expected_source_path.unwrap_or_default()
+                    expected_source_path
                 ],
             )
             .map_err(|error| DbError::sqlite("refresh queue entry source", error))?;
@@ -948,7 +959,7 @@ impl AppDatabase {
         let mut seen = HashSet::with_capacity(entries.len());
         let mut actions = Vec::with_capacity(entries.len());
         for entry in entries {
-            resolve_queue_source_key_tx(&tx, entry)?;
+            resolve_queue_source_access_tx(&tx, entry)?;
             let (identity_column, identity) = match entry {
                 QueueEntryInput::OnlinePending(track)
                 | QueueEntryInput::Path {

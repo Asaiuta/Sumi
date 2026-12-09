@@ -157,15 +157,21 @@ mod tests {
     }
 
     #[test]
-    fn queue_decode_rejects_corrupt_metadata_and_incomplete_provider_identity() {
+    fn queue_decode_rejects_corrupt_provider_metadata_and_identity() {
         for (track_id, metadata, expected_error) in [
             (Some("ncm:11"), Some("{"), "Invalid queue provider metadata"),
             (
                 Some("ncm:11"),
-                Some(r#"{"provider":"qq","numeric_song_id":"77","media_mid":"media-77"}"#),
+                Some(
+                    r#"{"provider":"qq","numeric_song_id":"77","media_mid":"media-77","display":{"artists":[],"album":null,"alias":null,"cloud":false}}"#,
+                ),
                 "Queue provider identity does not match",
             ),
-            (None, None, "Pending queue source has no track identity"),
+            (
+                Some("ncm:11"),
+                Some(r#"{"provider":"ncm"}"#),
+                "missing field `display`",
+            ),
         ] {
             let db = AppDatabase::in_memory().unwrap();
             db.replace_queue_entries_with_sources("active", &[online(11, 7)])
@@ -191,6 +197,26 @@ mod tests {
                 other => panic!("expected database decoding failure, got {other}"),
             }
         }
+    }
+
+    #[test]
+    fn pending_queue_rows_require_provider_identity_at_the_database_boundary() {
+        let db = AppDatabase::in_memory().unwrap();
+        db.replace_queue_entries_with_sources("active", &[online(11, 7)])
+            .unwrap();
+
+        let error = db
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE playback_queue_entries SET track_id = NULL", [])
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            rusqlite::Error::SqliteFailure(ref code, _)
+                if code.code == rusqlite::ErrorCode::ConstraintViolation
+        ));
     }
 
     #[test]

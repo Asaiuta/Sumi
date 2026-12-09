@@ -79,7 +79,6 @@ pub(crate) fn resolve_queue_media_source(
         QueueSourceAccess::WebDav { source_key } => {
             resolve_media_source(app_db, path, Some(source_key))
         }
-        QueueSourceAccess::InferWebDav => resolve_media_source(app_db, path, None),
         QueueSourceAccess::MissingWebDav => Err(AppError::NotFound(format!(
             "Queue entry {} lost its configured WebDAV source",
             entry.entry_id
@@ -156,7 +155,7 @@ pub(crate) fn same_media_identity(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_database::{QueueEntryInput, QueueSourceSelection};
+    use crate::app_database::{QueueEntryError, QueueEntryInput, QueueSourceSelection};
     use crate::webdav::WebDavConfig;
 
     #[test]
@@ -335,6 +334,71 @@ mod tests {
 
         assert!(resolved.source_key.is_none());
         assert!(!resolved.access.has_credentials());
+    }
+
+    #[test]
+    fn inferred_queue_access_is_fixed_before_new_membership() {
+        let db = AppDatabase::in_memory().unwrap();
+        let media_url = "https://media.example.test/dav/music/song.flac";
+        db.append_queue_entry_with_source(
+            "active",
+            &QueueEntryInput::path(media_url, QueueSourceSelection::WebDavInfer),
+        )
+        .unwrap();
+        add_webdav_membership(
+            &db,
+            "nas",
+            "https://media.example.test/dav/music",
+            "/nas",
+            media_url,
+            1,
+        );
+        let entry = db.list_queue_entries("active").unwrap().remove(0);
+        let queued = resolve_queue_media_source(&db, &entry).unwrap();
+        assert!(queued.source_key.is_none());
+        assert!(!queued.access.has_credentials());
+        assert!(
+            resolve_media_source(&db, media_url, None)
+                .unwrap()
+                .access
+                .has_credentials()
+        );
+    }
+
+    #[test]
+    fn inferred_queue_access_rejects_ambiguous_membership_at_insert() {
+        let db = AppDatabase::in_memory().unwrap();
+        let media_url = "https://shared.example.test/dav/music/song.flac";
+        add_webdav_membership(
+            &db,
+            "first",
+            "https://shared.example.test/dav/music",
+            "/first",
+            media_url,
+            1,
+        );
+        add_webdav_membership(
+            &db,
+            "second",
+            "https://shared.example.test/dav/music",
+            "/second",
+            media_url,
+            2,
+        );
+
+        let error = db
+            .append_queue_entry_with_source(
+                "active",
+                &QueueEntryInput::path(media_url, QueueSourceSelection::WebDavInfer),
+            )
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            QueueEntryError::InvalidInput(message)
+                if message.contains("ambiguous WebDAV source ownership")
+        ));
+        assert!(db.list_queue_entries("active").unwrap().is_empty());
     }
 
     #[test]

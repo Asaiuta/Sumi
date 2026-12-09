@@ -2,12 +2,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::decoder::TrackMetadata;
 
-use super::library_memberships::reconcile_library_membership_identity;
-use super::online_track_sources::online_track_source_from_row;
 use super::{
     AppDatabase, CoverArtRecord, DbError, DbResult, MediaCodecUpdate, MediaItemRecord,
-    MediaMetadataBatchWriteError, MediaMetadataBatchWriteReport, MediaMetadataRecordError,
-    MediaMetadataScanInput, media_id_for_path, media_item_from_row, now_epoch_secs_i64,
+    MediaMetadataBatchWriteError, MediaMetadataBatchWriteReport, MediaMetadataScanInput,
+    media_id_for_path, media_item_from_row, now_epoch_secs_i64,
 };
 
 impl AppDatabase {
@@ -73,7 +71,7 @@ impl AppDatabase {
     pub fn record_media_metadata_batch_with_scan_info(
         &self,
         records: &[MediaMetadataScanInput<'_>],
-    ) -> DbResult<Vec<Result<String, MediaMetadataRecordError>>> {
+    ) -> DbResult<Vec<DbResult<String>>> {
         if records.is_empty() {
             return Ok(Vec::new());
         }
@@ -89,7 +87,7 @@ impl AppDatabase {
             let result = record_media_metadata_savepoint(&tx, |conn| {
                 record_media_metadata_with_scan_info_in_conn(conn, record, now)
             })?;
-            results.push(result.map_err(MediaMetadataRecordError::from));
+            results.push(result);
         }
 
         tx.commit()
@@ -104,7 +102,6 @@ impl AppDatabase {
         if records.is_empty() {
             return Ok(MediaMetadataBatchWriteReport {
                 results: Vec::new(),
-                fallback_count: 0,
             });
         }
         let mut conn = self.connection("recording local scan metadata batch")?;
@@ -122,7 +119,6 @@ impl AppDatabase {
         if records.is_empty() {
             return Ok(MediaMetadataBatchWriteReport {
                 results: Vec::new(),
-                fallback_count: 0,
             });
         }
 
@@ -200,11 +196,10 @@ impl AppDatabase {
                 DbError::sqlite("begin local scan metadata batch transaction", source)
             })?;
         let now = now_epoch_secs_i64();
-        let (results, fallback_count) =
-            match record_local_scan_fast_batch_savepoint(&tx, records, now)? {
-                Ok(results) => (results.into_iter().map(Ok).collect(), 0),
-                Err(_) => record_local_scan_metadata_batch_with_fallback(&tx, records, now)?,
-            };
+        let results = match record_local_scan_fast_batch_savepoint(&tx, records, now)? {
+            Ok(results) => results.into_iter().map(Ok).collect(),
+            Err(_) => record_local_scan_metadata_individually(&tx, records, now)?,
+        };
 
         for (record, result) in records.iter().zip(&results) {
             if result.is_ok()
@@ -224,10 +219,7 @@ impl AppDatabase {
         tx.commit().map_err(|source| {
             DbError::sqlite("commit local scan metadata batch transaction", source)
         })?;
-        Ok(MediaMetadataBatchWriteReport {
-            results,
-            fallback_count,
-        })
+        Ok(MediaMetadataBatchWriteReport { results })
     }
 
     pub fn get_cover_art_for_media(
@@ -335,7 +327,7 @@ fn record_local_scan_fast_batch_savepoint(
 
     let mut results = Vec::with_capacity(records.len());
     for record in records {
-        match record_local_scan_metadata_fast_in_conn(conn, record, now) {
+        match record_media_metadata_with_scan_info_in_conn(conn, record, now) {
             Ok(media_id) => results.push(media_id),
             Err(error) => {
                 conn.execute_batch(
@@ -354,35 +346,19 @@ fn record_local_scan_fast_batch_savepoint(
     Ok(Ok(results))
 }
 
-fn record_local_scan_metadata_batch_with_fallback(
+fn record_local_scan_metadata_individually(
     conn: &Connection,
     records: &[MediaMetadataScanInput<'_>],
     now: i64,
-) -> DbResult<(Vec<Result<String, MediaMetadataRecordError>>, usize)> {
-    let mut results = Vec::with_capacity(records.len());
-    let mut fallback_count = 0_usize;
-
-    for record in records {
-        match record_media_metadata_savepoint(conn, |conn| {
-            record_local_scan_metadata_fast_in_conn(conn, record, now)
-        })? {
-            Ok(media_id) => results.push(Ok(media_id)),
-            Err(fast_error) => {
-                fallback_count += 1;
-                let fallback_result = record_media_metadata_savepoint(conn, |conn| {
-                    record_media_metadata_with_scan_info_in_conn(conn, record, now)
-                })?;
-                results.push(fallback_result.map_err(|fallback_error| {
-                    MediaMetadataRecordError::FastPathFallback {
-                        fast_error,
-                        fallback_error,
-                    }
-                }));
-            }
-        }
-    }
-
-    Ok((results, fallback_count))
+) -> DbResult<Vec<DbResult<String>>> {
+    records
+        .iter()
+        .map(|record| {
+            record_media_metadata_savepoint(conn, |conn| {
+                record_media_metadata_with_scan_info_in_conn(conn, record, now)
+            })
+        })
+        .collect()
 }
 
 fn record_media_metadata_savepoint<F>(
@@ -427,28 +403,6 @@ pub(super) fn record_media_metadata_with_scan_info_in_conn(
         media_source_kind(record.source_path),
         now,
     )?;
-    update_media_metadata_in_conn(conn, &media_id, record, now)?;
-    Ok(media_id)
-}
-
-fn record_local_scan_metadata_fast_in_conn(
-    conn: &Connection,
-    record: &MediaMetadataScanInput<'_>,
-    now: i64,
-) -> DbResult<String> {
-    let media_id = media_id_for_path(record.source_path);
-    conn.execute(
-        r#"
-        INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at)
-        VALUES (?1, ?2, 'local', ?3, ?3)
-        ON CONFLICT(media_id) DO UPDATE SET
-            source_path = excluded.source_path,
-            source_kind = 'local',
-            updated_at = excluded.updated_at
-        "#,
-        params![media_id, record.source_path, now],
-    )
-    .map_err(|source| DbError::sqlite("fast-record local scan media item", source))?;
     update_media_metadata_in_conn(conn, &media_id, record, now)?;
     Ok(media_id)
 }
@@ -597,37 +551,6 @@ fn record_media_stub_statements(
     source_kind: &str,
     now: i64,
 ) -> DbResult<()> {
-    let existing_media_ids = {
-        let mut statement = conn
-            .prepare("SELECT media_id FROM media_items WHERE media_id = ?1 OR source_path = ?2")
-            .map_err(|source| DbError::sqlite("prepare media identity lookup", source))?;
-        let rows = statement
-            .query_map(params![media_id, source_path], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|source| DbError::sqlite("query media identity", source))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|source| DbError::sqlite("decode media identity", source))?
-    };
-    let existing_by_id = existing_media_ids
-        .iter()
-        .find(|existing_id| existing_id.as_str() == media_id)
-        .map(String::as_str);
-    let existing_by_path = existing_media_ids
-        .iter()
-        .find(|existing_id| existing_id.as_str() != media_id)
-        .map(String::as_str);
-
-    match (existing_by_id, existing_by_path) {
-        (Some(_), Some(path_media_id)) => {
-            merge_media_identity(conn, path_media_id, media_id, now)?;
-        }
-        (None, Some(path_media_id)) => {
-            rename_media_identity(conn, path_media_id, media_id, source_path, source_kind, now)?;
-        }
-        _ => {}
-    }
-
     conn.execute(
         r#"
         INSERT INTO media_items (media_id, source_path, source_kind, added_at, updated_at)
@@ -640,256 +563,5 @@ fn record_media_stub_statements(
         params![media_id, source_path, source_kind, now],
     )
     .map_err(|source| DbError::sqlite("record media item", source))?;
-    Ok(())
-}
-
-fn rename_media_identity(
-    conn: &Connection,
-    old_media_id: &str,
-    new_media_id: &str,
-    source_path: &str,
-    source_kind: &str,
-    now: i64,
-) -> DbResult<()> {
-    let legacy_source_path = format!("{}#legacy-media-id:{}", source_path, old_media_id);
-    conn.execute(
-        "UPDATE media_items SET source_path = ?1, updated_at = ?2 WHERE media_id = ?3",
-        params![legacy_source_path, now, old_media_id],
-    )
-    .map_err(|source| DbError::sqlite("release legacy media source path", source))?;
-    conn.execute(
-        r#"
-        INSERT INTO media_items (
-            media_id, source_path, source_kind, title, artist, album, track_number, disc_number,
-            genre, year, duration_secs, sample_rate, channels, bitrate_bps, bits_per_sample,
-            external_artwork_url, added_at,
-            updated_at, mtime, size_bytes, codec
-        )
-        SELECT ?1, ?2, ?3, title, artist, album, track_number, disc_number,
-               genre, year, duration_secs, sample_rate, channels, bitrate_bps, bits_per_sample,
-               external_artwork_url, added_at,
-               ?4, mtime, size_bytes, codec
-        FROM media_items
-        WHERE media_id = ?5
-        "#,
-        params![new_media_id, source_path, source_kind, now, old_media_id],
-    )
-    .map_err(|source| DbError::sqlite("create normalized media item", source))?;
-    update_media_identity_references(conn, old_media_id, new_media_id)?;
-    reconcile_ncm_track_source_merge(conn, old_media_id, new_media_id, now)?;
-    reconcile_local_playlist_items_merge(conn, old_media_id, new_media_id)?;
-    super::local_track_likes::reconcile_local_likes(conn, old_media_id, new_media_id)?;
-    conn.execute(
-        "DELETE FROM media_items WHERE media_id = ?1",
-        params![old_media_id],
-    )
-    .map_err(|source| DbError::sqlite("remove legacy media item", source))?;
-    Ok(())
-}
-
-fn merge_media_identity(
-    conn: &Connection,
-    old_media_id: &str,
-    canonical_media_id: &str,
-    now: i64,
-) -> DbResult<()> {
-    conn.execute(
-        r#"
-        UPDATE media_items
-        SET title = COALESCE(NULLIF(title, ''), (SELECT NULLIF(title, '') FROM media_items WHERE media_id = ?2)),
-            artist = COALESCE(NULLIF(artist, ''), (SELECT NULLIF(artist, '') FROM media_items WHERE media_id = ?2)),
-            album = COALESCE(NULLIF(album, ''), (SELECT NULLIF(album, '') FROM media_items WHERE media_id = ?2)),
-            track_number = COALESCE(track_number, (SELECT track_number FROM media_items WHERE media_id = ?2)),
-            disc_number = COALESCE(disc_number, (SELECT disc_number FROM media_items WHERE media_id = ?2)),
-            genre = COALESCE(NULLIF(genre, ''), (SELECT NULLIF(genre, '') FROM media_items WHERE media_id = ?2)),
-            year = COALESCE(year, (SELECT year FROM media_items WHERE media_id = ?2)),
-            duration_secs = COALESCE(duration_secs, (SELECT duration_secs FROM media_items WHERE media_id = ?2)),
-            sample_rate = COALESCE(sample_rate, (SELECT sample_rate FROM media_items WHERE media_id = ?2)),
-            channels = COALESCE(channels, (SELECT channels FROM media_items WHERE media_id = ?2)),
-            bitrate_bps = COALESCE(bitrate_bps, (SELECT bitrate_bps FROM media_items WHERE media_id = ?2)),
-            bits_per_sample = COALESCE(bits_per_sample, (SELECT bits_per_sample FROM media_items WHERE media_id = ?2)),
-            codec = COALESCE(codec, (SELECT codec FROM media_items WHERE media_id = ?2)),
-            external_artwork_url = COALESCE(NULLIF(external_artwork_url, ''), (SELECT NULLIF(external_artwork_url, '') FROM media_items WHERE media_id = ?2)),
-            mtime = COALESCE(mtime, (SELECT mtime FROM media_items WHERE media_id = ?2)),
-            size_bytes = COALESCE(size_bytes, (SELECT size_bytes FROM media_items WHERE media_id = ?2)),
-            updated_at = ?3
-        WHERE media_id = ?1
-        "#,
-        params![canonical_media_id, old_media_id, now],
-    )
-    .map_err(|source| DbError::sqlite("merge media item identity", source))?;
-    update_media_identity_references(conn, old_media_id, canonical_media_id)?;
-    reconcile_ncm_track_source_merge(conn, old_media_id, canonical_media_id, now)?;
-    reconcile_local_playlist_items_merge(conn, old_media_id, canonical_media_id)?;
-    super::local_track_likes::reconcile_local_likes(conn, old_media_id, canonical_media_id)?;
-    conn.execute(
-        "DELETE FROM media_items WHERE media_id = ?1",
-        params![old_media_id],
-    )
-    .map_err(|source| DbError::sqlite("delete merged media item", source))?;
-    Ok(())
-}
-
-fn update_media_identity_references(
-    conn: &Connection,
-    old_media_id: &str,
-    new_media_id: &str,
-) -> DbResult<()> {
-    if old_media_id == new_media_id {
-        return Ok(());
-    }
-
-    let updates = [
-        (
-            "cover_art_cache",
-            "media_id",
-            "UPDATE cover_art_cache SET media_id = ?1 WHERE media_id = ?2",
-        ),
-        (
-            "cue_tracks",
-            "physical_media_id",
-            "UPDATE cue_tracks SET physical_media_id = ?1 WHERE physical_media_id = ?2",
-        ),
-        (
-            "playback_sessions",
-            "media_id",
-            "UPDATE playback_sessions SET media_id = ?1 WHERE media_id = ?2",
-        ),
-        (
-            "playback_history",
-            "media_id",
-            "UPDATE playback_history SET media_id = ?1 WHERE media_id = ?2",
-        ),
-        (
-            "playback_queue_entries",
-            "media_id",
-            "UPDATE playback_queue_entries SET media_id = ?1 WHERE media_id = ?2",
-        ),
-        (
-            "local_playlists",
-            "cover_media_id",
-            "UPDATE local_playlists SET cover_media_id = ?1 WHERE cover_media_id = ?2",
-        ),
-    ];
-
-    for (_, _, sql) in updates {
-        conn.execute(sql, params![new_media_id, old_media_id])
-            .map_err(|source| DbError::sqlite("retarget media identity reference", source))?;
-    }
-
-    reconcile_library_membership_identity(conn, old_media_id, new_media_id)?;
-
-    Ok(())
-}
-
-fn reconcile_ncm_track_source_merge(
-    conn: &Connection,
-    old_media_id: &str,
-    canonical_media_id: &str,
-    now: i64,
-) -> DbResult<()> {
-    let old_row = conn
-        .query_row(
-            r#"
-            SELECT media_id, source_path, provider || ':' || track_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs
-            FROM online_track_sources
-            WHERE media_id = ?1
-            "#,
-            params![old_media_id],
-            online_track_source_from_row,
-        )
-        .optional()
-        .map_err(|source| DbError::sqlite("read legacy NCM track source", source))?;
-    let Some(old_row) = old_row else {
-        return Ok(());
-    };
-
-    let canonical_row = conn
-        .query_row(
-            r#"
-            SELECT media_id, source_path, provider || ':' || track_id, source_page_url, resolved_at, scrobbled_at, scrobble_secs
-            FROM online_track_sources
-            WHERE media_id = ?1
-            "#,
-            params![canonical_media_id],
-            online_track_source_from_row,
-        )
-        .optional()
-        .map_err(|source| DbError::sqlite("read canonical NCM track source", source))?;
-
-    let merged_source_path = old_row.source_path.clone();
-    let merged_source_page_url = old_row.source_page_url.clone();
-    let merged_resolved_at = old_row.resolved_at_epoch_secs;
-    let merged_scrobbled_at = old_row.scrobbled_at_epoch_secs;
-    let merged_scrobble_secs = old_row.scrobble_secs;
-
-    if canonical_row.is_some() {
-        conn.execute(
-            r#"
-            UPDATE online_track_sources
-            SET source_path = ?2,
-                source_page_url = COALESCE(source_page_url, ?3),
-                resolved_at = COALESCE(resolved_at, ?4),
-                scrobbled_at = COALESCE(scrobbled_at, ?5),
-                scrobble_secs = COALESCE(scrobble_secs, ?6)
-            WHERE media_id = ?1
-            "#,
-            params![
-                canonical_media_id,
-                merged_source_path,
-                merged_source_page_url,
-                merged_resolved_at,
-                merged_scrobbled_at,
-                merged_scrobble_secs,
-            ],
-        )
-        .map_err(|source| DbError::sqlite("merge NCM track source", source))?;
-        conn.execute(
-            "DELETE FROM online_track_sources WHERE media_id = ?1",
-            params![old_media_id],
-        )
-        .map_err(|source| DbError::sqlite("delete merged NCM track source", source))?;
-        return Ok(());
-    }
-
-    conn.execute(
-        r#"
-        UPDATE online_track_sources
-        SET media_id = ?1,
-            source_path = ?2,
-            resolved_at = ?3
-        WHERE media_id = ?4
-        "#,
-        params![canonical_media_id, merged_source_path, now, old_media_id],
-    )
-    .map_err(|source| DbError::sqlite("retarget NCM track source", source))?;
-
-    Ok(())
-}
-
-fn reconcile_local_playlist_items_merge(
-    conn: &Connection,
-    old_media_id: &str,
-    canonical_media_id: &str,
-) -> DbResult<()> {
-    conn.execute(
-        r#"
-        DELETE FROM local_playlist_items
-        WHERE media_id = ?1
-          AND EXISTS (
-              SELECT 1
-              FROM local_playlist_items dup
-              WHERE dup.playlist_id = local_playlist_items.playlist_id
-                AND dup.media_id = ?2
-          )
-        "#,
-        params![old_media_id, canonical_media_id],
-    )
-    .map_err(|source| DbError::sqlite("remove duplicate local playlist items", source))?;
-    conn.execute(
-        "UPDATE local_playlist_items SET media_id = ?1 WHERE media_id = ?2",
-        params![canonical_media_id, old_media_id],
-    )
-    .map_err(|source| DbError::sqlite("retarget local playlist items", source))?;
     Ok(())
 }

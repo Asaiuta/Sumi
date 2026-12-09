@@ -133,36 +133,6 @@ pub(super) fn reindex_local_playlist_items_in_conn(
     Ok(())
 }
 
-pub(super) fn reconcile_library_membership_identity(
-    conn: &Connection,
-    old_media_id: &str,
-    new_media_id: &str,
-) -> super::DbResult<()> {
-    if old_media_id == new_media_id {
-        return Ok(());
-    }
-    conn.execute(
-        r#"
-        DELETE FROM library_root_memberships
-        WHERE media_id = ?1
-          AND EXISTS (
-              SELECT 1
-              FROM library_root_memberships canonical
-              WHERE canonical.root_id = library_root_memberships.root_id
-                AND canonical.media_id = ?2
-          )
-        "#,
-        params![old_media_id, new_media_id],
-    )
-    .map_err(|source| super::DbError::sqlite("deduplicate library memberships", source))?;
-    conn.execute(
-        "UPDATE library_root_memberships SET media_id = ?1, updated_at = ?3 WHERE media_id = ?2",
-        params![new_media_id, old_media_id, now_epoch_secs_i64()],
-    )
-    .map_err(|source| super::DbError::sqlite("retarget library memberships", source))?;
-    Ok(())
-}
-
 impl AppDatabase {
     pub fn begin_library_scan_seen_set(&self, scan_task_id: u64) -> DbResult<()> {
         let conn = self.connection("starting a library scan")?;

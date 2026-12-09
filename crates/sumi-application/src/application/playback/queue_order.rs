@@ -111,7 +111,7 @@ pub(crate) fn queue_order_changed_with_projection(
     projection: Option<(u64, Vec<QueueEntryRecord>)>,
 ) -> Option<Vec<QueueEntryRecord>> {
     let shared = &data.player_shared;
-    super::load::release_armed_manual_promote(shared);
+    shared.release_armed_manual_promote();
     data.playback.intent.fetch_add(1, Ordering::AcqRel);
     let mut projection_valid = projection.is_some();
     let mut affected_entry_ids = Vec::new();

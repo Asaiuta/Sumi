@@ -336,7 +336,7 @@ fn admit_next(state: &Arc<AppState>) -> Result<NextPreparation, AppError> {
         .peek_next_queue_entry("active", Some(cursor))?
         .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
     let shared = &state.player_shared;
-    load::release_armed_manual_promote(shared);
+    shared.release_armed_manual_promote();
     let intent = state.playback.intent.fetch_add(1, Ordering::AcqRel) + 1;
     Ok(NextPreparation {
         entry,

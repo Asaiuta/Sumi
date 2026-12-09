@@ -60,7 +60,7 @@ pub(crate) fn refresh_failed_queue_source(data: &Arc<AppState>, shared: &Arc<Sha
             .online()
             .map(|online| online.metadata.clone());
         let resolved = services
-            .catalog()
+            .public_catalog()
             .resolve_stream(
                 request.track_id,
                 metadata,

@@ -9,6 +9,13 @@
   admission because literal IPs bypass reqwest DNS resolution.
 - Artwork uses the same public admission/resolver with no proxy or redirects and
   a 12-second total ceiling. Its caller's shorter cancellation/body budget still applies.
+- Apple motion artwork permits at most four redirects within its HTTPS Apple/CDN
+  allowlist. HTML tokenization locates the serialized album metadata; HLS parsing
+  selects an AVC rendition and fetches the initialization map plus every segment
+  of a finite, unencrypted fMP4 playlist under one clip byte budget. Byte-range
+  responses require 206, matching Content-Range coordinates and the complete
+  requested body. Live, encrypted, discontinuous or changing-map playlists fail
+  explicitly instead of caching an incomplete clip.
 - Audio caching and durable downloads share the HTTPS CDN allowlist and at most
   five validated redirects. Cache admission upgrades HTTP CDN URLs to HTTPS,
   preserving path/query, and keeps the 12-second whole-request deadline. Durable
@@ -96,7 +103,7 @@ failures do not retry. These bounds retain the existing 5-second connect,
 | Playlist WebDAV URL | Reject `webdav://` and `webdavs://`; a playlist has no configured source identity with which to bind credentials. |
 | Configured WebDAV source | Require a persisted `source_key`, normalize the media URL against that source's origin and collection path, then construct one `MediaSourceAccess` binding credentials to that source. `trusted_origin` validates that the configured origin is an HTTP(S) URL with a host. Decoder metadata probes and playback use Core's destination policy, which rejects private/LAN addresses on direct connections. |
 | Source key omitted for indexed media | Infer from durable `library_root_memberships`; exactly one WebDAV owner grants configured access, no owner stays public-only, and multiple owners fail closed. |
-| Persistent queue replay/preload | Consume `QueueEntryRecord.source`: `OnlinePending` requires provider resolution; `Path` carries `QueueSourceAccess::{Public, InferWebDav, WebDav, MissingWebDav}`. Storage decodes identity strings and provider metadata once; playback does not infer state from an empty path or choose credentials from process-global defaults. |
+| Persistent queue replay/preload | Consume `QueueEntryRecord.source`: `OnlinePending` requires provider resolution; `Path` carries `QueueSourceAccess::{Public, WebDav, MissingWebDav}`. Storage decodes nullable paths, identity strings and provider metadata once; WebDavInfer is resolved at insertion (one key freezes that key, no match freezes Public, multiple keys fail). Playback does not infer state from a missing path or choose credentials from process-global defaults. |
 | Duplicate queue URLs | Treat `entry_id` as the cursor and preserve the typed source access; path equality alone cannot identify an entry or authorize credentials. |
 | Library scan root without `source_key` | Treat as local only after local path validation. Reject HTTP(S), and reject leading `/` on Windows; on non-Windows, leading `/` remains a local absolute path. |
 | WebDAV response href | Resolve with `Url`, reject userinfo/query/fragment, require normalized scheme/host/effective-port equality, and require collection-path containment before returning a media URL. |
@@ -109,7 +116,7 @@ DNS resolution and redirect-hop validation run in the HTTP client that actually
 opens the media. The app must not add a blocking DNS preflight in the request
 handling layer and claim rebinding protection. `audio-engine-core` revision
 `dbe2ed9d676f3220a5d7743dbd151ca46b552442` (2.1.0) owns the destination policy
-for decoder and AutoMix traffic. `MediaSourceAccess` exposes no destination-policy
+for decoder traffic. `MediaSourceAccess` exposes no destination-policy
 override. Core's resolver checks direct connections, and its redirect policy
 checks each target through local DNS. Its HTTP client retains system proxy support,
 so these checks cannot validate proxy-side target resolution. Application code
@@ -148,9 +155,9 @@ request-supplied URLs.
   the selected row's source only.
 - Base: a local Unix `/music` root still passes through local canonicalization;
   a Windows `/music` request without source identity is rejected.
-- Base: a `QueueSourceAccess::InferWebDav` row may recover
-  one unambiguous library membership; otherwise it remains public-only or fails
-  closed when ambiguous.
+- Base: `WebDavInfer` resolves once when the queue row is inserted; later library
+  membership changes cannot grant that row credentials. Ambiguous membership
+  rejects insertion.
 - Bad: accept an arbitrary absolute URL, inherit process-global WebDAV
   credentials, or run complete stale-member cleanup after a bounded walk.
 - Bad: resolve a hostname in the handler, then let a separate decoder client

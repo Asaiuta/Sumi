@@ -547,6 +547,53 @@ fn sparse_queue_append_to_empty_shuffled_queue_keeps_input_order_and_complete_ke
 }
 
 #[test]
+fn queue_next_keeps_an_existing_successor_and_requeues_a_played_entry() {
+    let db = AppDatabase::in_memory().unwrap();
+    db.append_queue_entries(
+        "active",
+        &[
+            "D:/music/current.flac".to_string(),
+            "D:/music/next.flac".to_string(),
+            "D:/music/later.flac".to_string(),
+        ],
+    )
+    .unwrap();
+    let before = db.list_queue_entries("active").unwrap();
+    db.upsert_queue_snapshot(
+        Some(before[0].entry_id),
+        before[0].source.path(),
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playback_queue_entries SET status = 'played' WHERE entry_id = ?1",
+            [before[1].entry_id],
+        )
+        .unwrap();
+    }
+
+    let result = db
+        .insert_or_move_queue_entries_next_with_sources(
+            "active",
+            &[inferred_queue_path("D:/music/next.flac")],
+            true,
+        )
+        .unwrap();
+    let after = db.list_queue_entries("active").unwrap();
+
+    assert_eq!(result.entry_ids, [before[1].entry_id]);
+    assert_eq!(
+        after.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+        before.iter().map(|entry| entry.entry_id).collect::<Vec<_>>(),
+    );
+    assert_eq!(after[1].status, QueueEntryStatus::Queued);
+}
+
+#[test]
 fn sparse_queue_next_placement_moves_single_existing_and_skips_existing_batch_rows() {
     let db = AppDatabase::in_memory().unwrap();
     db.append_queue_entries(
