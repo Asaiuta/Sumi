@@ -68,13 +68,15 @@ jobs:
           Write-Host ((Get-Item -LiteralPath $iscc.FullName).VersionInfo.FileVersion)
 
       - name: Resolve version from tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '${{ inputs.tag }}' }
-          $version = $tag -replace '^v', ''
-          if ($version -notmatch '^\d+\.\d+\.\d+([-.+].*)?$') { throw "tag '$tag' is not a version tag" }
+          $tag = if ($env:REQUESTED_TAG) { $env:REQUESTED_TAG } else { $env:GITHUB_REF_NAME }
+          if ($tag -cnotmatch '^v(?<version>\d+\.\d+\.\d+(?:[-+].+)?)$') { throw "tag '$tag' is not a version tag" }
+          $version = $Matches.version
           "SUMI_VERSION=$version" | Add-Content -LiteralPath $env:GITHUB_ENV
           "SUMI_TAG=$tag" | Add-Content -LiteralPath $env:GITHUB_ENV
-          "SUMI_PRERELEASE=$([bool]($version -match '-'))" | Add-Content -LiteralPath $env:GITHUB_ENV
+          "SUMI_PRERELEASE=$([bool]($version.Split('+')[0] -match '-'))" | Add-Content -LiteralPath $env:GITHUB_ENV
 
       - name: Build release binary and installer
         run: ./scripts/package-installer.ps1 -Version $env:SUMI_VERSION

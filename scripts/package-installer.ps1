@@ -9,7 +9,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $manifestPath = Join-Path $repoRoot 'apps/desktop-gpui/Cargo.toml'
-$rcPath = Join-Path $repoRoot 'apps/desktop-gpui/resources/windows/sumi.rc'
 $issPath = Join-Path $repoRoot 'installer/sumi.iss'
 
 . (Join-Path $PSScriptRoot 'project-cargo-env.ps1')
@@ -36,22 +35,12 @@ function Read-CargoVersion([string]$Path) {
     return $match.Matches[0].Groups[1].Value
 }
 
-function Read-ResourceVersion([string]$Path) {
-    $match = Select-String -LiteralPath $Path -Pattern 'FILEVERSION\s+(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)' | Select-Object -First 1
-    if (-not $match) { throw "no FILEVERSION found in $Path" }
-    $groups = $match.Matches[0].Groups
-    return '{0}.{1}.{2}.{3}' -f $groups[1].Value, $groups[2].Value, $groups[3].Value, $groups[4].Value
-}
-
 function ConvertTo-QuadVersion([string]$Semantic) {
     # Windows VERSIONINFO 只接受四段纯数字，语义化后缀（-preview.2、+build）在这里剥离。
-    $core = $Semantic.Split('-')[0].Split('+')[0]
-    $parts = $core.Split('.')
-    switch ($parts.Count) {
-        3 { return "$core.0" }
-        4 { return $core }
-        default { throw "cannot convert version '$Semantic' to a four-part version" }
+    if ($Semantic -cnotmatch '^(?<core>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:[-+].+)?$') {
+        throw "cannot convert version '$Semantic' to a four-part version"
     }
+    return "$($Matches.core).0"
 }
 
 function Ensure-Utf8Bom([string]$Path) {
@@ -62,25 +51,23 @@ function Ensure-Utf8Bom([string]$Path) {
 }
 
 Push-Location $repoRoot
+$previousReleaseVersion = $env:SUMI_BUILD_RELEASE_VERSION
 try {
     if (-not $Version) { $Version = Read-CargoVersion $manifestPath }
     $quadVersion = ConvertTo-QuadVersion $Version
 
-    # exe 的 VERSIONINFO 是手写常量，这里挡住它与 Cargo.toml 漂移。
-    $resourceVersion = Read-ResourceVersion $rcPath
-    if ($resourceVersion -ne $quadVersion) {
-        throw "version mismatch: Cargo.toml is $Version ($quadVersion) but $rcPath declares FILEVERSION $resourceVersion"
-    }
-
     if (-not $SkipBuild) {
+        $env:SUMI_BUILD_RELEASE_VERSION = $Version
         & (Join-Path $repoRoot 'scripts/build-desktop.ps1')
     }
 
     $targetDir = $env:CARGO_TARGET_DIR
     $sourceDir = Join-Path $targetDir 'release'
-    foreach ($name in @('sumi-desktop-gpui.exe')) {
-        $path = Join-Path $sourceDir $name
-        if (-not (Test-Path -LiteralPath $path)) { throw "missing build output: $path" }
+    $exePath = Join-Path $sourceDir 'sumi-desktop-gpui.exe'
+    if (-not (Test-Path -LiteralPath $exePath)) { throw "missing build output: $exePath" }
+    $resourceVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath).ProductVersion
+    if ($resourceVersion -cne $Version) {
+        throw "version mismatch: packaging $Version but $exePath reports $resourceVersion"
     }
 
     Ensure-Utf8Bom $issPath
@@ -116,6 +103,7 @@ try {
     Write-Output ("sums: {0}" -f $sumPath)
 }
 finally {
+    $env:SUMI_BUILD_RELEASE_VERSION = $previousReleaseVersion
     Pop-Location
     Restore-ProjectCargoEnvironment -PreviousEnvironment $cargoEnvironment
 }
