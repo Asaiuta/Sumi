@@ -1,6 +1,7 @@
 //! MCP protocol adapter for application services.
 
 mod http;
+mod resources;
 #[cfg(test)]
 mod tests;
 mod tools;

@@ -1,4 +1,5 @@
 //! MCP is only a typed-service adapter. It never receives paths or arbitrary URLs.
+use crate::resources::SumiResource;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::tool::schema_for_input,
@@ -7,13 +8,19 @@ use rmcp::{
     service::RequestContext,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{
     any::Any,
+    future::Future,
     sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
-use sumi_application::application::{AppError, AppServices, playback::PlaybackSnapshot};
+use sumi_application::application::{
+    AppError, AppServices,
+    control::{Command, public_error},
+};
 
 #[derive(Clone)]
 pub(super) struct Tools {
@@ -25,6 +32,18 @@ pub(super) struct Tools {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct QueuePage {
+    /// Absolute zero-based offset. Omit to start at the current queue item.
+    offset: Option<u64>,
+    #[serde(default = "default_queue_limit")]
+    #[schemars(range(min = 1, max = 50))]
+    limit: u32,
+}
+fn default_queue_limit() -> u32 {
+    20
+}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Search {
@@ -53,16 +72,6 @@ struct Track {
     #[schemars(length(min = 1, max = 128))]
     id: String,
 }
-impl Track {
-    fn validate(&self) -> Result<(), AppError> {
-        let id_length = self.id.chars().count();
-        if !(1..=128).contains(&id_length) {
-            return Err(AppError::InvalidInput("Invalid tool arguments".into()));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Seek {
@@ -70,15 +79,6 @@ struct Seek {
     #[schemars(range(min = 0.0))]
     position_ms: f64,
 }
-impl Seek {
-    fn validate(&self) -> Result<(), AppError> {
-        if !self.position_ms.is_finite() || self.position_ms < 0. {
-            return Err(AppError::InvalidInput("Invalid position".into()));
-        }
-        Ok(())
-    }
-}
-
 fn parameters<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AppError> {
     serde_json::from_value(value)
         .map_err(|_| AppError::InvalidInput("Invalid tool arguments".into()))
@@ -86,21 +86,10 @@ fn parameters<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AppErro
 fn empty_parameters(value: Value) -> Result<(), AppError> {
     parameters::<Empty>(value).map(|_| ())
 }
-fn bounded(value: Option<String>) -> Option<String> {
-    value.map(|v| v.chars().take(256).collect())
-}
-fn snapshot(value: PlaybackSnapshot) -> Value {
-    json!({"isPlaying":value.is_playing, "isPaused":value.is_paused,
-        "isLoading":value.is_loading, "positionMs":value.current_time * 1000.,
-        "durationMs":value.duration * 1000., "volume":value.volume,
-        "title":bounded(value.title),
-        "artist":bounded(value.artist), "album":bounded(value.album),
-        "repeat":value.repeat_mode, "shuffle":value.shuffle_mode})
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolAction {
     PlaybackSnapshot,
+    GetQueue,
     Play,
     Pause,
     Stop,
@@ -108,7 +97,10 @@ enum ToolAction {
     PreviousTrack,
     Seek,
     SearchLibrary,
+    TrackDetails,
     PlayTrack,
+    AddToQueue,
+    PlayNext,
 }
 
 struct ToolSpec {
@@ -149,13 +141,13 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             input_schema: input_schema::<Empty>(),
         },
         ToolSpec {
-            name: "get_now_playing",
-            action: ToolAction::PlaybackSnapshot,
-            description: "Read current track without local paths or lyrics.",
+            name: "get_queue",
+            action: ToolAction::GetQueue,
+            description: "Read a page of the current queue in playback order. Omit offset to start at the current item. Pass the returned nextOffset to continue.",
             read_only: true,
             destructive: false,
             idempotent: true,
-            input_schema: input_schema::<Empty>(),
+            input_schema: input_schema::<QueuePage>(),
         },
         ToolSpec {
             name: "play",
@@ -221,11 +213,38 @@ static TOOL_SPECS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             input_schema: input_schema::<Search>(),
         },
         ToolSpec {
+            name: "get_track_details",
+            action: ToolAction::TrackDetails,
+            description: "Read a local catalog track's tags, duration, audio format, file size and artwork availability. Pass a track ID from search_library or get_queue.",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            input_schema: input_schema::<Track>(),
+        },
+        ToolSpec {
             name: "play_track",
             action: ToolAction::PlayTrack,
-            description: "Replace the queue with a local catalog ID returned by search_library and request playback. isLoading indicates pending decoding.",
+            description: "Immediately play a local track by replacing the entire current queue, including upcoming tracks, with this one track. Use only when the user wants to replace the queue. For appending use add_to_queue. For scheduling the next track use play_next. Pass an ID from search_library. isLoading indicates pending decoding.",
             read_only: false,
             destructive: true,
+            idempotent: false,
+            input_schema: input_schema::<Track>(),
+        },
+        ToolSpec {
+            name: "add_to_queue",
+            action: ToolAction::AddToQueue,
+            description: "Append a local track to the end of the current queue while preserving playback and existing entries. Pass an ID from search_library.",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            input_schema: input_schema::<Track>(),
+        },
+        ToolSpec {
+            name: "play_next",
+            action: ToolAction::PlayNext,
+            description: "Schedule a local track immediately after the current item, or at the front of the queue if there is no current item. An existing entry for the track moves there when possible. If the only matching entry is the current item, the queue stays as it is. Pass an ID from search_library or get_queue.",
+            read_only: false,
+            destructive: false,
             idempotent: false,
             input_schema: input_schema::<Track>(),
         },
@@ -241,82 +260,129 @@ pub(super) fn definitions() -> Vec<Tool> {
 }
 
 impl Tools {
+    pub(super) async fn playback_status(&self) -> Result<Value, AppError> {
+        self.execute_command(Command::GetPlaybackStatus {}).await
+    }
+
+    pub(super) async fn queue_page(
+        &self,
+        offset: Option<u64>,
+        limit: u32,
+    ) -> Result<Value, AppError> {
+        self.execute_command(Command::GetQueue { offset, limit })
+            .await
+    }
+
+    async fn execute_command(&self, command: Command) -> Result<Value, AppError> {
+        serde_json::to_value(command.execute(&self.services).await?)
+            .map_err(|error| AppError::Failed(error.to_string()))
+    }
+
+    async fn run_owned<T: Send + 'static>(
+        &self,
+        operation: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, ErrorData> {
+        let permit = self
+            .permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ErrorData::internal_error("MCP is busy", None))?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        {
+            let mut work = self
+                .work
+                .lock()
+                .map_err(|_| ErrorData::internal_error("MCP work unavailable", None))?;
+            while work.try_join_next().is_some() {}
+            // Disconnect/deadline drops only the reply. The runtime retains this
+            // accepted operation and its permit through terminal completion.
+            work.spawn(async move {
+                let _permit = permit;
+                if sender.send(operation.await).is_err() {
+                    log::debug!("MCP client disconnected before the response was delivered");
+                }
+            });
+        }
+        receiver
+            .await
+            .map_err(|_| ErrorData::internal_error("MCP worker failed", None))
+    }
+
     async fn execute(&self, action: ToolAction, arguments: Value) -> Result<Value, AppError> {
-        let playback = self.services.playback();
-        match action {
+        let command = match action {
             ToolAction::SearchLibrary => {
                 let input: Search = parameters(arguments)?;
                 input.validate()?;
-                let Search { query, limit } = input;
-                let tracks = self
-                    .services
-                    .library()
-                    .search_control_tracks(query, limit)?
-                    .result()
-                    .await?;
-                Ok(json!({"tracks":tracks}))
+                Command::SearchSongs {
+                    query: input.query,
+                    limit: input.limit as u32,
+                }
             }
-            ToolAction::PlayTrack => {
-                let input: Track = parameters(arguments)?;
-                input.validate()?;
-                let Track { id } = input;
-                let id = self
-                    .services
-                    .library()
-                    .resolve_control_track(id)?
-                    .result()
-                    .await?;
-                Ok(snapshot(
-                    self.services
-                        .queue()
-                        .replace_from_media(vec![id], None)?
-                        .result()
-                        .await?
-                        .state,
-                ))
+            ToolAction::TrackDetails
+            | ToolAction::PlayTrack
+            | ToolAction::AddToQueue
+            | ToolAction::PlayNext => {
+                let Track { id: track_id } = parameters(arguments)?;
+                match action {
+                    ToolAction::TrackDetails => Command::GetTrackDetails { track_id },
+                    ToolAction::PlayTrack => Command::ReplaceQueueAndPlay { track_id },
+                    ToolAction::AddToQueue => Command::AddToQueue { track_id },
+                    _ => Command::PlayNext { track_id },
+                }
             }
             ToolAction::Seek => {
-                let input: Seek = parameters(arguments)?;
-                input.validate()?;
-                let position_ms = input.position_ms;
-                Ok(snapshot(
-                    playback.seek(position_ms / 1000.)?.result().await?,
-                ))
+                let Seek { position_ms } = parameters(arguments)?;
+                Command::Seek { position_ms }
             }
-            ToolAction::PlaybackSnapshot => {
+            ToolAction::GetQueue => {
+                let QueuePage { offset, limit } = parameters(arguments)?;
+                Command::GetQueue { offset, limit }
+            }
+            _ => {
                 empty_parameters(arguments)?;
-                Ok(snapshot(playback.snapshot()?.result().await?))
+                match action {
+                    ToolAction::PlaybackSnapshot => Command::GetPlaybackStatus {},
+                    ToolAction::Play => Command::Resume {},
+                    ToolAction::Pause => Command::Pause {},
+                    ToolAction::Stop => Command::Stop {},
+                    ToolAction::NextTrack => Command::NextTrack {},
+                    ToolAction::PreviousTrack => Command::PreviousTrack {},
+                    _ => unreachable!(),
+                }
             }
-            ToolAction::Play => {
-                empty_parameters(arguments)?;
-                Ok(snapshot(playback.play()?.result().await?))
-            }
-            ToolAction::Pause => {
-                empty_parameters(arguments)?;
-                Ok(snapshot(playback.pause()?.result().await?))
-            }
-            ToolAction::Stop => {
-                empty_parameters(arguments)?;
-                Ok(snapshot(playback.stop()?.result().await?))
-            }
-            ToolAction::NextTrack => {
-                empty_parameters(arguments)?;
-                Ok(snapshot(
-                    self.services.queue().next()?.result().await?.snapshot,
-                ))
-            }
-            ToolAction::PreviousTrack => {
-                empty_parameters(arguments)?;
-                Ok(snapshot(self.services.queue().previous()?.result().await?))
-            }
-        }
+        };
+        self.execute_command(command).await
     }
 }
 
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder().enable_tools().enable_resources().build(),
+        )
             .with_server_info(Implementation::new("sumi", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Read playback and library context with resources/list and resources/read. play_track replaces the full queue. Use add_to_queue to append and play_next to schedule a track after the current item.")
+    }
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(SumiResource::list()))
+    }
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let resource = SumiResource::from_uri(&request.uri)
+            .ok_or_else(|| ErrorData::resource_not_found("Unknown resource", None))?;
+        let app = self.clone();
+        let contents = self
+            .run_owned(async move { resource.read(&app).await })
+            .await?
+            .map_err(|error| ErrorData::internal_error(public_error(&error), None))?;
+        Ok(ReadResourceResult::new(vec![contents]).into())
     }
     async fn list_tools(
         &self,
@@ -337,14 +403,8 @@ impl ServerHandler for Tools {
         let action = spec.action;
         let tool_name = spec.name;
         let read_only = spec.read_only;
-        let permit = self
-            .permits
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ErrorData::internal_error("MCP is busy", None))?;
         let started = Instant::now();
         let app = self.clone();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
         let request_id: String = context
             .id
             .to_string()
@@ -352,16 +412,8 @@ impl ServerHandler for Tools {
             .filter(|c| !c.is_control())
             .take(64)
             .collect();
-        {
-            let mut work = self
-                .work
-                .lock()
-                .map_err(|_| ErrorData::internal_error("MCP work unavailable", None))?;
-            while work.try_join_next().is_some() {}
-            // Disconnect/deadline drops only the reply. The runtime retains this
-            // accepted operation and its permit through terminal completion.
-            work.spawn(async move {
-                let _permit = permit;
+        let result = self
+            .run_owned(async move {
                 let result = app
                     .execute(action, Value::Object(request.arguments.unwrap_or_default()))
                     .await;
@@ -378,26 +430,12 @@ impl ServerHandler for Tools {
                         started.elapsed().as_millis()
                     );
                 }
-                if sender.send(result).is_err() {
-                    log::debug!("MCP client disconnected before the tool response was delivered");
-                }
-            });
-        }
-        let result = receiver
-            .await
-            .map_err(|_| ErrorData::internal_error("MCP worker failed", None))?;
+                result
+            })
+            .await?;
         let response = match result {
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
-            Err(error) => {
-                let message = match error {
-                    AppError::Busy => "Application is busy; retry later",
-                    AppError::Closing | AppError::Cancelled => "Application is closing",
-                    AppError::NotFound(_) => "Catalog or queue item was not found",
-                    AppError::InvalidInput(_) => "Invalid tool arguments",
-                    _ => "Application operation failed; inspect local diagnostics",
-                };
-                CallToolResult::error(vec![ContentBlock::text(message)])
-            }
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(public_error(&error))]),
         };
         Ok(response.into())
     }
@@ -455,15 +493,6 @@ mod tests {
             Search {
                 query: "valid".into(),
                 limit: 101,
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(Track { id: String::new() }.validate().is_err());
-        assert!(Seek { position_ms: -1. }.validate().is_err());
-        assert!(
-            Seek {
-                position_ms: f64::NAN,
             }
             .validate()
             .is_err()

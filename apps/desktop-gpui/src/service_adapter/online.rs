@@ -1,10 +1,9 @@
 //! Resolve one online track at a time and retain only the latest pending intent.
 use super::{AppServices, commands::CommandSender};
-use anyhow::{Context, Result};
+use async_channel::Sender;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, SyncSender},
 };
 
 #[derive(Clone)]
@@ -17,7 +16,7 @@ pub struct Intent {
 #[derive(Clone)]
 pub(super) struct OnlineResolver {
     pending: Arc<Mutex<Option<Intent>>>,
-    wake: SyncSender<()>,
+    wake: Sender<()>,
 }
 
 impl OnlineResolver {
@@ -27,10 +26,10 @@ impl OnlineResolver {
         commands: CommandSender,
         online_generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
-    ) -> Result<Self> {
+    ) -> Self {
         let pending = Arc::new(Mutex::new(None::<Intent>));
         let work = pending.clone();
-        let (wake, receiver) = mpsc::sync_channel(1);
+        let (wake, receiver) = async_channel::bounded(1);
         let resolver = Self {
             pending: pending.clone(),
             wake: wake.clone(),
@@ -42,39 +41,36 @@ impl OnlineResolver {
             close_stop.store(true, Ordering::Release);
             let _ = close_wake.try_send(());
         });
-        workers
-            .spawn("sumi-online-resolve", move || {
-                while receiver.recv().is_ok() {
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let Some(intent) = work.lock().ok().and_then(|mut pending| pending.take())
-                    else {
-                        continue;
-                    };
-                    if online_generation.load(Ordering::Acquire) != intent.generation {
-                        continue;
-                    }
-                    let result =
-                        futures_lite::future::block_on(crate::online_playback::resolve_track(
-                            &app,
-                            intent.song,
-                            intent.failed_source.as_deref(),
-                        ))
-                        .map_err(|error| crate::i18n::error(&error));
-                    if stop.load(Ordering::Acquire)
-                        || online_generation.load(Ordering::Acquire) != intent.generation
-                    {
-                        continue;
-                    }
-                    match result {
-                        Ok(path) => commands.submit_online_load(intent, path, retry.clone()),
-                        Err(error) => commands.report_message(error),
-                    }
+        workers.spawn_task(async move {
+            while receiver.recv().await.is_ok() {
+                if stop.load(Ordering::Acquire) {
+                    break;
                 }
-            })
-            .context("Start online resolution worker")?;
-        Ok(resolver)
+                let Some(intent) = work.lock().ok().and_then(|mut pending| pending.take()) else {
+                    continue;
+                };
+                if online_generation.load(Ordering::Acquire) != intent.generation {
+                    continue;
+                }
+                let result = crate::online_playback::resolve_track(
+                    &app,
+                    intent.song,
+                    intent.failed_source.as_deref(),
+                )
+                .await
+                .map_err(|error| crate::i18n::error(&error));
+                if stop.load(Ordering::Acquire)
+                    || online_generation.load(Ordering::Acquire) != intent.generation
+                {
+                    continue;
+                }
+                match result {
+                    Ok(path) => commands.submit_online_load(intent, path, retry.clone()),
+                    Err(error) => commands.report_message(error),
+                }
+            }
+        });
+        resolver
     }
 
     pub fn request(&self, intent: Intent) {

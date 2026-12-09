@@ -3,10 +3,12 @@ use crate::{
     lyric_content::{LyricLine, validate_lyrics},
 };
 use anyhow::{Result, ensure};
+use async_channel::Sender;
+#[cfg(test)]
+use std::sync::mpsc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, SyncSender},
 };
 use sumi_application::app_database::QueueEntryRecord;
 use sumi_application::application::{AppError, AppServices, jobs::Cancellation};
@@ -16,7 +18,7 @@ mod online;
 mod projection;
 mod reads;
 pub mod state;
-use projection::{fetch_artwork, fetch_external_artwork, fetch_library, fetch_lyrics};
+use projection::{fetch_library, fetch_lyrics};
 
 #[derive(Clone)]
 pub enum Command {
@@ -156,6 +158,7 @@ pub struct Artwork {
 pub struct Client {
     pub feedback: crate::feedback::Inbox,
     pub mcp: Arc<crate::mcp::Mcp>,
+    pub vcp: Arc<crate::vcp::Vcp>,
     pub likes: crate::likes::Likes,
     pub online_likes: crate::online_likes::OnlineLikes,
     pub services: AppServices,
@@ -200,7 +203,7 @@ impl Client {
         self.reads.lyrics_changed(None);
     }
     pub fn new(services: AppServices) -> Result<Self> {
-        let workers = crate::workers::Workers::default();
+        let workers = crate::workers::Workers::new(services.background_executor()?);
         let mut subscription = services.subscribe()?;
         let mut events = services.playback().events()?;
         let event_cancel = Cancellation::default();
@@ -222,22 +225,41 @@ impl Client {
             updates.clone(),
             stop.clone(),
             feedback.clone(),
-        )?;
+        );
         let online_likes = crate::online_likes::OnlineLikes::start(
             app.clone(),
             &workers,
             updates.clone(),
             stop.clone(),
             feedback.clone(),
-        )?;
+        );
         let thumbnail_app = services.clone();
-        let covers = Arc::new(crate::cover_cache::CoverCache::new(move |id| {
-            if id.starts_with("http://") || id.starts_with("https://") {
-                fetch_external_artwork(&thumbnail_app, id)
-            } else {
-                fetch_artwork(&thumbnail_app, id)
+        let covers = Arc::new(crate::cover_cache::CoverCache::new(&workers, move |id| {
+            let app = thumbnail_app.clone();
+            async move {
+                if id.starts_with("http://") || id.starts_with("https://") {
+                    Ok(app
+                        .assets()
+                        .remote_cover(id)
+                        .map_err(anyhow::Error::from)?
+                        .result()
+                        .await?
+                        .map(|cover| cover.bytes))
+                } else {
+                    match app
+                        .assets()
+                        .cover(id)
+                        .map_err(anyhow::Error::from)?
+                        .result()
+                        .await
+                    {
+                        Ok(cover) => Ok(Some(cover.bytes)),
+                        Err(AppError::NotFound(_)) => Ok(None),
+                        Err(error) => Err(error.into()),
+                    }
+                }
             }
-        })?);
+        }));
         let reads = reads::ReadService::start(
             app.clone(),
             &workers,
@@ -248,14 +270,14 @@ impl Client {
             covers.clone(),
             updates.clone(),
             stop.clone(),
-        )?;
+        );
         let next_track = next::Next::start(
             &workers,
             reads.clone(),
             online_generation.clone(),
             stop.clone(),
             feedback.clone(),
-        )?;
+        );
         let command_sender = commands::CommandSender::start(
             &workers,
             commands::CommandInputs {
@@ -266,22 +288,21 @@ impl Client {
                 stop: stop.clone(),
                 feedback: feedback.clone(),
             },
-        )?;
+        );
         let online = online::OnlineResolver::start(
             app,
             &workers,
             command_sender.clone(),
             online_generation.clone(),
             stop.clone(),
-        )
-        .inspect_err(|_| reads.shutdown())?;
+        );
         let event_reads = reads.clone();
         let event_updates = updates.clone();
         let event_likes = likes.clone();
         let event_online_likes = online_likes.clone();
         let cancelled = event_cancel.clone();
         let event_feedback = feedback.clone();
-        workers.spawn("sumi-events", move || futures_lite::future::block_on(async move {
+        workers.spawn_task(async move {
             let mut revisions = subscription.initial;
             loop {
                 tokio::select! {
@@ -292,7 +313,8 @@ impl Client {
                         if next.catalog != revisions.catalog { event_reads.library(); }
                         if next.metadata != revisions.metadata { event_reads.tags_changed(); }
                         if next.queue != revisions.queue { event_reads.queue_at_revision(next.queue); }
-                        if next.transport != revisions.transport || next.settings != revisions.settings { event_reads.refresh(); }
+                        // Revision publication owns snapshot invalidation, including periodic clock updates.
+                        if next.transport != revisions.transport || next.settings != revisions.settings || next.clock != revisions.clock { event_reads.refresh(); }
                         if next.likes != revisions.likes {
                             event_likes.refresh();
                             event_updates.publish(crate::updates::LOCAL_LIKES);
@@ -312,30 +334,17 @@ impl Client {
                             if let sumi_application::application::messages::Event::LoadError(error) = &event {
                                 event_feedback.report(crate::i18n::error(error));
                             }
-                            if matches!(
-                                event,
-                                sumi_application::application::messages::Event::Position { .. }
-                                    | sumi_application::application::messages::Event::LoadComplete { .. }
-                                    | sumi_application::application::messages::Event::LoadError(_)
-                                    | sumi_application::application::messages::Event::TrackChanged(_)
-                                    | sumi_application::application::messages::Event::PlaybackEnded(_)
-                                    | sumi_application::application::messages::Event::Play { .. }
-                                    | sumi_application::application::messages::Event::Pause { .. }
-                                    | sumi_application::application::messages::Event::Stop { .. }
-                                    | sumi_application::application::messages::Event::Seek { .. }
-                            ) {
-                                event_reads.refresh();
-                            }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { event_reads.refresh(); event_reads.queue(); }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
             }
-        }))?;
+        });
         let client = Self {
             feedback,
             mcp: Arc::new(crate::mcp::Mcp::new(services.clone())),
+            vcp: Arc::new(crate::vcp::Vcp::new(services.clone())),
             likes,
             online_likes,
             services,
@@ -393,15 +402,16 @@ impl Client {
     /// Signal on close, then join from the host after the GPUI event loop exits.
     pub fn request_shutdown(&self) {
         self.mcp.request_shutdown();
+        self.vcp.request_shutdown();
         self.workers.request_shutdown();
         self.covers.request_shutdown();
     }
     pub fn shutdown(&self) -> Result<()> {
         self.request_shutdown();
         let mcp = self.mcp.shutdown();
+        self.vcp.shutdown();
         let workers = self.workers.join();
-        let covers = self.covers.join();
-        mcp.and(workers).and(covers)
+        mcp.and(workers)
     }
 }
 impl Drop for Client {

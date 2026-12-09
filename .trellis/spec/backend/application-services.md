@@ -9,6 +9,9 @@ publication, admission or persistence.
 ## 2. Signatures
 
 - `AppOptions::in_directory(directory)` constructs explicit paths and defaults.
+- Persisted online/download/library-scan settings, queue metadata and VCP private
+  settings require their current fields; only a missing file or the owning store
+  error policy selects fresh defaults. Do not fill incomplete documents field by field.
 - `AppRuntime::launch(options) -> Result<(AppRuntime, oneshot::Receiver<Result<AppServices, AppError>>), AppError>` starts an owned background runtime.
 - `AppRuntime::start(options) -> Result<(AppRuntime, AppServices), AppError>` is
   synchronous and must run outside an async executor and the GPUI thread.
@@ -17,6 +20,11 @@ publication, admission or persistence.
   call off the UI/async executor thread.
 - Service methods return `Result<Ticket<T>, AppError>`; await `Ticket::result()`
   on async callers, or use `blocking_result()` on a background OS thread.
+- `AppServices::background_executor()` lends the existing Tokio executor to
+  embedded adapters. It does not retain application state or the directory lease;
+  the adapter owns cancellation and joins its task handles during shutdown.
+  Adapter shutdown cancels its own asynchronous reads before closing the
+  application owner, so no projection waits for runtime-wide task cancellation.
 - `AppServices::subscribe()` returns a domain revision subscription. Register
   before initial reads; refresh relevant snapshots after invalidation.
 - `PlaybackService::events()` returns typed `messages::Event` notifications.
@@ -92,7 +100,10 @@ position publication. `Changes` owns both domain revisions and typed event
 broadcasts; playback producers do not call back into the bridge. A queue delta
 publishes its revision once before `notify_queue_updated` sends the typed event,
 so notifying subscribers cannot erase the delta or advance its revision twice.
-Typed subscribers are optional. Durable
+Typed subscribers are optional. Callback flags are coalesced and polled by the
+bridge at 50 ms because callback producers cannot wake it. Coalesced transport
+flags publish the final player state; transport snapshot invalidation is a
+separate signal and does not claim an output or playback action. Durable
 `PlaybackSnapshot::seek_revision` recovers small seeks after delayed event
 delivery; an old event must not reset a newer clock.
 
@@ -141,10 +152,12 @@ playback and provider mutations follow their dedicated contracts in
 page models. `NcmService::home_feed` returns only the home sections and retains
 successful sections alongside explicit per-section errors. Discover operations
 validate their paging/category inputs and return normalized cards or tracks.
-`CatalogService` owns provider-neutral search, collection-page, stream and lyric
-entry points. It delegates NCM search to the account-bound catalog service and
-rejects NCM collection, stream and lyric requests that must use dedicated NCM
-operations. A continuation is bound to its complete query identity; reject
+`CatalogService` owns provider-neutral search and delegates NCM searches to the
+account-bound catalog service. `AppServices::public_catalog` exposes
+`PublicCatalogService` for anonymous QQ/Kugou collection pages, streams and lyrics;
+account-bound NetEase collections and assets stay with the NCM services. Search
+and asset operations no longer share a partially supported service interface.
+A continuation is bound to its complete query identity; reject
 stale continuations before network work. The internal `sumi-ncm-api` crate owns
 NetEase HTTP transport, request encryption, cookie handling, XEAPI session state,
 and shared typed endpoint envelopes.
@@ -181,7 +194,9 @@ from a rendered list. Previous may select an already played row. Persistent-queu
 next selects the effective successor and enters the existing resolution/load
 path; radio mode routes next through FM. Queue mutations pass through the single
 order-change invalidation point so an obsolete preload cannot be promoted after
-its successor changes. Persistent key allocation, rebalance and transactional
+its successor changes. Selecting a library track for immediate playback loads
+that occurrence after its next-position mutation, including when it already
+occupies the next slot. Persistent key allocation, rebalance and transactional
 guarantees are specified in
 [database guidelines](./database-guidelines.md#persistent-queue-ordering-contract).
 
@@ -565,20 +580,32 @@ online tracks without filesystem probing. Known IDs use
 hash names. Unknown online media
 must not initiate speculative metadata search. Empty lyrics are not cached.
 
-Cache reads admit at most 2 MiB per entry. NetEase lookups reuse a cached selection
-only when its effective format order matches the current request. Legacy arrays
-are accepted for the historical default order. Provider lookups with a fixed
-format can reuse their cache across order changes. Writes reuse the existing
-atomic file writer. Optional write/admission failure cannot discard successfully resolved
-lyrics. The entire result, including errors, crosses the final control-lane
-track check and actual source-dependency check. Work never occupies GPUI or an audio callback.
+The same normalized provider order, format order and optional AMLL endpoint
+drive online selection and parsed-cache reuse. Cache reads admit at most 2 MiB
+per entry and restore the selected lyric's original source and format badge.
+Earlier entries without a selection policy expire on read. A successful
+metadata match can retain its NCM ID as a lookup hint across selection changes.
+The hint stays scoped to that metadata identity and grants no authority to
+upgrade a local lyric. Provider adapters resolve their candidate and track
+identity. One selector handles AMLL fallback, format priority and cancellation.
+Known-provider requests retain captured title, artist, duration and provider
+metadata for fallback to other providers, including NCM-origin tracks. These
+matching fields do not alter the stable provider/ID cache filename.
+
+The entire result, including errors, crosses the final control-lane track and
+source-dependency checks. Publish resolved lyrics before queuing the optional
+atomic cache write. The writer uses the existing cache guard and checks that
+the track and source dependency are still current. Observers receive the
+publication even while the ticket awaits cache completion. Work never occupies
+GPUI or an audio callback.
 `LyricsRequestControl` is the single request owner for baseline, optional upgrade,
 completion and cancellation notifications. It uses one ticket: publish a local
 or provider baseline first, then allow a strictly higher-format exact-ID upgrade
 through the same control while retaining the final ticket. Baseline-local
 dependencies remain account-independent; only the optional fetch records its
 actual NCM account dependency, so account changes cancel that fetch without
-discarding the local baseline. Observers wait on `wait_update(after_version)` and
+discarding the local baseline. Observers await `wait_update(after_version)` without
+occupying an OS thread, and
 wake on publication, completion, error, cancellation or supervisor exit. Each
 control belongs to one request and its result; submitting a clone again is
 `InvalidInput`. A retry creates a new control and native lyric revision rather
@@ -607,7 +634,7 @@ uncancelled request after shutdown. Dropping a `Ticket` alone is not cancellatio
 | Track replaced, or a bound NCM account replaced, during success or failure | Conflict; no stale publication |
 | Account changes during local/cache/public-provider work | Keep independent lyrics and artwork |
 | Caller cancels held provider request | Cancel the actual request future, terminal Cancelled |
-| Optional cache queue full | Return resolved display lyrics, log cache failure |
+| Optional cache write queued or rejected | Publish resolved display lyrics first, log write or admission failure |
 | Late account event after native shutdown | No new generation/request; workers join |
 
 ### 5. Good / Base / Bad Cases
@@ -679,6 +706,8 @@ before copying. Cache deserialization and bounded sidecar/index reads apply the
 same input/output limits. Budget errors propagate through the service and the
 embedded helper's `Result<Option<_>, String>`; normalized Vec output is restored
 only after the bounded parse succeeds.
+Online format selection may continue after malformed TTML. TTML allocation and
+depth limit errors terminate online format selection.
 
 Exact NCM filename suffix or TTML metadata ID wins. Conflicting IDs reject the
 candidate; known provider tracks never fall through to title matching. Local
@@ -688,7 +717,8 @@ establish a local match. TTML precedes LRC across roots; root order then applies
 Multiple candidates of equal format/root priority are an ambiguous miss.
 
 Sidecar discovery performs at most one directory enumeration after ordered direct
-candidates. Embedded preparation distinguishes `Unknown` from
+candidates. Match the filename stem before looking up the format or building
+the full candidate path. Embedded preparation distinguishes `Unknown` from
 `Prepared(None)`/`Prepared(Some(_))`; runtime nonempty lyrics are reusable, while
 empty or absent runtime lyrics remain `Unknown`. A request reuses the tag-only
 preparation result if an index completion causes a second lookup; it does not
@@ -709,11 +739,16 @@ change. There is no idle filesystem watcher/poll or per-track recursive walk.
 Symbolic links are skipped. Missing/invalid/empty candidates fall through to the
 existing local/cache/provider precedence without displaying raw malformed XML.
 
-Shared quick-xml parsing bounds depth to 64 and text to 2 MiB, rejects doctype
-and malformed documents, and excludes the entire `x-bg` subtree including its
-translation/romanization. This does not implement rich background/ruby/duet
-rendering. Native projection preserves `source` and known format; unknown formats
-use the neutral LYRIC badge rather than falsely claiming LRC.
+Shared quick-xml parsing bounds depth to 64 and input to 2 MiB, rejects doctype
+and malformed documents, and stores `x-bg` vocals separately from the main words
+and line-level translation and romanization. Timed main and background words
+preserve source word separators and concatenate to each line's displayed text.
+The lyric model carries agent indices and timed-word ruby and romanization.
+`CurrentLyrics` and its cache carry `LyricFormat`, including local SRT/ASS/SSA and
+Unknown. The native projection uses its label directly; provenance in `source`
+does not encode the format contract. Old cache entries missing the format are
+misses. Candidate ranking and normalized matching belong to
+`providers::metadata_match`; provider adapters own fetching and candidate data.
 
 ### 4. Validation & Error Matrix
 
@@ -930,3 +965,11 @@ bodies above 2 MiB before allocation and stream chunked bodies under the same ca
 JSON deserialization uses the bounded buffer. Do not use
 `Response::json` or `Response::bytes` for these external responses. Tests cover
 oversized `Content-Length` and chunked responses without a declared length.
+
+### Playback snapshot projection
+
+Playback snapshots expose transport, identity and displayed output information.
+AudioSettingsSnapshot owns detailed DSP settings. Do not duplicate unused DSP
+configuration or legacy `replaygain_enabled` aliases in the playback projection;
+settings consumers read the settings service directly. Runtime path constants
+belong to `sumi_application::runtime`, alongside their sole runtime owner.

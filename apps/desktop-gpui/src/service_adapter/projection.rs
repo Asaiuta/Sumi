@@ -3,40 +3,40 @@ use crate::{local_catalog::Library, lyric_content::Word};
 use sumi_application::application::assets::{
     CurrentLyricsRequest, LyricResolutionOptions, LyricsRequestControl,
 };
-pub(super) fn fetch_artwork(app: &AppServices, id: &str) -> Result<Option<Arc<[u8]>>> {
-    match app.assets().cover(id.into())?.blocking_result() {
+pub(super) async fn fetch_artwork(app: &AppServices, id: &str) -> Result<Option<Arc<[u8]>>> {
+    match app.assets().cover(id.into())?.result().await {
         Ok(cover) => Ok(Some(cover.bytes)),
         Err(AppError::NotFound(_)) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
-pub(super) fn fetch_external_artwork(app: &AppServices, url: &str) -> Result<Option<Arc<[u8]>>> {
-    let cover = app
-        .assets()
-        .remote_cover(url.to_owned())?
-        .blocking_result()?;
+pub(super) async fn fetch_external_artwork(
+    app: &AppServices,
+    url: &str,
+) -> Result<Option<Arc<[u8]>>> {
+    let cover = app.assets().remote_cover(url.to_owned())?.result().await?;
     Ok(cover.map(|cover| cover.bytes))
 }
-pub(super) fn fetch_playback_artwork(
+pub(super) async fn fetch_playback_artwork(
     app: &AppServices,
     media_id: Option<&str>,
     external_url: Option<&str>,
     has_cover_art: bool,
 ) -> Result<Option<Arc<[u8]>>> {
     if has_cover_art && let Some(media_id) = media_id {
-        let cover = fetch_artwork(app, media_id)?;
+        let cover = fetch_artwork(app, media_id).await?;
         if cover.is_some() || external_url.is_none() {
             return Ok(cover);
         }
     }
     match external_url {
-        Some(url) => fetch_external_artwork(app, url),
+        Some(url) => fetch_external_artwork(app, url).await,
         None => Ok(None),
     }
 }
 // The service derives song identity from the captured track, not a potentially
 // newer UI snapshot. Both player surfaces consume the same projected result.
-pub(super) fn fetch_lyrics(
+pub(super) async fn fetch_lyrics(
     app: &AppServices,
     lyric_dirs: Vec<String>,
     options: LyricResolutionOptions,
@@ -53,15 +53,15 @@ pub(super) fn fetch_lyrics(
     )?;
     let mut version = 0;
     loop {
-        let update = control.wait_update(version);
+        let update = control.wait_update(version).await;
         if update.version > version {
             version = update.version;
             if let Some(value) = update.value {
-                match project_lyrics(value) {
+                match project_lyrics(value).await {
                     Ok(value) => publish(value),
                     Err(error) => {
                         control.cancel();
-                        let _ = ticket.blocking_result();
+                        let _ = ticket.result().await;
                         return Err(error);
                     }
                 }
@@ -71,35 +71,17 @@ pub(super) fn fetch_lyrics(
             break;
         }
     }
-    project_lyrics(ticket.blocking_result()?)
+    project_lyrics(ticket.result().await?).await
 }
 
-fn project_lyrics(value: sumi_application::application::assets::CurrentLyrics) -> Result<Lyrics> {
-    let format = if value.lyrics.is_empty() {
-        None
-    } else {
-        Some(
-            match value
-                .source
-                .as_deref()
-                .unwrap_or_default()
-                .rsplit(':')
-                .next()
-                .unwrap_or_default()
-            {
-                "ttml" => "TTML",
-                "lrc" => "LRC",
-                "yrc" => "YRC",
-                "qrc" => "QRC",
-                "lys" => "LYS",
-                "eslrc" => "ESLRC",
-                "srt" => "SRT",
-                "ass" => "ASS",
-                "ssa" => "SSA",
-                _ => "LYRIC",
-            },
-        )
-    };
+async fn project_lyrics(
+    value: sumi_application::application::assets::CurrentLyrics,
+) -> Result<Lyrics> {
+    tokio::task::spawn_blocking(move || prepare_lyrics(value)).await?
+}
+
+fn prepare_lyrics(value: sumi_application::application::assets::CurrentLyrics) -> Result<Lyrics> {
+    let format = (!value.lyrics.is_empty()).then(|| value.format.label());
     let lines: Vec<_> = value
         .lyrics
         .into_iter()
@@ -109,6 +91,8 @@ fn project_lyrics(value: sumi_application::application::assets::CurrentLyrics) -
             text: line.text,
             translated: line.translated,
             roman: line.roman,
+            speaker: line.speaker,
+            background: line.background,
             words: line
                 .words
                 .unwrap_or_default()
@@ -117,6 +101,8 @@ fn project_lyrics(value: sumi_application::application::assets::CurrentLyrics) -
                     start_time: word.start_time,
                     end_time: word.end_time,
                     text: word.text,
+                    roman: word.roman,
+                    ruby: word.ruby,
                 })
                 .collect(),
         })
@@ -131,8 +117,11 @@ fn project_lyrics(value: sumi_application::application::assets::CurrentLyrics) -
         ..Lyrics::default()
     })
 }
-pub(super) fn fetch_library(app: &AppServices, known: String) -> Result<Option<Arc<Library>>> {
-    let Some(snapshot) = app.library().catalog_if_changed(known)?.blocking_result()? else {
+pub(super) async fn fetch_library(
+    app: &AppServices,
+    known: String,
+) -> Result<Option<Arc<Library>>> {
+    let Some(snapshot) = app.library().catalog_if_changed(known)?.result().await? else {
         return Ok(None);
     };
     Ok(Some(snapshot))

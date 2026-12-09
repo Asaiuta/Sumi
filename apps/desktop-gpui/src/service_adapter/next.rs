@@ -1,4 +1,4 @@
-//! Manual preload waiting must not occupy the playback reply worker.
+//! One admitted manual-next ticket, awaited independently of transport replies.
 use super::*;
 use sumi_application::application::{jobs::Ticket, queue::QueueStart};
 struct Pending {
@@ -7,7 +7,7 @@ struct Pending {
 }
 #[derive(Clone)]
 pub(super) struct Next {
-    sender: SyncSender<Option<Pending>>,
+    sender: Sender<Option<Pending>>,
     busy: Arc<AtomicBool>,
 }
 impl Next {
@@ -17,8 +17,8 @@ impl Next {
         online_generation: Arc<AtomicU64>,
         stop: Arc<AtomicBool>,
         feedback: crate::feedback::Inbox,
-    ) -> Result<Self> {
-        let (sender, receiver) = mpsc::sync_channel::<Option<Pending>>(1);
+    ) -> Self {
+        let (sender, receiver) = async_channel::bounded::<Option<Pending>>(1);
         let busy = Arc::new(AtomicBool::new(false));
         let occupied = busy.clone();
         let close = sender.clone();
@@ -27,9 +27,9 @@ impl Next {
             closing.store(true, Ordering::Release);
             let _ = close.try_send(None);
         });
-        workers.spawn("sumi-next-track", move || {
-            while let Ok(Some(pending)) = receiver.recv() {
-                let result = pending.ticket.blocking_result();
+        workers.spawn_task(async move {
+            while let Ok(Some(pending)) = receiver.recv().await {
+                let result = pending.ticket.result().await;
                 occupied.store(false, Ordering::Release);
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -41,8 +41,8 @@ impl Next {
                     reads.refresh();
                 }
             }
-        })?;
-        Ok(Self { sender, busy })
+        });
+        Self { sender, busy }
     }
     pub fn submit(&self, app: &AppServices, generation: u64) -> Result<()> {
         self.submit_with(|| app.queue().next(), generation)
@@ -88,7 +88,7 @@ mod tests {
         let (mut owner, services) =
             AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let client = Client::new(services.clone()).unwrap();
-        let workers = crate::workers::Workers::default();
+        let workers = crate::workers::Workers::new(services.background_executor().unwrap());
         let stop = Arc::new(AtomicBool::new(false));
         let next = Next::start(
             &workers,
@@ -96,8 +96,7 @@ mod tests {
             Arc::new(AtomicU64::new(0)),
             stop,
             client.feedback.clone(),
-        )
-        .unwrap();
+        );
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let jobs = Jobs::new(runtime.handle().clone(), 1);
         let (entered, observed) = mpsc::channel();

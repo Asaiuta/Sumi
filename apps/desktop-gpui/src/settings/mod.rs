@@ -38,6 +38,7 @@ mod media_sources;
 mod navigation;
 mod online;
 mod unavailable;
+mod vcp;
 pub(crate) use online::playback_quality_menu;
 mod playback;
 mod search;
@@ -288,7 +289,7 @@ impl SettingsView {
     ) -> Self {
         let audio = cx.new(|_| audio::AudioSettings::new(client.clone()));
         let devices = cx.new(|_| audio::DeviceList::new(client.clone()));
-        let ai = cx.new(|cx| ai::Ai::new(client.mcp.clone(), window, cx));
+        let ai = cx.new(|cx| ai::Ai::new(client.mcp.clone(), client.vcp.clone(), window, cx));
         let source_editor = cx
             .new(|cx| crate::media_sources::editor::SourceEditor::new(sources.clone(), window, cx));
         let usage = cx.new(|cx| cache::Usage::new(client.services.clone(), cx));

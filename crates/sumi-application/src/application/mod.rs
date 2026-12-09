@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod changes;
 pub mod cloud_upload;
 pub mod comments;
+pub mod control;
 pub mod diagnostics;
 pub(crate) mod downloaded_files;
 pub mod downloads;

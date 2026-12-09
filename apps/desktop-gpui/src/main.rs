@@ -98,6 +98,7 @@ mod track_sort;
 mod typography;
 mod updates;
 mod value_slider;
+mod vcp;
 mod visibility;
 mod window_chrome;
 mod window_state;
@@ -500,6 +501,20 @@ fn run() -> anyhow::Result<()> {
     Ok(())
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == sumi_vcp::NODE_ARG)
+    {
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .and_then(|runtime| {
+                let result = runtime.block_on(sumi_vcp::run_node());
+                runtime.shutdown_timeout(std::time::Duration::from_millis(100));
+                result.map_err(std::io::Error::other)
+            });
+        std::process::exit(i32::from(result.is_err()));
+    }
     if let Err(error) = run() {
         log::error!("Sumi: {error:#}");
         #[cfg(all(windows, feature = "native-probe"))]

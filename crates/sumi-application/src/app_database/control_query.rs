@@ -1,5 +1,5 @@
 //! Bounded, path-free local catalog projection for external controllers.
-use super::{AppDatabase, DbError, DbResult};
+use super::{AppDatabase, DbError, DbResult, LibraryTrackDetailRecord};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,115 @@ pub struct ControlTrack {
     pub duration_secs: Option<f64>,
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlQueueEntry {
+    entry_id: i64,
+    track_id: Option<String>,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    duration_ms: Option<f64>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlQueuePage {
+    current_entry_id: Option<i64>,
+    shuffle_enabled: bool,
+    total: u64,
+    offset: u64,
+    next_offset: Option<u64>,
+    entries: Vec<ControlQueueEntry>,
+}
+
 impl AppDatabase {
+    pub(crate) fn control_queue_page(
+        &self,
+        offset: Option<u64>,
+        limit: u32,
+    ) -> DbResult<ControlQueuePage> {
+        let conn = self.read_snapshot("reading external queue context")?;
+        let (current_entry_id, shuffle_enabled) = conn
+            .query_row(
+                "SELECT current_entry_id, shuffle_enabled FROM playback_queue_state WHERE queue_key = 'active'",
+                [],
+                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()
+            .map_err(|error| DbError::sqlite("read external queue cursor", error))?
+            .unwrap_or_default();
+        let order_column = if shuffle_enabled {
+            "shuffle_index"
+        } else {
+            "position_index"
+        };
+        let total = conn
+            .query_row(
+                "SELECT count(*) FROM playback_queue_entries WHERE queue_id = 'active'",
+                [],
+                |row| row.get::<_, u64>(0),
+            )
+            .map_err(|error| DbError::sqlite("count external queue entries", error))?;
+        let offset = match (offset, current_entry_id) {
+            (Some(offset), _) => offset.min(total),
+            (None, Some(current)) => conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*) FROM playback_queue_entries q
+                         JOIN playback_queue_entries cursor
+                           ON cursor.queue_id = q.queue_id AND cursor.entry_id = ?1
+                         WHERE q.queue_id = 'active'
+                           AND (q.{order_column}, q.entry_id) < (cursor.{order_column}, cursor.entry_id)"
+                    ),
+                    [current],
+                    |row| row.get(0),
+                )
+                .map_err(|error| DbError::sqlite("locate external queue cursor", error))?,
+            (None, None) => 0,
+        };
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT q.entry_id, substr(COALESCE(m.title, q.online_title), 1, 128),
+                        substr(COALESCE(m.artist, q.online_artist), 1, 128),
+                        substr(COALESCE(m.album, q.online_album), 1, 128),
+                        COALESCE(m.duration_secs, q.online_duration) * 1000.0,
+                        m.rowid, CASE WHEN m.source_kind = 'local' AND EXISTS (
+                            SELECT 1 FROM library_root_memberships
+                            WHERE library_root_memberships.media_id = m.media_id
+                        ) THEN m.media_id END
+                 FROM playback_queue_entries q
+                 LEFT JOIN media_items m ON m.media_id = q.media_id
+                 WHERE q.queue_id = 'active'
+                 ORDER BY q.{order_column}, q.entry_id LIMIT ?1 OFFSET ?2"
+            ))
+            .map_err(|error| DbError::sqlite("prepare external queue query", error))?;
+        let entries = stmt
+            .query_map(rusqlite::params![limit, offset], |row| {
+                let key: Option<i64> = row.get(5)?;
+                let media: Option<String> = row.get(6)?;
+                Ok(ControlQueueEntry {
+                    entry_id: row.get(0)?,
+                    track_id: key.zip(media).map(|(key, media)| control_id(key, &media)),
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    album: row.get(3)?,
+                    duration_ms: row.get(4)?,
+                })
+            })
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(|error| DbError::sqlite("read external queue page", error))?;
+        let end = offset + entries.len() as u64;
+        Ok(ControlQueuePage {
+            current_entry_id,
+            shuffle_enabled,
+            total,
+            offset,
+            next_offset: (end < total).then_some(end),
+            entries,
+        })
+    }
+
     pub fn search_control_tracks(
         &self,
         query: &str,
@@ -60,15 +168,9 @@ impl AppDatabase {
     }
 
     pub(crate) fn resolve_control_track(&self, id: &str) -> DbResult<Option<String>> {
-        let Some((key, digest)) = id.strip_prefix("local:").and_then(|s| s.split_once(':')) else {
+        let Some(key) = control_key(id) else {
             return Ok(None);
         };
-        let Ok(key) = key.parse::<i64>() else {
-            return Ok(None);
-        };
-        if key <= 0 || digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Ok(None);
-        }
         let conn = self.read_snapshot("resolving a bounded local catalog identity")?;
         let media: Option<String> = conn
             .query_row(
@@ -82,6 +184,24 @@ impl AppDatabase {
             .map_err(|error| DbError::sqlite("resolve local catalog identity", error))?;
         Ok(media.filter(|media| control_id(key, media) == id))
     }
+
+    pub(crate) fn control_track_details(
+        &self,
+        id: &str,
+    ) -> DbResult<Option<LibraryTrackDetailRecord>> {
+        let Some(key) = control_key(id) else {
+            return Ok(None);
+        };
+        Ok(self.library_track_detail(key)?.filter(|track| {
+            track.item.source_kind == "local" && control_id(key, &track.item.media_id) == id
+        }))
+    }
+}
+
+fn control_key(id: &str) -> Option<i64> {
+    let (key, digest) = id.strip_prefix("local:")?.split_once(':')?;
+    let key: i64 = key.parse().ok()?;
+    (key > 0 && digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())).then_some(key)
 }
 
 fn control_id(key: i64, media: &str) -> String {

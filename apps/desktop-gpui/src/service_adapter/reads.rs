@@ -15,6 +15,16 @@ use sumi_application::app_database::QueueEntryRecord;
 #[cfg(test)]
 mod tests;
 
+async fn wait_for_read(rx: &async_channel::Receiver<()>, retry: Option<Instant>) -> bool {
+    match retry {
+        Some(at) => tokio::select! {
+            wake = rx.recv() => wake.is_ok(),
+            _ = tokio::time::sleep_until(at.into()) => true,
+        },
+        None => rx.recv().await.is_ok(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SeekCompletion {
     pub request: u64,
@@ -158,9 +168,9 @@ struct Shared {
     intent: Mutex<Intent>,
     track: Mutex<MetadataRequest>,
     queue_cursor: Mutex<Option<i64>>,
-    wake: SyncSender<()>,
-    lyrics_wake: SyncSender<()>,
-    artwork_wake: SyncSender<()>,
+    wake: Sender<()>,
+    lyrics_wake: Sender<()>,
+    artwork_wake: Sender<()>,
     seek_completion: Mutex<Option<SeekCompletion>>,
 }
 
@@ -179,14 +189,14 @@ impl ReadService {
         covers: Arc<crate::cover_cache::CoverCache>,
         updates: Updates,
         stop: Arc<AtomicBool>,
-    ) -> Result<Self> {
+    ) -> Self {
         let Snapshots {
             state,
             queue_revision,
         } = snapshots;
-        let (wake, rx) = mpsc::sync_channel(1);
-        let (lyrics_wake, lyric_rx) = mpsc::sync_channel(1);
-        let (artwork_wake, artwork_rx) = mpsc::sync_channel(1);
+        let (wake, rx) = async_channel::bounded(1);
+        let (lyrics_wake, lyric_rx) = async_channel::bounded(1);
+        let (artwork_wake, artwork_rx) = async_channel::bounded(1);
         let service = Self(Arc::new(Shared {
             app,
             state,
@@ -205,16 +215,12 @@ impl ReadService {
         let closing = service.clone();
         workers.on_shutdown(move || closing.shutdown());
         let worker = service.clone();
-        workers.spawn("sumi-state-reads", move || worker.run(rx))?;
+        workers.spawn_task(async move { worker.run(rx).await });
         let worker = service.clone();
-        workers
-            .spawn("sumi-lyric-reads", move || worker.lyrics(lyric_rx))
-            .inspect_err(|_| service.shutdown())?;
+        workers.spawn_task(async move { worker.lyrics(lyric_rx).await });
         let worker = service.clone();
-        workers
-            .spawn("sumi-artwork-reads", move || worker.artwork(artwork_rx))
-            .inspect_err(|_| service.shutdown())?;
-        Ok(service)
+        workers.spawn_task(async move { worker.artwork(artwork_rx).await });
+        service
     }
     pub fn refresh(&self) {
         if let Ok(mut intent) = self.0.intent.lock() {
@@ -425,7 +431,7 @@ impl ReadService {
         self.0.stop.load(Ordering::Acquire)
     }
 
-    fn read_queue(&self, full: bool, requested_revision: Option<u64>) {
+    async fn read_queue(&self, full: bool, requested_revision: Option<u64>) {
         let base = self.0.state.snapshot();
         let queue = self.0.app.queue();
         let target = requested_revision.unwrap_or_else(|| {
@@ -450,7 +456,10 @@ impl ReadService {
         // A full read may be newer than the event that woke us. Capture a lower
         // bound before querying; any later revision remains eligible for a read.
         let revision = queue.revision().map_or(target, |latest| latest.max(target));
-        let Ok(entries) = queue.entries().and_then(|ticket| ticket.blocking_result()) else {
+        let Ok(ticket) = queue.entries() else {
+            return;
+        };
+        let Ok(entries) = ticket.result().await else {
             return;
         };
         let entries = entries.into_iter().map(Arc::new).collect::<Vec<_>>();
@@ -484,8 +493,8 @@ impl ReadService {
         }
     }
 
-    fn run(&self, rx: mpsc::Receiver<()>) {
-        while rx.recv().is_ok() {
+    async fn run(&self, rx: async_channel::Receiver<()>) {
+        while rx.recv().await.is_ok() {
             if self.stopped() {
                 break;
             }
@@ -496,18 +505,19 @@ impl ReadService {
                 .map(|mut i| std::mem::take(&mut *i))
                 .unwrap_or_default();
             if intent.library {
-                self.read_library();
+                self.read_library().await;
             }
             if self.stopped() {
                 break;
             }
             if intent.playback {
-                let result = self
-                    .0
-                    .app
-                    .playback()
-                    .snapshot()
-                    .and_then(|ticket| ticket.blocking_result());
+                let result = match self.0.app.playback().snapshot() {
+                    Ok(ticket) => ticket.result().await,
+                    Err(error) => Err(error),
+                };
+                if self.stopped() {
+                    break;
+                }
                 if let Ok(snapshot) = result {
                     let changed = self.0.state.update_playback(|playback| {
                         playback.apply_snapshot(&snapshot, Instant::now())
@@ -518,12 +528,13 @@ impl ReadService {
                 }
             }
             if intent.queue && !self.stopped() {
-                self.read_queue(intent.queue_full, intent.queue_revision);
+                self.read_queue(intent.queue_full, intent.queue_revision)
+                    .await;
             }
         }
     }
 
-    fn read_library(&self) {
+    async fn read_library(&self) {
         let (known, retrying) = {
             let retrying = self.0.state.update_catalog(|catalog| {
                 let retrying = catalog.status.begin_retry();
@@ -538,12 +549,16 @@ impl ReadService {
         if retrying {
             self.0.updates.publish(CATALOG);
         }
-        let result = fetch_library(&self.0.app, known).map(|snapshot| {
-            snapshot.map(|library| {
+        let result = match fetch_library(&self.0.app, known).await {
+            Ok(Some(library)) => tokio::task::spawn_blocking(move || {
                 let collections = Arc::new(Collections::build(&library));
-                (library, collections)
+                Some((library, collections))
             })
-        });
+            .await
+            .map_err(anyhow::Error::from),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
         if self.stopped() {
             return;
         }
@@ -572,18 +587,14 @@ impl ReadService {
         }
     }
 
-    fn lyrics(&self, rx: mpsc::Receiver<()>) {
+    async fn lyrics(&self, rx: async_channel::Receiver<()>) {
         let mut retry: Option<Instant> = None;
         let mut loaded_lyrics = None;
         let mut source = None;
         let mut published_filter = None;
         let mut need_lyrics = true;
         loop {
-            let wake = match retry {
-                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
-                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-            };
-            if matches!(wake, Err(mpsc::RecvTimeoutError::Disconnected)) || self.stopped() {
+            if !wait_for_read(&rx, retry).await || self.stopped() {
                 break;
             }
             let Ok(request) = self.0.track.lock().map(|mut track| {
@@ -647,7 +658,9 @@ impl ReadService {
                             published_filter = Some(lyric_filter.clone());
                         }
                     },
-                ) {
+                )
+                .await
+                {
                     Ok(value) => {
                         source = Some(value);
                         need_lyrics = false;
@@ -705,16 +718,12 @@ impl ReadService {
 
     // Artwork must not wait for local/online lyric lookup or its cancellation.
     // Both lanes coalesce one wake and guard publication against stale requests.
-    fn artwork(&self, rx: mpsc::Receiver<()>) {
+    async fn artwork(&self, rx: async_channel::Receiver<()>) {
         let mut retry: Option<Instant> = None;
         let mut loaded_revision = None;
         let mut need_art = false;
         loop {
-            let wake = match retry {
-                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
-                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-            };
-            if matches!(wake, Err(mpsc::RecvTimeoutError::Disconnected)) || self.stopped() {
+            if !wait_for_read(&rx, retry).await || self.stopped() {
                 break;
             }
             let Ok(request) = self.0.track.lock().map(|track| track.clone()) else {
@@ -743,7 +752,8 @@ impl ReadService {
                 key.media.as_deref(),
                 artwork_url.as_deref(),
                 key.cover,
-            );
+            )
+            .await;
             need_art = result.is_err();
             if !self.publish_artwork_current(
                 &key,

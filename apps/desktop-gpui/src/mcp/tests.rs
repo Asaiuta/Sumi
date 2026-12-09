@@ -78,6 +78,22 @@ impl Fixture {
     fn call(&self, name: &str, arguments: Value) -> Value {
         self.rpc("tools/call", json!({"name":name,"arguments":arguments}))["result"].clone()
     }
+    fn call_data(&self, name: &str, arguments: Value) -> Value {
+        let result = self.call(name, arguments);
+        assert_ne!(result["isError"], true, "{name}: {result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    fn read_resource(&self, uri: &str) -> Value {
+        let reply = self.rpc("resources/read", json!({"uri": uri}));
+        let contents = &reply["result"]["contents"][0];
+        assert_eq!(contents["uri"], uri, "{reply}");
+        contents.clone()
+    }
+    fn read_resource_json(&self, uri: &str) -> Value {
+        let contents = self.read_resource(uri);
+        assert_eq!(contents["mimeType"], "application/json");
+        serde_json::from_str(contents["text"].as_str().unwrap()).unwrap()
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -116,11 +132,78 @@ fn protocol_auth_limits_restart_and_shutdown() {
     let fixture = Fixture::new();
     let init = fixture.rpc("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}));
     assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    assert!(init["result"]["capabilities"]["resources"].is_object());
     let tools = fixture.rpc("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 10);
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert!(!tools.iter().any(|tool| tool["name"] == "get_now_playing"));
+    assert!(fixture.rpc("tools/call", json!({"name":"get_now_playing"}))["error"].is_object());
+    let play_track = tools
+        .iter()
+        .find(|tool| tool["name"] == "play_track")
+        .unwrap();
+    assert_eq!(play_track["annotations"]["destructiveHint"], true);
+    assert!(
+        play_track["description"]
+            .as_str()
+            .unwrap()
+            .contains("replacing the entire current queue")
+    );
     let state = fixture.call("get_playback_status", json!({}));
     assert_ne!(state["isError"], true);
     assert!(!state.to_string().contains("file_path"));
+    let resources = fixture.rpc("resources/list", json!({}));
+    let resources = resources["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 6);
+    assert_eq!(
+        fixture.read_resource_json("sumi://player/status"),
+        fixture.call_data("get_playback_status", json!({}))
+    );
+    assert_eq!(
+        fixture.read_resource_json("sumi://player/queue")["total"],
+        0
+    );
+    assert_eq!(
+        fixture.read_resource_json("sumi://player/lyrics")["lines"],
+        json!([])
+    );
+    assert_eq!(
+        fixture.read_resource_json("sumi://player/artwork")["available"],
+        false
+    );
+    assert_eq!(
+        fixture.read_resource_json("sumi://library/overview")["trackCount"],
+        0
+    );
+    assert_eq!(
+        fixture.read_resource_json("sumi://library/playlists")["playlists"],
+        json!([])
+    );
+    let playlist = fixture
+        .mcp
+        .services
+        .library()
+        .create_playlist("MCP fixture playlist".into(), None)
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+    assert_eq!(
+        fixture.read_resource_json("sumi://library/playlists"),
+        json!({
+            "playlists": [{"id": playlist.playlist_id, "name": playlist.name, "trackCount": 0}],
+            "truncated": false
+        })
+    );
+    assert_eq!(
+        fixture.rpc(
+            "resources/read",
+            json!({"uri":"sumi://player/queue?offset=1"})
+        )["error"]["code"],
+        -32002
+    );
+    assert_eq!(
+        fixture.call("get_queue", json!({"limit": 51}))["isError"],
+        true
+    );
     for key in [None, Some("wrong")] {
         let mut request = fixture
             .client
@@ -239,6 +322,11 @@ fn fixture_search_play_pause_seek_and_release() -> anyhow::Result<()> {
     fs::create_dir_all(&music).unwrap();
     // Untagged files shorter than 30 seconds are intentionally filtered by the scanner.
     crate::integration::write_wave(&music.join("mcp-fixture.wav"), 40)?;
+    crate::integration::write_wave(&music.join("mcp-append.wav"), 40)?;
+    crate::integration::write_wave(&music.join("mcp-next.wav"), 40)?;
+    fs::write(music.join("mcp-fixture.lrc"), "[00:01.00]MCP test lyrics")?;
+    let art_path = music.join("mcp-fixture.png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([30, 60, 90])).save(&art_path)?;
     fixture
         .mcp
         .services
@@ -264,22 +352,38 @@ fn fixture_search_play_pause_seek_and_release() -> anyhow::Result<()> {
                 .blocking_result()?
                 .tracks
                 .len()
-                == 1)
+                == 3)
         },
         "scan fixture",
     )?;
     // WAV without tags uses the scanner's filename fallback title.
     let found = fixture.call("search_library", json!({"query":"mcp-fixture"}));
     let data: Value = serde_json::from_str(found["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["tracks"][0]["duration_secs"], 40.0);
     let id = data["tracks"][0]["id"]
         .as_str()
         .expect("bounded local search result");
     assert!(id.starts_with("local:"));
     assert!(!data.to_string().contains("music"));
-    assert_ne!(
-        fixture.call("play_track", json!({"id":id}))["isError"],
-        true
+    let append = fixture.call_data("search_library", json!({"query":"mcp-append"}));
+    let append_id = &append["tracks"][0]["id"];
+    let next = fixture.call_data("search_library", json!({"query":"mcp-next"}));
+    let next_id = &next["tracks"][0]["id"];
+    let details = fixture.call_data("get_track_details", json!({"id":id}));
+    assert_eq!(details["id"], id);
+    assert_eq!(details["title"], "mcp-fixture");
+    assert_eq!(details["durationMs"], 40000.0);
+    assert!(details.get("sourcePath").is_none());
+    assert_eq!(
+        fixture.read_resource_json("sumi://library/overview")["trackCount"],
+        3
     );
+    fixture.call_data("add_to_queue", json!({"id":append_id}));
+    fixture.call_data("play_next", json!({"id":next_id}));
+    assert_eq!(fixture.call_data("get_queue", json!({}))["total"], 2);
+    let played = fixture.call_data("play_track", json!({"id":id}));
+    assert_eq!(played["queueReplaced"], true);
+    assert_eq!(played["queuedCount"], 1);
     crate::integration::eventually(
         || -> anyhow::Result<bool> {
             let state = fixture
@@ -292,6 +396,32 @@ fn fixture_search_play_pause_seek_and_release() -> anyhow::Result<()> {
         },
         "MCP requested playback",
     )?;
+    fixture.call_data("add_to_queue", json!({"id":append_id}));
+    fixture.call_data("play_next", json!({"id":next_id}));
+    let page = fixture.call_data("get_queue", json!({"limit": 2}));
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["entries"][0]["entryId"], page["currentEntryId"]);
+    assert_eq!(page["entries"][0]["trackId"], id);
+    assert_eq!(page["entries"][1]["trackId"], *next_id);
+    let rest = fixture.call_data("get_queue", json!({"offset": page["nextOffset"]}));
+    assert_eq!(rest["entries"][0]["trackId"], *append_id);
+    assert!(rest["nextOffset"].is_null());
+    assert_eq!(
+        fixture.read_resource_json("sumi://player/queue")["total"],
+        3
+    );
+    let state = fixture.call_data("get_playback_status", json!({}));
+    assert_eq!(state["title"], "mcp-fixture");
+    assert_eq!(state["isPlaying"], true);
+    let lyrics = fixture.read_resource_json("sumi://player/lyrics");
+    assert_eq!(lyrics["lines"][0]["text"], "MCP test lyrics");
+    assert_eq!(lyrics["lines"][0]["positionMs"], 1000.0);
+    let artwork = fixture.read_resource("sumi://player/artwork");
+    assert_eq!(artwork["mimeType"], "image/png");
+    use base64::Engine;
+    let bytes =
+        base64::engine::general_purpose::STANDARD.decode(artwork["blob"].as_str().unwrap())?;
+    assert_eq!(bytes, fs::read(art_path)?);
     assert_ne!(fixture.call("pause", json!({}))["isError"], true);
     assert_ne!(
         fixture.call("seek", json!({"positionMs":3000}))["isError"],

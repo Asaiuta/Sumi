@@ -1,6 +1,38 @@
 use super::*;
 
 impl LibraryService {
+    pub fn control_track_details(
+        &self,
+        id: String,
+    ) -> Result<Ticket<LibraryTrackDetailRecord>, AppError> {
+        self.read(move |state| {
+            state
+                .app_db
+                .control_track_details(&id)?
+                .ok_or_else(|| AppError::NotFound("Local catalog track not found".into()))
+        })
+    }
+
+    pub fn control_library_summary(
+        &self,
+    ) -> Result<Ticket<crate::library_catalog::LibrarySummaryStatsRecord>, AppError> {
+        self.read(|state| {
+            state
+                .app_db
+                .library_summary_stats()
+                .map_err(AppError::Database)
+        })
+    }
+
+    pub fn control_playlist_preview(&self) -> Result<Ticket<Vec<LocalPlaylistRecord>>, AppError> {
+        self.read(|state| {
+            state
+                .app_db
+                .list_local_playlist_preview()
+                .map_err(AppError::Database)
+        })
+    }
+
     pub fn search_control_tracks(
         &self,
         query: String,

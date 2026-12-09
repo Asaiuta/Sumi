@@ -18,6 +18,8 @@ struct ConfigPreview {
 }
 
 pub(super) struct Ai {
+    pub(super) vcp: Entity<super::vcp::VcpSettings>,
+    _vcp: Subscription,
     service: Arc<Mcp>,
     status: Status,
     port: Entity<InputState>,
@@ -34,7 +36,14 @@ pub(super) struct Ai {
     _input: Subscription,
 }
 impl Ai {
-    pub fn new(service: Arc<Mcp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        service: Arc<Mcp>,
+        vcp_service: Arc<crate::vcp::Vcp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let vcp = cx.new(|cx| super::vcp::VcpSettings::new(vcp_service, window, cx));
+        let vcp_subscription = cx.observe(&vcp, |_, _, cx| cx.notify());
         let port = cx.new(|cx| {
             InputState::new(window, cx).default_value(crate::mcp::DEFAULT_PORT.to_string())
         });
@@ -54,6 +63,8 @@ impl Ai {
             }
         });
         Self {
+            vcp,
+            _vcp: vcp_subscription,
             service,
             status: Status {
                 port: crate::mcp::DEFAULT_PORT,
@@ -251,6 +262,8 @@ impl Ai {
         cx.notify();
     }
     pub fn suspend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vcp
+            .update(cx, |settings, cx| settings.clear_key(window, cx));
         self.visible = false;
         self.generation = self.generation.wrapping_add(1);
         self.dismiss(window, cx);
@@ -261,6 +274,7 @@ use anyhow::Context as _;
 impl SettingsView {
     pub(super) fn ai(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
         let model = self.ai.read(cx);
+        let vcp = model.vcp.clone();
         let state = model.status.clone();
         let busy = model.request.is_some();
         let port = model.port.clone();
@@ -448,6 +462,7 @@ impl SettingsView {
             unavailable::section("settings.group_models", self, cx),
             self.section("MCP", rows, cx)
                 .with_status(super::Status::Beta),
+            self.vcp_section(vcp, window, cx),
         ]
     }
 }

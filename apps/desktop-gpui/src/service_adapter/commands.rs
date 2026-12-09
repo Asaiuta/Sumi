@@ -1,16 +1,19 @@
 //! Submit mutations directly to sumi-application and serialize their terminal replies.
 use super::{AppServices, Command, next, online, reads};
-use anyhow::{Context, Result};
+use anyhow::Result;
+use async_channel::Sender;
+#[cfg(test)]
+use std::sync::mpsc;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    mpsc::{self, SyncSender},
 };
+use std::{future::Future, pin::Pin};
 use sumi_application::application::{AppError, jobs::Ticket, queue::QueueSource};
 
 const MAX_PENDING_REPLIES: usize = 33;
 
-type ReplyWork = Box<dyn FnOnce() -> Result<(), AppError> + Send + 'static>;
+type ReplyWork = Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + 'static>>;
 
 pub(super) struct CommandInputs {
     pub(super) app: AppServices,
@@ -45,13 +48,13 @@ pub(super) struct CommandSender {
     online_generation: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     feedback: crate::feedback::Inbox,
-    replies: SyncSender<Message>,
+    replies: Sender<Message>,
     pending_replies: Arc<AtomicUsize>,
     admission: Arc<Mutex<()>>,
 }
 
 impl CommandSender {
-    pub fn start(workers: &crate::workers::Workers, inputs: CommandInputs) -> Result<Self> {
+    pub fn start(workers: &crate::workers::Workers, inputs: CommandInputs) -> Self {
         let CommandInputs {
             app,
             reader,
@@ -60,36 +63,30 @@ impl CommandSender {
             stop,
             feedback,
         } = inputs;
-        let (replies, receiver) = mpsc::sync_channel(MAX_PENDING_REPLIES);
+        let (replies, receiver) = async_channel::bounded(MAX_PENDING_REPLIES);
         let pending_replies = Arc::new(AtomicUsize::new(0));
-        let worker_reader = reader.clone();
         let worker_stop = stop.clone();
         let worker_feedback = feedback.clone();
-        workers
-            .spawn("sumi-command-replies", move || {
-                while let Ok(message) = receiver.recv() {
-                    match message {
-                        Message::Stop => break,
-                        Message::Reply { work, .. } if worker_stop.load(Ordering::Acquire) => {
-                            drop(work);
+        workers.spawn_task(async move {
+            while let Ok(message) = receiver.recv().await {
+                match message {
+                    Message::Stop => break,
+                    Message::Reply { work, .. } if worker_stop.load(Ordering::Acquire) => {
+                        drop(work);
+                        break;
+                    }
+                    Message::Reply { work, .. } => {
+                        let result = work.await;
+                        if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
-                        Message::Reply { work, .. } => {
-                            let result = work();
-                            if worker_stop.load(Ordering::Acquire) {
-                                break;
-                            }
-                            match result {
-                                Ok(()) => worker_reader.refresh(),
-                                Err(error) => {
-                                    worker_feedback.report(Self::error_message(&error));
-                                }
-                            }
+                        if let Err(error) = result {
+                            worker_feedback.report(Self::error_message(&error));
                         }
                     }
                 }
-            })
-            .context("Start audio command reply worker")?;
+            }
+        });
 
         let shutdown_replies = replies.clone();
         let shutdown_stop = stop.clone();
@@ -98,7 +95,7 @@ impl CommandSender {
             let _ = shutdown_replies.try_send(Message::Stop);
         });
 
-        Ok(Self {
+        Self {
             app,
             reader,
             next_track,
@@ -108,7 +105,7 @@ impl CommandSender {
             replies,
             pending_replies,
             admission: Arc::new(Mutex::new(())),
-        })
+        }
     }
 
     pub fn send(&self, command: Command) {
@@ -376,7 +373,7 @@ impl CommandSender {
     ) -> Result<(), AppError> {
         let permit = self.reserve_reply()?;
         let ticket = start(&self.app)?;
-        let work = Box::new(move || finish(ticket.blocking_result()));
+        let work = Box::pin(async move { finish(ticket.result().await) });
         self.replies
             .try_send(Message::Reply {
                 work,
@@ -451,7 +448,7 @@ mod tests {
         let (mut owner, services) =
             AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
         let client = crate::service_adapter::Client::new(services.clone()).unwrap();
-        let workers = crate::workers::Workers::default();
+        let workers = crate::workers::Workers::new(services.background_executor().unwrap());
         let stop = Arc::new(AtomicBool::new(false));
         let sender = CommandSender::start(
             &workers,
@@ -463,8 +460,7 @@ mod tests {
                 stop,
                 feedback: client.feedback.clone(),
             },
-        )
-        .unwrap();
+        );
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let jobs = Jobs::new(runtime.handle().clone(), 1);
@@ -476,9 +472,9 @@ mod tests {
             })
             .unwrap();
         let (reply_started, reply_started_rx) = mpsc::channel();
-        let work = Box::new(move || {
+        let work = Box::pin(async move {
             let _ = reply_started.send(());
-            ticket.blocking_result().map(|_| ())
+            ticket.result().await.map(|_| ())
         });
         let permit = sender.reserve_reply().unwrap();
         assert!(

@@ -1,9 +1,10 @@
-use std::{
-    sync::Mutex,
-    thread::{self, JoinHandle},
-};
-#[derive(Default)]
+use std::sync::Mutex;
+#[cfg(feature = "native-probe")]
+use std::thread::{self, JoinHandle};
 pub struct Workers {
+    executor: tokio::runtime::Handle,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    #[cfg(feature = "native-probe")]
     handles: Mutex<Vec<JoinHandle<()>>>,
     shutdown: Mutex<Shutdown>,
 }
@@ -13,6 +14,23 @@ struct Shutdown {
     callbacks: Vec<Box<dyn Fn() + Send + Sync>>,
 }
 impl Workers {
+    pub fn new(executor: tokio::runtime::Handle) -> Self {
+        Self {
+            executor,
+            tasks: Mutex::new(Vec::new()),
+            #[cfg(feature = "native-probe")]
+            handles: Mutex::new(Vec::new()),
+            shutdown: Mutex::new(Shutdown::default()),
+        }
+    }
+
+    pub fn spawn_task(&self, operation: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.tasks
+            .lock()
+            .expect("worker registry poisoned")
+            .push(self.executor.spawn(operation));
+    }
+
     pub fn on_shutdown(&self, cancel: impl Fn() + Send + Sync + 'static) {
         let mut shutdown = self.shutdown.lock().expect("worker registry poisoned");
         if shutdown.requested {
@@ -22,6 +40,7 @@ impl Workers {
             shutdown.callbacks.push(Box::new(cancel));
         }
     }
+    #[cfg(feature = "native-probe")]
     pub fn spawn(
         &self,
         name: &str,
@@ -49,10 +68,22 @@ impl Workers {
     }
     pub fn join(&self) -> anyhow::Result<()> {
         self.request_shutdown();
-        let handles = std::mem::take(&mut *self.handles.lock().expect("worker registry poisoned"));
         let mut failed = false;
-        for handle in handles {
-            failed |= handle.join().is_err();
+        let tasks = std::mem::take(&mut *self.tasks.lock().expect("worker registry poisoned"));
+        for task in tasks {
+            // The application owner may finish shutdown first, cancelling its
+            // executor's remaining adapter tasks. Await the terminal receipt.
+            if let Err(error) = futures_lite::future::block_on(task) {
+                failed |= !error.is_cancelled();
+            }
+        }
+        #[cfg(feature = "native-probe")]
+        {
+            let handles =
+                std::mem::take(&mut *self.handles.lock().expect("worker registry poisoned"));
+            for handle in handles {
+                failed |= handle.join().is_err();
+            }
         }
         anyhow::ensure!(
             !failed,
@@ -80,7 +111,8 @@ mod tests {
     #[test]
     fn shutdown_callbacks_run_once_across_request_join_and_drop() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let workers = Workers::default();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let workers = Workers::new(runtime.handle().clone());
         let callback_calls = calls.clone();
         workers.on_shutdown(move || {
             callback_calls.fetch_add(1, Ordering::SeqCst);

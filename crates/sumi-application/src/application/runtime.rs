@@ -36,6 +36,13 @@ pub struct AppServices {
 }
 
 impl AppServices {
+    /// Share the embedded executor with in-process adapters. The adapter owns
+    /// its tasks and must close admission and join them during shutdown.
+    /// A handle does not retain application state or the data-directory lease.
+    pub fn background_executor(&self) -> Result<tokio::runtime::Handle, AppError> {
+        Ok(self.state()?.db_jobs.executor())
+    }
+
     pub(crate) fn from_state(state: &Arc<AppState>) -> Self {
         Self {
             state: Arc::downgrade(state),
@@ -574,13 +581,13 @@ mod tests {
         let options = AppOptions::in_directory(&directory);
         let (owner, services) = AppRuntime::start(options.clone()).unwrap();
         let snapshot = services
-            .playback()
+            .settings()
             .snapshot()
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert!(snapshot.saturation_enabled);
-        assert!(snapshot.dynamic_loudness_enabled);
+        assert!(snapshot.effective.saturation.enabled);
+        assert!(snapshot.effective.dynamic_loudness.enabled);
         owner.shutdown().unwrap();
         let mut persisted = crate::settings::load_or_create(
             &options.paths.settings_path,
@@ -593,13 +600,13 @@ mod tests {
         crate::settings::save(&options.paths.settings_path, &persisted).unwrap();
         let (owner, services) = AppRuntime::start(options).unwrap();
         let snapshot = services
-            .playback()
+            .settings()
             .snapshot()
             .unwrap()
             .blocking_result()
             .unwrap();
-        assert!(!snapshot.saturation_enabled);
-        assert!(!snapshot.dynamic_loudness_enabled);
+        assert!(!snapshot.effective.saturation.enabled);
+        assert!(!snapshot.effective.dynamic_loudness.enabled);
         owner.shutdown().unwrap();
         std::fs::remove_dir_all(directory).unwrap();
     }
