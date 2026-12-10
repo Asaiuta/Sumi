@@ -2,7 +2,7 @@
 pub(crate) mod rules;
 use rules::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub use audio_engine_core::config::{
     LoudnessConfig, NormalizationMode, PhaseResponse, ResampleQuality,
@@ -92,9 +92,13 @@ impl Default for SaturationConfig {
 pub const MIN_FADE_DURATION_MS: u32 = 50;
 pub const MAX_FADE_DURATION_MS: u32 = 500;
 pub const DEFAULT_FADE_DURATION_MS: u32 = 250;
-pub const CROSSFADE_DURATION_MS: u32 = 500;
+pub const MIN_CROSSFADE_DURATION_MS: u32 = 100;
+pub const MAX_CROSSFADE_DURATION_MS: u32 = 5000;
+pub const DEFAULT_CROSSFADE_DURATION_MS: u32 = 500;
 pub const DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB: u64 = 128;
 pub const MAX_STREAMING_PCM_WINDOW_LIMIT_MIB: u64 = 4096;
+pub const MAX_REMEMBERED_DEVICE_VOLUMES: usize = 30;
+pub const MAX_DEVICE_ID_BYTES: usize = 1024;
 
 pub const EQ_BAND_FREQUENCIES: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 pub const EQ_BAND_KEYS: [&str; 10] = [
@@ -203,10 +207,14 @@ pub struct EngineSettings {
     pub eq_preamp_db: f64,
     pub volume: f32,
     pub device_id: Option<usize>,
+    pub remember_device_volume: bool,
+    pub pause_on_device_switch: bool,
+    pub device_volumes: BTreeMap<String, f32>,
     pub exclusive_mode: bool,
     pub fade_enabled: bool,
     pub fade_duration_ms: u32,
     pub transition_mode: TransitionMode,
+    pub crossfade_duration_ms: u32,
     pub loudness: LoudnessConfig,
     pub dynamic_loudness: DynamicLoudnessConfig,
     pub saturation: SaturationConfig,
@@ -232,10 +240,14 @@ impl Default for EngineSettings {
             eq_preamp_db: 0.0,
             volume: 0.7,
             device_id: None,
+            remember_device_volume: false,
+            pause_on_device_switch: false,
+            device_volumes: BTreeMap::new(),
             exclusive_mode: false,
             fade_enabled: false,
             fade_duration_ms: DEFAULT_FADE_DURATION_MS,
             transition_mode: TransitionMode::Off,
+            crossfade_duration_ms: DEFAULT_CROSSFADE_DURATION_MS,
             loudness: LoudnessConfig::default(),
             dynamic_loudness: DynamicLoudnessConfig::default(),
             saturation: SaturationConfig::default(),
@@ -266,6 +278,18 @@ impl EngineSettings {
 
     pub fn normalized(mut self) -> Self {
         self.volume = self.volume.clamp(0.0, 1.0);
+        self.device_volumes.retain(|key, volume| {
+            !key.is_empty() && key.len() <= MAX_DEVICE_ID_BYTES && volume.is_finite()
+        });
+        for volume in self.device_volumes.values_mut() {
+            *volume = volume.clamp(0.0, 1.0);
+        }
+        while self.device_volumes.len() > MAX_REMEMBERED_DEVICE_VOLUMES {
+            let Some(key) = self.device_volumes.keys().next_back().cloned() else {
+                break;
+            };
+            self.device_volumes.remove(&key);
+        }
         self.eq_preamp_db = if self.eq_preamp_db.is_finite() {
             clamp(self.eq_preamp_db, EQ_PREAMP_DB)
         } else {
@@ -275,6 +299,9 @@ impl EngineSettings {
         self.fade_duration_ms = self
             .fade_duration_ms
             .clamp(MIN_FADE_DURATION_MS, MAX_FADE_DURATION_MS);
+        self.crossfade_duration_ms = self
+            .crossfade_duration_ms
+            .clamp(MIN_CROSSFADE_DURATION_MS, MAX_CROSSFADE_DURATION_MS);
         self.loudness.target_lufs = clamp(self.loudness.target_lufs, TARGET_LUFS);
         self.loudness.true_peak_limit_db = self.loudness.true_peak_limit_db.clamp(-3.0, 0.0);
         self.loudness.smoothing_time_ms = self.loudness.smoothing_time_ms.clamp(10.0, 2000.0);
@@ -375,10 +402,14 @@ setting_fields! {
     Volume => volume: f32 => volume, std::convert::identity, Live;
     #[serde(default, deserialize_with = "deserialize_present_optional")]
     DeviceId => device_id: Option<usize> => device_id, std::convert::identity, Output;
+    RememberDeviceVolume => remember_device_volume: bool => remember_device_volume, std::convert::identity, Live;
+    PauseOnDeviceSwitch => pause_on_device_switch: bool => pause_on_device_switch, std::convert::identity, Live;
+    DeviceVolumes => device_volumes: BTreeMap<String, f32> => device_volumes, std::convert::identity, Live;
     ExclusiveMode => exclusive_mode: bool => exclusive_mode, std::convert::identity, Output;
     FadeEnabled => fade_enabled: bool => fade_enabled, std::convert::identity, Live;
     FadeDurationMs => fade_duration_ms: u32 => fade_duration_ms, std::convert::identity, Live;
     TransitionMode => transition_mode: TransitionMode => transition_mode, std::convert::identity, Live;
+    CrossfadeDurationMs => crossfade_duration_ms: u32 => crossfade_duration_ms, std::convert::identity, Live;
     EqType => eq_type: String => eq_type, |v: String| EqType::parse(&v).expect("validated setting"), Eq;
     EqBands => eq_bands: HashMap<String, f64> => eq_bands, Some, Eq;
     EqEnabled => eq_enabled: bool => eq_enabled, std::convert::identity, Eq;
@@ -510,6 +541,10 @@ mod tests {
         assert!(!settings.dynamic_loudness.enabled);
         assert!(settings.use_next_prefetch);
         assert_eq!(
+            settings.crossfade_duration_ms,
+            DEFAULT_CROSSFADE_DURATION_MS
+        );
+        assert_eq!(
             settings.streaming_pcm_window_limit_mib,
             DEFAULT_STREAMING_PCM_WINDOW_LIMIT_MIB
         );
@@ -546,6 +581,35 @@ mod tests {
         }
         .normalized();
         assert_eq!(normalized.fade_duration_ms, MIN_FADE_DURATION_MS);
+    }
+
+    #[test]
+    fn crossfade_duration_patch_is_bounded_and_load_normalization_is_safe() {
+        let mut settings = EngineSettings::default();
+        settings
+            .apply_update(EngineSettingsUpdate {
+                crossfade_duration_ms: Some(MIN_CROSSFADE_DURATION_MS),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(settings.crossfade_duration_ms, MIN_CROSSFADE_DURATION_MS);
+
+        assert!(
+            settings
+                .apply_update(EngineSettingsUpdate {
+                    crossfade_duration_ms: Some(MAX_CROSSFADE_DURATION_MS + 1),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(settings.crossfade_duration_ms, MIN_CROSSFADE_DURATION_MS);
+
+        let normalized = EngineSettings {
+            crossfade_duration_ms: u32::MAX,
+            ..EngineSettings::default()
+        }
+        .normalized();
+        assert_eq!(normalized.crossfade_duration_ms, MAX_CROSSFADE_DURATION_MS);
     }
 
     #[test]
@@ -590,6 +654,27 @@ mod tests {
         assert_eq!(
             settings.streaming_pcm_window_limit_mib,
             MAX_STREAMING_PCM_WINDOW_LIMIT_MIB
+        );
+    }
+
+    #[test]
+    fn device_volume_memory_rejects_invalid_keys_and_levels() {
+        let mut settings = EngineSettings::default();
+        assert!(
+            settings
+                .apply_update(EngineSettingsUpdate {
+                    device_volumes: Some(BTreeMap::from([("".into(), 0.5)])),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert!(
+            settings
+                .apply_update(EngineSettingsUpdate {
+                    device_volumes: Some(BTreeMap::from([("endpoint".into(), 1.1)])),
+                    ..Default::default()
+                })
+                .is_err()
         );
     }
 
@@ -640,6 +725,10 @@ mod tests {
             "fade_enabled",
             "fade_duration_ms",
             "transition_mode",
+            "crossfade_duration_ms",
+            "remember_device_volume",
+            "pause_on_device_switch",
+            "device_volumes",
         ] {
             let mut document = serde_json::to_value(EngineSettings::default()).unwrap();
             document.as_object_mut().unwrap().remove(field);

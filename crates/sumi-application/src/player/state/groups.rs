@@ -108,6 +108,9 @@ pub(crate) struct OutputRuntimeState {
 
     pub active_stream_prefer_default_output_config: AtomicBool,
 
+    /// Applied setting used by default-device changes and output recovery.
+    pub pause_on_device_switch: AtomicBool,
+
     pub active_stream_running: AtomicBool,
 
     pub parked_output_stream_count: AtomicU64,

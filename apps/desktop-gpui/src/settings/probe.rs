@@ -19,6 +19,8 @@ pub(crate) fn audio(view: &SettingsView, cx: &App) -> serde_json::Value {
         "revision": audio.value().map(|value| value.snapshot.revision),
         "fade_enabled": audio.value().map(|value| value.snapshot.desired.fade_enabled),
         "fade_duration_ms": audio.value().map(|value| value.snapshot.desired.fade_duration_ms),
+        "transition_mode": audio.value().map(|value| value.snapshot.desired.transition_mode),
+        "crossfade_duration_ms": audio.value().map(|value| value.snapshot.desired.crossfade_duration_ms),
         "devices_busy": devices.busy(),
         "devices_ready": devices.value().is_some(),
         "devices_error": devices.error().map(ToString::to_string),

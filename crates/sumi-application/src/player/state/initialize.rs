@@ -16,6 +16,9 @@ impl SharedState {
             settings_runtime: super::super::settings_runtime::RuntimeSettingsState::default(),
             fade: super::super::fade::FadeControl::new(),
             crossfade_enabled: AtomicBool::new(false),
+            crossfade_duration_ms: AtomicU64::new(u64::from(
+                crate::config::DEFAULT_CROSSFADE_DURATION_MS,
+            )),
             prefer_default_output_config: AtomicBool::new(false),
             device_id: std::sync::atomic::AtomicI64::new(-1),
             volume_params: Arc::new(AtomicVolumeParams::new()),
@@ -107,6 +110,7 @@ impl OutputRuntimeState {
             active_stream_requested_device_id: std::sync::atomic::AtomicI64::new(-1),
             active_stream_requested_exclusive_mode: AtomicBool::new(false),
             active_stream_prefer_default_output_config: AtomicBool::new(false),
+            pause_on_device_switch: AtomicBool::new(false),
             active_stream_running: AtomicBool::new(false),
             parked_output_stream_count: AtomicU64::new(0),
             parked_output_stream_release_count: AtomicU64::new(0),

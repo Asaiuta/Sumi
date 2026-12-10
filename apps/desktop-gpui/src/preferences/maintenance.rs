@@ -211,6 +211,8 @@ mod tests {
         let audio = EngineSettings {
             volume: 0.25,
             device_id: Some(99),
+            transition_mode: sumi_application::config::TransitionMode::Crossfade,
+            crossfade_duration_ms: 1_500,
             ..EngineSettings::application_defaults()
         };
         let online = OnlineSettings {
@@ -267,6 +269,11 @@ mod tests {
         assert!(!data.join(PENDING).exists());
         let saved = sumi_application::settings::load_or_create(&paths.settings_path, base).unwrap();
         assert_eq!((saved.volume, saved.device_id), (0.25, Some(7)));
+        assert_eq!(
+            saved.transition_mode,
+            sumi_application::config::TransitionMode::Crossfade
+        );
+        assert_eq!(saved.crossfade_duration_ms, 1_500);
         assert!(
             json_store::read_optional::<OnlineSettings>(&data.join(FILE_ONLINE_SETTINGS), LIMIT)
                 .unwrap()

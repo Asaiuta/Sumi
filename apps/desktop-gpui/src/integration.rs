@@ -199,7 +199,7 @@ fn embedded_scan_queue_play_pause_seek_and_lyrics() -> Result<()> {
 fn embedded_crossfade_persists_and_adopts_the_automatic_successor() -> Result<()> {
     use sumi_application::{
         application::{AppOptions, AppRuntime, queue::QueueSource},
-        config::{CROSSFADE_DURATION_MS, EngineSettingsUpdate, TransitionMode},
+        config::{DEFAULT_CROSSFADE_DURATION_MS, EngineSettingsUpdate, TransitionMode},
     };
 
     let directory = TestDirectory::create("sumi-crossfade")?;
@@ -252,7 +252,7 @@ fn embedded_crossfade_persists_and_adopts_the_automatic_successor() -> Result<()
         },
         "automatic crossfade publishes the successor",
     )?;
-    let overlap = f64::from(CROSSFADE_DURATION_MS) / 1_000.0;
+    let overlap = f64::from(DEFAULT_CROSSFADE_DURATION_MS) / 1_000.0;
     assert!(
         (overlap..(overlap + 0.5)).contains(&position),
         "successor position {position:.3}s"

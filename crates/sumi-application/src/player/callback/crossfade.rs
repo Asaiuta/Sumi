@@ -1,6 +1,5 @@
 //! Overlap a published successor with the current track before its EOF.
 use super::AUDIO_PROCESS_BUFFER_FRAMES;
-use crate::config::CROSSFADE_DURATION_MS;
 use crate::player::{
     PendingPreloadReadiness, PreloadClaimPhase,
     state::{RepeatMode, RetiredAudioResource, RetirementCredit, SharedState},
@@ -127,7 +126,8 @@ impl Crossfade {
         let frames_in_block = outgoing.len() / channels;
         let end = start + frames_in_block as u64;
         if self.overlap.is_none() && self.recovery.is_none() {
-            let frames = (rate * u64::from(CROSSFADE_DURATION_MS)).div_ceil(1000);
+            let duration_ms = shared.crossfade_duration_ms.load(Ordering::Acquire);
+            let frames = (rate * duration_ms).div_ceil(1000);
             let track_end = decoded_end?;
             if frames < 2 || track_end < 2 * frames {
                 return None;

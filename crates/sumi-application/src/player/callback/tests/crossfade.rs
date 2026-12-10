@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::CROSSFADE_DURATION_MS;
+use crate::config::DEFAULT_CROSSFADE_DURATION_MS;
 use crate::player::{
     PreloadClaimPhase, RepeatMode,
     streaming::{
@@ -11,7 +11,7 @@ use crate::player::{
 };
 
 const RATE: u32 = 8_000;
-const FADE_FRAMES: usize = (RATE * CROSSFADE_DURATION_MS / 1_000) as usize;
+const FADE_FRAMES: usize = (RATE * DEFAULT_CROSSFADE_DURATION_MS / 1_000) as usize;
 const TRACK_FRAMES: usize = 3 * FADE_FRAMES;
 const OUTGOING: [f64; 2] = [0.6, -0.2];
 
@@ -187,6 +187,35 @@ fn crossfade_mixes_before_dsp_and_promotes_once_at_the_consumed_successor_offset
             .playback_end_count
             .load(Ordering::Acquire),
         0
+    );
+}
+
+#[test]
+fn crossfade_uses_the_persisted_runtime_duration_setting() {
+    let duration_ms = 250_u32;
+    let frames = (RATE * duration_ms / 1_000) as usize;
+    let mut fixture = Fixture::new(true, TRACK_FRAMES);
+    fixture
+        .shared
+        .crossfade_duration_ms
+        .store(u64::from(duration_ms), Ordering::Release);
+    fixture.seek(TRACK_FRAMES - frames);
+
+    let output = fixture.render(frames + 1);
+    let samples = output.as_chunks::<2>().0;
+    assert_eq!(samples[0], OUTGOING.map(|sample| sample as f32));
+    assert_eq!(
+        samples[frames - 1],
+        incoming(frames - 1).map(|sample| sample as f32)
+    );
+    assert_eq!(
+        samples[frames],
+        incoming(frames).map(|sample| sample as f32)
+    );
+    assert_eq!(fixture.shared.position_frames(), (frames + 1) as u64);
+    assert_eq!(
+        fixture.shared.preload_claim_snapshot(),
+        (fixture.token, PreloadClaimPhase::SwappedNatural)
     );
 }
 

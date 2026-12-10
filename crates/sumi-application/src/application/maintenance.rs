@@ -12,6 +12,8 @@ const PORTABLE: &[&str] = &[
     "preemptive_resample",
     "streaming_pcm_window_limit_mib",
     "use_next_prefetch",
+    "transition_mode",
+    "crossfade_duration_ms",
     "eq_type",
     "eq_enabled",
     "eq_preamp_db",

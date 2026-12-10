@@ -125,6 +125,13 @@ impl AudioThreadRuntime {
             }
             command => command,
         };
+        let command = match command {
+            AudioCommand::ReinitializeOutput => {
+                self.output.reinitialize();
+                return ThreadControl::Continue;
+            }
+            command => command,
+        };
         let command = match self.sessions.handle_command(command, self.target_lufs) {
             SessionCommand::Handled => return ThreadControl::Continue,
             SessionCommand::SeekOutput(frame) => {

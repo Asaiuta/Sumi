@@ -104,9 +104,17 @@ impl AudioPlayer {
             match field {
                 SettingField::Volume => self.set_volume(desired.volume as f64),
                 SettingField::DeviceId => self.select_device(desired.device_id)?,
+                SettingField::RememberDeviceVolume | SettingField::DeviceVolumes => {}
+                SettingField::PauseOnDeviceSwitch => self
+                    .shared_state
+                    .output_runtime
+                    .pause_on_device_switch
+                    .store(desired.pause_on_device_switch, Ordering::Release),
                 SettingField::ExclusiveMode => self.set_exclusive_mode(desired.exclusive_mode),
                 SettingField::FadeEnabled | SettingField::FadeDurationMs => apply_fade = true,
-                SettingField::TransitionMode => apply_crossfade = true,
+                SettingField::TransitionMode | SettingField::CrossfadeDurationMs => {
+                    apply_crossfade = true
+                }
                 SettingField::EqType
                 | SettingField::EqBands
                 | SettingField::EqEnabled
@@ -169,6 +177,9 @@ impl AudioPlayer {
                 .configure(desired.fade_enabled, desired.fade_duration_ms);
         }
         if apply_crossfade {
+            self.shared_state
+                .crossfade_duration_ms
+                .store(u64::from(desired.crossfade_duration_ms), Ordering::Release);
             self.shared_state.crossfade_enabled.store(
                 desired.use_next_prefetch && desired.transition_mode == TransitionMode::Crossfade,
                 Ordering::Release,
@@ -255,6 +266,9 @@ mod tests {
             output_bits: 32,
             target_samplerate: Some(96_000),
             resample_quality: crate::config::ResampleQuality::UltraHigh,
+            transition_mode: TransitionMode::Crossfade,
+            crossfade_duration_ms: 1_500,
+            pause_on_device_switch: true,
             ..EngineSettings::default()
         };
 
@@ -290,6 +304,20 @@ mod tests {
         assert_eq!(
             player.shared_state().resample_quality(),
             crate::config::ResampleQuality::UltraHigh
+        );
+        assert_eq!(
+            player
+                .shared_state()
+                .crossfade_duration_ms
+                .load(Ordering::Acquire),
+            1_500
+        );
+        assert!(
+            player
+                .shared_state()
+                .output_runtime
+                .pause_on_device_switch
+                .load(Ordering::Acquire)
         );
     }
 

@@ -7,9 +7,14 @@ use super::{
 };
 use crate::runtime::FILE_ONLINE_SETTINGS;
 use crate::{
-    app_database::AppDatabase, audio_settings::AudioSettingsCoordinator, config::EngineSettings,
-    loudness_db::LoudnessDatabase, player::AudioPlayer, runtime::RuntimePaths,
-    settings::SharedSettingsManager, webdav::WebDavConfig,
+    app_database::AppDatabase,
+    audio_settings::AudioSettingsCoordinator,
+    config::{EngineSettings, EngineSettingsUpdate},
+    loudness_db::LoudnessDatabase,
+    player::AudioPlayer,
+    runtime::RuntimePaths,
+    settings::SharedSettingsManager,
+    webdav::WebDavConfig,
 };
 use parking_lot::Mutex;
 use std::sync::{Arc, atomic::AtomicU64};
@@ -190,6 +195,30 @@ pub(crate) fn create_state(
         library_watch: super::library_watch::WatchState::load(&runtime_paths.app_data_dir),
         runtime_paths: runtime_paths.clone(),
     });
+
+    let startup_audio = state.audio_settings.snapshot().desired;
+    if startup_audio.device_id.is_none() && startup_audio.remember_device_volume {
+        let default_key = AudioPlayer::list_devices()
+            .into_iter()
+            .find(|device| device.is_default)
+            .and_then(|device| device.stable_id);
+        if let Some(saved_volume) = default_key
+            .as_deref()
+            .and_then(|key| startup_audio.device_volumes.get(key).copied())
+            && saved_volume != startup_audio.volume
+            && let Err(error) = state.audio_settings.commit(
+                &state.player,
+                EngineSettingsUpdate {
+                    volume: Some(saved_volume),
+                    ..EngineSettingsUpdate::default()
+                },
+                None,
+                None,
+            )
+        {
+            log::warn!("Could not restore the default output's remembered volume: {error}");
+        }
+    }
 
     state
         .app_db

@@ -503,6 +503,8 @@ pub enum AudioCommand {
     Pause,
     Stop,
     StopForLoad,
+    /// Reopen the system-default output after an endpoint change.
+    ReinitializeOutput,
     Shutdown,
     Seek(f64),
     SetAbLoopRegion(Box<super::ab_loop::AbLoopRegionCommand>),
@@ -718,6 +720,7 @@ pub struct SharedState {
     pub(crate) settings_runtime: super::settings_runtime::RuntimeSettingsState,
     pub(crate) fade: super::fade::FadeControl,
     pub(crate) crossfade_enabled: AtomicBool,
+    pub(crate) crossfade_duration_ms: AtomicU64,
     pub prefer_default_output_config: AtomicBool,
     pub device_id: std::sync::atomic::AtomicI64,
     pub(super) volume_params: Arc<AtomicVolumeParams>,
@@ -803,6 +806,10 @@ mod tests;
 pub struct AudioDeviceInfo {
     pub id: usize,
     pub name: String,
+    /// Stable output identity for settings such as per-device volume memory.
+    /// Missing when the platform cannot identify this device unambiguously.
+    #[serde(skip_serializing)]
+    pub stable_id: Option<String>,
     pub is_default: bool,
     pub sample_rate: Option<u32>,
 }

@@ -205,6 +205,10 @@ pub(super) fn handle_audio_command<B: AudioCommandBackend>(
             log::error!("streaming windowed session install bypassed the audio runtime owner");
             AudioCommandFlow::Continue
         }
+        AudioCommand::ReinitializeOutput => {
+            log::error!("output reinitialization bypassed its audio-thread owner");
+            AudioCommandFlow::Continue
+        }
         AudioCommand::Play => backend.play(context.shared_state),
         AudioCommand::Pause => {
             context.shared_state.state.store(PlayerState::Paused);

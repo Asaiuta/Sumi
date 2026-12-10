@@ -18,7 +18,7 @@ use crate::player::output_stream::{
     activate_started_stream, build_fallback_output_stream, build_requested_output_stream,
     detect_output_bits, prepare_playback_output, refresh_cpal_output,
 };
-use crate::player::state::{AudioCommand, PlayerState, SharedState};
+use crate::player::state::{AudioCommand, EVENT_PLAYBACK_PAUSED, PlayerState, SharedState};
 #[cfg(windows)]
 use crate::player::wasapi_loop::{
     WasapiCommandBackend, WasapiPlaybackOutcome, handle_wasapi_exclusive,
@@ -98,6 +98,51 @@ impl OutputController {
         drop(self.exclusive_player.take());
         drop(self.stream.take());
         self.release_parked_streams();
+    }
+
+    /// Reopen a changed system-default endpoint without changing the user's
+    /// pause intent. Application policy is applied before submitting this command.
+    pub(super) fn reinitialize(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            pause_output_before_drop(&stream, "reinitializing the output endpoint");
+            drop(stream);
+        }
+        #[cfg(windows)]
+        drop(self.exclusive_player.take());
+        self.release_parked_streams();
+        self.shared_state.clear_active_output_stream();
+        if matches!(
+            self.shared_state.state.load(),
+            PlayerState::Playing | PlayerState::Paused
+        ) {
+            self.start();
+        }
+    }
+
+    fn pause_before_recovery(&self) {
+        let shared = &self.shared_state;
+        if !shared
+            .output_runtime
+            .pause_on_device_switch
+            .load(Ordering::Acquire)
+            || shared.state.load() != PlayerState::Playing
+        {
+            return;
+        }
+        if let Some(stream) = self.stream.as_ref() {
+            pause_output_before_drop(stream, "pausing before output recovery");
+        }
+        #[cfg(windows)]
+        if let Some(player) = self.exclusive_player.as_ref()
+            && let Err(error) = player.pause()
+        {
+            log::warn!("Failed to pause WASAPI output before recovery: {error}");
+        }
+        shared.state.store(PlayerState::Paused);
+        shared
+            .events
+            .event_flags
+            .fetch_or(EVENT_PLAYBACK_PAUSED, Ordering::Release);
     }
 
     pub(super) fn start(&mut self) {
@@ -286,6 +331,7 @@ impl OutputController {
                 "Audio output stalled; rebuilding endpoint (attempt {})",
                 self.watchdog.retries()
             );
+            self.pause_before_recovery();
             park_output_stream_for_recovery(&mut self.stream, &mut self.parked_streams, shared);
             #[cfg(windows)]
             drop(self.exclusive_player.take());

@@ -1,4 +1,5 @@
 //! Sole engine-event reader and playback side effects, independent of subscribers.
+use super::default_output_monitor::{self, DefaultOutputChange};
 use super::state_view::{capture_player_state, enrich_player_state};
 use super::{AppError, state::AppState};
 use super::{changes::Domain, messages::Event};
@@ -22,6 +23,23 @@ fn now_millis() -> u64 {
 }
 
 pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    spawn_engine_event_bridge_with_default_output_changes(
+        state,
+        Some(default_output_monitor::start()),
+    )
+}
+
+#[cfg(test)]
+fn spawn_engine_event_bridge_without_device_monitor(
+    state: &Arc<AppState>,
+) -> tokio::task::JoinHandle<()> {
+    spawn_engine_event_bridge_with_default_output_changes(state, None)
+}
+
+fn spawn_engine_event_bridge_with_default_output_changes(
+    state: &Arc<AppState>,
+    default_output_changes: Option<tokio::sync::mpsc::Receiver<DefaultOutputChange>>,
+) -> tokio::task::JoinHandle<()> {
     let weak_state = Arc::downgrade(state);
     let cancel = state.closing.clone();
     let shared_state = Arc::clone(&state.player_shared);
@@ -30,8 +48,10 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
         let mut timer = interval(Duration::from_millis(ENGINE_TICK_INTERVAL_MS));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut position_ticks = 0_u32;
+        let mut default_output_changes = default_output_changes;
+        let mut default_output_monitor_active = default_output_changes.is_some();
         loop {
-            tokio::select! {
+            let default_output_change = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
                 changed = settings_rx.changed() => {
@@ -43,8 +63,20 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
                     state.changes.publish_event( Event::SettingsChanged(Arc::new(snapshot)));
                     continue;
                 }
-                _ = timer.tick() => {}
-            }
+                _ = timer.tick() => None,
+                change = async {
+                    default_output_changes
+                        .as_mut()
+                        .expect("active default-output monitor has a receiver")
+                        .recv()
+                        .await
+                }, if default_output_monitor_active => {
+                    if change.is_none() {
+                        default_output_monitor_active = false;
+                    }
+                    change
+                }
+            };
             let Some(state) = weak_state.upgrade() else {
                 break;
             };
@@ -58,6 +90,9 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
             }
             if events != 0 {
                 handle_control_events(&data, &shared_state, events).await;
+            }
+            if let Some(change) = default_output_change {
+                handle_default_output_change(&data, change).await;
             }
             if matches!(
                 shared_state.state.load(),
@@ -76,6 +111,45 @@ pub(crate) fn spawn_engine_event_bridge(state: &Arc<AppState>) -> tokio::task::J
             }
         }
     })
+}
+
+async fn handle_default_output_change(data: &Arc<AppState>, change: DefaultOutputChange) {
+    let owned = Arc::clone(data);
+    match data.control.submit(move || {
+        let Some(plan) = owned.audio_settings.plan_default_output_change(
+            change.previous_stable_id.as_deref(),
+            change.current_stable_id.as_deref(),
+        ) else {
+            return Ok(());
+        };
+
+        if plan.pause_before_switch {
+            let mut player = owned.player.lock();
+            if let Err(error) = player.pause_for_output_switch(plan.pause_before_switch) {
+                log::warn!("Could not pause before following the default output: {error}");
+            }
+        }
+
+        if let Some(patch) = plan.volume_update
+            && let Err(error) = owned
+                .audio_settings
+                .commit(&owned.player, patch, None, None)
+        {
+            log::warn!("Could not update remembered output volume: {error}");
+        }
+
+        if let Err(error) = owned.player.lock().reinitialize_output() {
+            log::warn!("Could not queue default output reinitialization: {error}");
+        }
+        Ok::<(), AppError>(())
+    }) {
+        Ok(ticket) => {
+            if let Err(error) = ticket.result().await {
+                log::warn!("Default output change handling failed: {error}");
+            }
+        }
+        Err(error) => log::warn!("Could not schedule default output change: {error}"),
+    }
 }
 
 async fn handle_control_events(
@@ -382,7 +456,7 @@ mod tests {
         shared.state.store(crate::player::PlayerState::Playing);
         let mut revisions = state.changes.subscribe();
         assert_eq!(state.changes.event_receiver_count(), 0);
-        let bridge = spawn_engine_event_bridge(&state);
+        let bridge = spawn_engine_event_bridge_without_device_monitor(&state);
         let next = tokio::time::timeout(Duration::from_secs(3), revisions.changed())
             .await
             .unwrap()
@@ -390,11 +464,16 @@ mod tests {
         assert!(next.clock > revisions.initial.clock);
         assert_eq!(next.transport, revisions.initial.transport);
         let mut events = state.changes.subscribe_events();
-        let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(event, Event::Position { position, .. } if position.is_finite()));
+        let position = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(Event::Position { position, .. }) = events.recv().await {
+                    break position;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(position.is_finite());
         state.closing.cancel();
         bridge.await.unwrap();
         drop(events);
@@ -802,7 +881,7 @@ mod tests {
         shared.total_frames.store(48_000, Ordering::Release);
         shared.sample_rate.store(48_000, Ordering::Release);
         assert_eq!(state.changes.event_receiver_count(), 0);
-        let bridge = spawn_engine_event_bridge(&state);
+        let bridge = spawn_engine_event_bridge_without_device_monitor(&state);
         shared
             .events
             .event_flags

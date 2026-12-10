@@ -300,24 +300,53 @@ impl AudioPlayer {
     pub fn list_devices() -> Vec<AudioDeviceInfo> {
         log::info!("Listing audio devices...");
         let host = cpal::default_host();
-        let mut all_devices = Vec::new();
+        let host_name = host.id().name();
+        let mut device_records = Vec::new();
         let default_device = host.default_output_device();
         let default_name = default_device.as_ref().and_then(|d| d.name().ok());
 
-        if let Ok(devices) = host.output_devices() {
-            for (idx, device) in devices.enumerate() {
+        if let Ok(output_devices) = host.output_devices() {
+            for (idx, device) in output_devices.enumerate() {
                 if let Ok(name) = device.name() {
                     let config = device.default_output_config().ok();
                     let is_default = Some(&name) == default_name.as_ref();
-                    all_devices.push(AudioDeviceInfo {
-                        id: idx,
-                        name,
-                        is_default,
-                        sample_rate: config.map(|c| c.sample_rate().0),
-                    });
+                    device_records.push((idx, name, is_default, config.map(|c| c.sample_rate().0)));
                 }
             }
         }
+
+        let mut name_counts = std::collections::HashMap::new();
+        for (_, name, _, _) in &device_records {
+            *name_counts.entry(name.clone()).or_insert(0usize) += 1;
+        }
+        #[cfg(windows)]
+        let wasapi_ids = Self::wasapi_output_ids_by_name();
+
+        let all_devices: Vec<_> = device_records
+            .into_iter()
+            .map(|(id, name, is_default, sample_rate)| {
+                let unique_name = name_counts.get(&name) == Some(&1);
+                #[cfg(windows)]
+                let stable_id = if host_name.eq_ignore_ascii_case("WASAPI") {
+                    unique_name
+                        .then(|| wasapi_ids.get(&name).filter(|ids| ids.len() == 1))
+                        .flatten()
+                        .and_then(|ids| ids.first())
+                        .cloned()
+                } else {
+                    unique_name.then(|| format!("{host_name}::{name}"))
+                };
+                #[cfg(not(windows))]
+                let stable_id = unique_name.then(|| format!("{host_name}::{name}"));
+                AudioDeviceInfo {
+                    id,
+                    name,
+                    stable_id,
+                    is_default,
+                    sample_rate,
+                }
+            })
+            .collect();
 
         if all_devices.is_empty() {
             log::warn!("No audio output devices found!");
@@ -326,6 +355,33 @@ impl AudioPlayer {
         }
 
         all_devices
+    }
+
+    #[cfg(windows)]
+    fn wasapi_output_ids_by_name() -> std::collections::HashMap<String, Vec<String>> {
+        let mut devices_by_name = std::collections::HashMap::new();
+        if wasapi::initialize_mta().0 < 0 {
+            return devices_by_name;
+        }
+        if let Ok(enumerator) = wasapi::DeviceEnumerator::new()
+            && let Ok(devices) = enumerator.get_device_collection(&wasapi::Direction::Render)
+            && let Ok(count) = devices.get_nbr_devices()
+        {
+            for index in 0..count {
+                let Ok(device) = devices.get_device_at_index(index) else {
+                    continue;
+                };
+                let (Ok(name), Ok(id)) = (device.get_friendlyname(), device.get_id()) else {
+                    continue;
+                };
+                devices_by_name
+                    .entry(name)
+                    .or_insert_with(Vec::new)
+                    .push(id);
+            }
+        }
+        wasapi::deinitialize();
+        devices_by_name
     }
 
     pub fn select_device(&mut self, device_id: Option<usize>) -> Result<(), String> {
@@ -341,6 +397,19 @@ impl AudioPlayer {
             .device_id = device_id;
         log::info!("Device selected: {:?}", device_id);
         Ok(())
+    }
+
+    pub(crate) fn reinitialize_output(&self) -> Result<(), String> {
+        if !matches!(
+            self.shared_state.state.load(),
+            PlayerState::Playing | PlayerState::Paused
+        ) || self.shared_state.sample_rate.load(Ordering::Relaxed) == 0
+        {
+            return Ok(());
+        }
+        self.cmd_tx
+            .send(AudioCommand::ReinitializeOutput)
+            .map_err(|error| format!("Failed to queue output reinitialization: {error}"))
     }
 
     pub fn load(&mut self, path: &str) -> Result<(), String> {
@@ -648,6 +717,10 @@ impl AudioPlayer {
 
     pub fn pause(&mut self) -> Result<(), String> {
         self.fade_out_before_transport();
+        self.pause_immediately()
+    }
+
+    pub(crate) fn pause_immediately(&mut self) -> Result<(), String> {
         self.shared_state.state.store(PlayerState::Paused);
         self.shared_state
             .events
@@ -657,6 +730,13 @@ impl AudioPlayer {
             self.cmd_tx
                 .send(AudioCommand::Pause)
                 .map_err(|error| format!("Failed to send pause command: {error}"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pause_for_output_switch(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && self.get_state() == PlayerState::Playing {
+            self.pause_immediately()?;
         }
         Ok(())
     }

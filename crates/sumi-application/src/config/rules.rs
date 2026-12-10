@@ -19,6 +19,28 @@ pub(crate) fn validate_update(update: &EngineSettingsUpdate) -> Result<(), Strin
     {
         return Err("Volume must be between 0.0 and 1.0".to_string());
     }
+    if let Some(device_volumes) = update.device_volumes.as_ref() {
+        if device_volumes.len() > crate::config::MAX_REMEMBERED_DEVICE_VOLUMES {
+            return Err(format!(
+                "At most {} device volumes may be remembered",
+                crate::config::MAX_REMEMBERED_DEVICE_VOLUMES
+            ));
+        }
+        if device_volumes
+            .keys()
+            .any(|key| key.is_empty() || key.len() > crate::config::MAX_DEVICE_ID_BYTES)
+        {
+            return Err(format!(
+                "Device IDs must contain between 1 and {} bytes",
+                crate::config::MAX_DEVICE_ID_BYTES
+            ));
+        }
+        validate_numeric_values(
+            "Device volume",
+            device_volumes.values().map(|volume| f64::from(*volume)),
+            UNIT_INTERVAL,
+        )?;
+    }
     if let Some(eq_type) = update.eq_type.as_deref()
         && EqType::parse(eq_type).is_none()
     {
@@ -44,6 +66,16 @@ pub(crate) fn validate_update(update: &EngineSettingsUpdate) -> Result<(), Strin
         && !matches!(bits, 16 | 24 | 32)
     {
         return Err("Output bit depth must be 16, 24, or 32".to_string());
+    }
+    if let Some(duration) = update.crossfade_duration_ms
+        && !(crate::config::MIN_CROSSFADE_DURATION_MS..=crate::config::MAX_CROSSFADE_DURATION_MS)
+            .contains(&duration)
+    {
+        return Err(format!(
+            "Crossfade duration must be between {} and {} ms",
+            crate::config::MIN_CROSSFADE_DURATION_MS,
+            crate::config::MAX_CROSSFADE_DURATION_MS
+        ));
     }
     if update
         .fade_duration_ms

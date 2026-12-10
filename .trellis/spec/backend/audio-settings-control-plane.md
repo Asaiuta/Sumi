@@ -91,9 +91,31 @@ expiry, and commit.
   the player's exhaustive actuator match and explicit validation rules.
   Startup and live changes use that same dispatch. Only non-editable tuning
   parameters have startup-only initialization; there is no second hydration pass.
-  `fade_enabled`, `fade_duration_ms` and `transition_mode` use this live patch
-  path. The player publishes fade settings to the callback envelope and gates
+  `fade_enabled`, `fade_duration_ms`, `transition_mode` and
+  `crossfade_duration_ms` use this live patch path. The player publishes fade
+  settings and crossfade duration through callback-visible atomics, and gates
   crossfade admission on the transition mode and next-track preload preference.
+- `remember_device_volume`, `pause_on_device_switch` and the bounded
+  `device_volumes` map are also owned by `EngineSettings` and this coordinator.
+  Volume commits update the uniquely identified active output's entry; a
+  user-selected output switch commits the outgoing volume and restores the
+  destination entry in the same patch. While following the system default on
+  `default_output_monitor` owns Windows `IMMNotificationClient` render-console
+  notifications, endpoint re-enumeration, and the one-second polling fallback
+  used elsewhere or when its native watcher is unavailable. It publishes
+  normalized old/new endpoint identities; the engine event bridge submits the
+  resulting transition through the control lane. A pinned output ignores
+  default changes. Endpoint keys are stable platform IDs when available,
+  otherwise host plus a unique device name; ambiguous devices are not remembered.
+  The map is limited to 30 entries and 1024 UTF-8 bytes per key. Both policies
+  default off. Device-volume bookkeeping and pause intent are derived by the
+  single pure device-output transition policy shared by explicit selection and
+  followed-default changes. Both paths use `pause_for_output_switch`; explicit
+  selection retains its ordered settings/output request, while a system-default
+  change submits an explicit audio-thread reinitialization. The audio-thread
+  owner alone applies that pause policy to watchdog recovery. A successful
+  rebuild stays paused until the user resumes; with the policy off, output
+  recovery preserves active playback.
 - `AudioPlayer.config` is the player's configuration cache. Removed device,
   exclusive, dither and loudness mirror fields have no compatibility accessors.
   Output requests/receipts and DSP atomics retain their distinct delivery roles.
@@ -303,6 +325,13 @@ Settings mutations are admitted to the existing ordered control lane. The coordi
   production wrappers inside the allocation guard.
 - Decoder and output receipts, older-revision rejection, failure/retry, and
   monotonic subscription snapshots for preview/cancel/expiry/commit.
+- Device volume memory saves the outgoing endpoint and restores the incoming
+  default only while following the system default; a pinned endpoint ignores
+  default changes. Startup restores a remembered current-default volume.
+- Default endpoint changes submit output reinitialization to the audio-thread
+  owner; explicit selection keeps its settings request boundary. Both use the
+  shared pause decision. Watchdog recovery applies the same policy in its owner
+  thread and never resumes playback automatically.
 - `scripts/cargo.ps1 fmt --all -- --check`, application tests, and the desktop
   integration target after modifying this boundary.
 

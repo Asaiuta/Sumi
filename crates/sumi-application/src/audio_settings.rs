@@ -5,6 +5,8 @@
 //! Application services submit commands here instead of independently mutating
 //! the settings file and `AudioPlayer`.
 
+mod device_volume;
+
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,8 @@ use serde::Serialize;
 use crate::config::{EngineSettings, EngineSettingsUpdate, EqType, SettingField};
 use crate::player::AudioPlayer;
 use crate::settings::SharedSettingsManager;
+pub(crate) use device_volume::DefaultOutputChangePlan;
+use device_volume::{plan_default_output_change, prepare_output_update};
 
 const DEFAULT_PREVIEW_TTL: Duration = Duration::from_secs(10);
 const CLOSED_PREVIEW_TTL: Duration = Duration::from_secs(60);
@@ -236,6 +240,19 @@ impl AudioSettingsCoordinator {
         self.state.lock().snapshot()
     }
 
+    /// Build the durable volume/map patch for a system-default endpoint change.
+    /// `None` means the user pinned an output, device memory is disabled, or
+    /// the endpoint identity did not change. Output rebuilding is coordinated
+    /// separately by the audio-thread owner.
+    pub(crate) fn plan_default_output_change(
+        &self,
+        old_key: Option<&str>,
+        new_key: Option<&str>,
+    ) -> Option<DefaultOutputChangePlan> {
+        let current = self.state.lock().desired.clone();
+        plan_default_output_change(&current, old_key, new_key)
+    }
+
     pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<AudioSettingsSnapshot> {
         self.changes.subscribe()
     }
@@ -302,9 +319,8 @@ impl AudioSettingsCoordinator {
         }
         crate::config::rules::validate_update(&update)
             .map_err(AudioSettingsCommitError::Invalid)?;
-        let changed_fields = update.changed_fields();
-        let eq_configuration_changed = changed_fields.iter().any(|field| field.is_eq());
-        if changed_fields.is_empty() {
+        let explicit_fields = update.changed_fields();
+        if explicit_fields.is_empty() {
             return Err(AudioSettingsCommitError::Invalid(
                 "Audio settings patch must contain at least one field".to_string(),
             ));
@@ -316,7 +332,7 @@ impl AudioSettingsCoordinator {
         if let Some(base_revision) = base_revision {
             let state = self.state.lock();
             let current_revision = state.revision;
-            let conflicts: Vec<String> = changed_fields
+            let conflicts: Vec<String> = explicit_fields
                 .iter()
                 .filter(|field| {
                     state.field_revisions.get(*field).copied().unwrap_or(0) > base_revision
@@ -340,6 +356,21 @@ impl AudioSettingsCoordinator {
                 };
             }
         }
+
+        let current = self.state.lock().desired.clone();
+        let needs_device_enumeration = update.device_id.is_some()
+            || (current.remember_device_volume && update.volume.is_some())
+            || (update.remember_device_volume == Some(true) && !current.remember_device_volume);
+        let devices = if needs_device_enumeration {
+            AudioPlayer::list_devices()
+        } else {
+            Vec::new()
+        };
+        let output_transition = prepare_output_update(&current, &mut update, &devices);
+        crate::config::rules::validate_update(&update)
+            .map_err(AudioSettingsCommitError::Invalid)?;
+        let changed_fields = update.changed_fields();
+        let eq_configuration_changed = changed_fields.iter().any(|field| field.is_eq());
 
         // Disk IO is serialized by the control lane but must not hold either
         // the player or coordinator state lock.
@@ -390,13 +421,18 @@ impl AudioSettingsCoordinator {
         }
 
         // Apply the complete EQ winner exactly once below, after closing the committing overlay.
-        match player.apply_settings_fields(
-            changed_fields
-                .iter()
-                .copied()
-                .filter(|field| !field.is_eq()),
-            &desired,
-        ) {
+        let apply_result = player
+            .pause_for_output_switch(output_transition.pause_before_switch)
+            .and_then(|()| {
+                player.apply_settings_fields(
+                    changed_fields
+                        .iter()
+                        .copied()
+                        .filter(|field| !field.is_eq()),
+                    &desired,
+                )
+            });
+        match apply_result {
             Ok(()) => {
                 player.publish_settings_revision(
                     revision,
@@ -903,6 +939,7 @@ fn reapply_active_eq_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::AudioDeviceInfo;
     use crate::settings::SettingsManager;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -929,6 +966,12 @@ mod tests {
         let coordinator = AudioSettingsCoordinator::new(repository);
         let player = AudioPlayer::new(settings).expect("player");
         (path, coordinator, Mutex::new(player))
+    }
+
+    fn coordinator_for_settings(settings: EngineSettings) -> AudioSettingsCoordinator {
+        let path = unique_settings_path("device-volume-patch");
+        let repository = Arc::new(Mutex::new(SettingsManager::with_defaults(path, settings)));
+        AudioSettingsCoordinator::new(repository)
     }
 
     fn cleanup_settings_file(path: &std::path::Path) {
@@ -1638,5 +1681,188 @@ mod tests {
         assert!(!accepted);
         assert!((late.effective.volume - late.desired.volume).abs() < f32::EPSILON);
         cleanup_settings_file(&path);
+    }
+
+    fn device(id: usize, stable_id: Option<&str>, is_default: bool) -> AudioDeviceInfo {
+        AudioDeviceInfo {
+            id,
+            name: format!("Output {id}"),
+            stable_id: stable_id.map(str::to_owned),
+            is_default,
+            sample_rate: Some(48_000),
+        }
+    }
+
+    #[test]
+    fn remembered_volume_patch_tracks_the_active_stable_endpoint() {
+        let current = EngineSettings {
+            device_id: Some(0),
+            remember_device_volume: true,
+            volume: 0.7,
+            ..EngineSettings::default()
+        };
+        let mut update = EngineSettingsUpdate {
+            volume: Some(0.42),
+            ..Default::default()
+        };
+
+        let transition = prepare_output_update(
+            &current,
+            &mut update,
+            &[device(0, Some("endpoint-a"), true)],
+        );
+
+        assert!(!transition.pause_before_switch);
+        assert_eq!(update.device_volumes.unwrap()["endpoint-a"], 0.42);
+    }
+
+    #[test]
+    fn output_switch_saves_old_volume_and_restores_the_target_memory() {
+        let current = EngineSettings {
+            device_id: Some(0),
+            remember_device_volume: true,
+            volume: 0.2,
+            device_volumes: BTreeMap::from([("endpoint-b".into(), 0.8)]),
+            ..EngineSettings::default()
+        };
+        let mut update = EngineSettingsUpdate {
+            device_id: Some(Some(1)),
+            ..Default::default()
+        };
+
+        let transition = prepare_output_update(
+            &current,
+            &mut update,
+            &[
+                device(0, Some("endpoint-a"), true),
+                device(1, Some("endpoint-b"), false),
+            ],
+        );
+
+        let volumes = update.device_volumes.unwrap();
+        assert!(!transition.pause_before_switch);
+        assert_eq!(update.volume, Some(0.8));
+        assert_eq!(volumes["endpoint-a"], 0.2);
+        assert_eq!(volumes["endpoint-b"], 0.8);
+    }
+
+    #[test]
+    fn default_output_change_saves_outgoing_volume_and_restores_followed_endpoint() {
+        let settings = EngineSettings {
+            device_id: None,
+            remember_device_volume: true,
+            volume: 0.34,
+            device_volumes: BTreeMap::from([("endpoint-b".into(), 0.76)]),
+            ..EngineSettings::default()
+        };
+        let coordinator = coordinator_for_settings(settings);
+
+        let patch = coordinator
+            .plan_default_output_change(Some("endpoint-a"), Some("endpoint-b"))
+            .and_then(|plan| plan.volume_update)
+            .expect("a default endpoint change should produce a settings patch");
+
+        assert_eq!(patch.volume, Some(0.76));
+        let volumes = patch.device_volumes.unwrap();
+        assert_eq!(volumes["endpoint-a"], 0.34);
+        assert_eq!(volumes["endpoint-b"], 0.76);
+    }
+
+    #[test]
+    fn default_output_change_saves_old_volume_even_when_new_identity_is_ambiguous() {
+        let settings = EngineSettings {
+            device_id: None,
+            remember_device_volume: true,
+            volume: 0.41,
+            ..EngineSettings::default()
+        };
+        let coordinator = coordinator_for_settings(settings);
+
+        let patch = coordinator
+            .plan_default_output_change(Some("endpoint-a"), None)
+            .and_then(|plan| plan.volume_update)
+            .expect("the outgoing endpoint remains identifiable");
+
+        assert_eq!(patch.volume, Some(0.41));
+        assert_eq!(patch.device_volumes.unwrap()["endpoint-a"], 0.41);
+    }
+
+    #[test]
+    fn pinned_output_does_not_follow_system_default_changes() {
+        let settings = EngineSettings {
+            device_id: Some(2),
+            remember_device_volume: true,
+            ..EngineSettings::default()
+        };
+        let coordinator = coordinator_for_settings(settings);
+        assert!(
+            coordinator
+                .plan_default_output_change(Some("endpoint-a"), Some("endpoint-b"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn first_visit_keeps_current_volume_and_pause_only_applies_to_a_changed_endpoint() {
+        let current = EngineSettings {
+            device_id: Some(0),
+            remember_device_volume: true,
+            pause_on_device_switch: true,
+            volume: 0.36,
+            ..EngineSettings::default()
+        };
+        let devices = [
+            device(0, Some("endpoint-a"), true),
+            device(1, Some("endpoint-b"), false),
+        ];
+        let mut update = EngineSettingsUpdate {
+            device_id: Some(Some(1)),
+            ..Default::default()
+        };
+
+        let transition = prepare_output_update(&current, &mut update, &devices);
+        assert!(transition.changed);
+        assert!(transition.pause_before_switch);
+        let volumes = update.device_volumes.unwrap();
+        assert_eq!(update.volume, None);
+        assert_eq!(volumes["endpoint-a"], 0.36);
+        assert_eq!(volumes["endpoint-b"], 0.36);
+
+        let mut same_endpoint_update = EngineSettingsUpdate {
+            device_id: Some(Some(1)),
+            ..Default::default()
+        };
+        let same_endpoint = prepare_output_update(
+            &current,
+            &mut same_endpoint_update,
+            &[
+                device(0, Some("same-endpoint"), true),
+                device(1, Some("same-endpoint"), false),
+            ],
+        );
+        assert!(!same_endpoint.changed);
+        assert!(!same_endpoint.pause_before_switch);
+    }
+
+    #[test]
+    fn duplicate_names_without_stable_ids_are_not_used_for_volume_memory() {
+        let current = EngineSettings {
+            device_id: Some(0),
+            remember_device_volume: true,
+            volume: 0.4,
+            ..EngineSettings::default()
+        };
+        let mut update = EngineSettingsUpdate {
+            volume: Some(0.5),
+            ..Default::default()
+        };
+
+        prepare_output_update(
+            &current,
+            &mut update,
+            &[device(0, None, true), device(1, None, false)],
+        );
+
+        assert!(update.device_volumes.is_none());
     }
 }
