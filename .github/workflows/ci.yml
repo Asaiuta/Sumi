@@ -59,11 +59,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        # Serialize the Windows test harness; concurrent application tests can
-        # abort with STATUS_STACK_BUFFER_OVERRUN even at a worker count of two.
+        # Serialize both test threads and test executables. Windows application
+        # tests can abort under concurrency with stack-buffer/access violations.
         env:
           RUST_TEST_THREADS: 1
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --jobs=1
 
       - name: Build embedded desktop and verify Windows runtime
         run: ./scripts/build-desktop.ps1

@@ -10,15 +10,16 @@
 
 ### 全工作区
 
-Windows 上串行运行测试：`sumi-application` 全量测试进程在默认并发以及 2 线程时
-都曾以 `STATUS_STACK_BUFFER_OVERRUN` 异常退出，串行是当前验证过的运行方式。
-CI 使用相同设置。局部 PowerShell 进程可这样运行：
+Windows 上串行运行测试线程和测试可执行文件：`sumi-application` 全量测试进程在默认
+并发以及 2 线程时都曾以 `STATUS_STACK_BUFFER_OVERRUN` 异常退出；CI 即使设为单测试线程，
+仍有一次在执行测试可执行文件时以 `STATUS_ACCESS_VIOLATION` 退出。使用 `--jobs 1` 将 Cargo
+启动的测试可执行文件也串行化。局部 PowerShell 进程可这样运行：
 
 ```powershell
 $previousThreads = $env:RUST_TEST_THREADS
 try {
     $env:RUST_TEST_THREADS = '1'
-    pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
+    pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked --jobs=1
     if ($LASTEXITCODE -ne 0) { throw "Workspace tests failed: $LASTEXITCODE" }
 } finally {
     $env:RUST_TEST_THREADS = $previousThreads
