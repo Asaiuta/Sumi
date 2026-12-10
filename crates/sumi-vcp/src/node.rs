@@ -346,6 +346,10 @@ mod tests {
     };
 
     #[tokio::test]
+    #[expect(
+        clippy::result_large_err,
+        reason = "tungstenite requires its full handshake response as the callback error type"
+    )]
     async fn registers_allowed_commands_and_correlates_results_across_reconnect() -> Result<()> {
         time::timeout(Duration::from_secs(12), async {
             let listener = TcpListener::bind("127.0.0.1:0").await?;

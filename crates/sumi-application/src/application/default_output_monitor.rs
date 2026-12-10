@@ -149,9 +149,7 @@ fn output_change(
     native_default_change: bool,
 ) -> Option<DefaultOutputChange> {
     let previous = observed.replace(current.clone());
-    if current.name.is_none() {
-        return None;
-    }
+    current.name.as_ref()?;
     let changed = match previous.as_ref() {
         Some(previous) => previous.identity() != current.identity(),
         None => native_default_change,

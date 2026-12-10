@@ -685,12 +685,14 @@ impl LyricView {
                 if let Some(timed) = timed {
                     let (element, wake) = lyric_text::karaoke(
                         layout.karaoke.entry(key).or_default(),
-                        index,
-                        timed,
-                        estimate_end,
-                        frame.position,
-                        style,
-                        line_height,
+                        lyric_text::KaraokeFrame {
+                            index,
+                            line: timed,
+                            estimate_end,
+                            position: frame.position,
+                            style,
+                            line_height_ratio: line_height,
+                        },
                         window,
                     );
                     let animates =

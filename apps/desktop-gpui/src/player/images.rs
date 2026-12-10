@@ -199,7 +199,6 @@ impl Pipeline {
         if !keep_cover_visible {
             self.artwork.clear(cx);
             self.clear_cover_transition(cx);
-        } else {
         }
         if !keep_background || self.viewport.is_none() {
             self.clear_background(cx);

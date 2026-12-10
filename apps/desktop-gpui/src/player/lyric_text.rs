@@ -720,8 +720,10 @@ impl Geometry {
                     index,
                     placement,
                     style,
-                    ruby_size,
-                    ruby_offset,
+                    AnnotationMetrics {
+                        size: ruby_size,
+                        vertical_offset: ruby_offset,
+                    },
                     window,
                 );
             }
@@ -734,8 +736,10 @@ impl Geometry {
                     index,
                     placement,
                     style,
-                    style.size * 0.4,
-                    style.size * 0.7,
+                    AnnotationMetrics {
+                        size: style.size * 0.4,
+                        vertical_offset: style.size * 0.7,
+                    },
                     window,
                 );
             }
@@ -749,22 +753,27 @@ impl Geometry {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AnnotationMetrics {
+    size: f32,
+    vertical_offset: f32,
+}
+
 fn append_annotation(
     glyphs: &mut Vec<Glyph>,
     text: &str,
     word: usize,
     placement: WordPlacement,
     style: TextStyle,
-    annotation_size: f32,
-    vertical_offset: f32,
+    metrics: AnnotationMetrics,
     window: &Window,
 ) {
     if placement.width <= 1. || text.len() > MAX_DISPLAY_BYTES {
         return;
     }
     let mut annotation_style = style;
-    annotation_style.size = annotation_size;
-    annotation_style.width = MAX_DISPLAY_BYTES as f32 * annotation_size;
+    annotation_style.size = metrics.size;
+    annotation_style.width = MAX_DISPLAY_BYTES as f32 * metrics.size;
     annotation_style.wrap = &[];
     let Ok(shaped) = shape_for_draw(text, annotation_style, rgb(tokens::WHITE).into(), window)
     else {
@@ -791,7 +800,7 @@ fn append_annotation(
         };
         for glyph in &run.glyphs {
             let x = annotation_start + f32::from(glyph.position.x) * scale;
-            let y = placement.origin.y + px(vertical_offset) + glyph.position.y * scale;
+            let y = placement.origin.y + px(metrics.vertical_offset) + glyph.position.y * scale;
             glyphs.push(Glyph {
                 origin: point(px(x), y),
                 font: run.font_id,
@@ -801,7 +810,7 @@ fn append_annotation(
                 word: Some(word),
                 ramp_offset: annotation_start - x,
                 ramp_width: placement.width,
-                size: annotation_size * scale,
+                size: metrics.size * scale,
                 annotation: true,
             });
         }
@@ -815,6 +824,15 @@ type ShapedLines = Rc<[WrappedLine]>;
 #[derive(Default)]
 pub(super) struct PlainCache {
     entry: Option<(ShapedKey, ShapedLines)>,
+}
+
+pub(super) struct KaraokeFrame<'line, 'style> {
+    pub(super) index: usize,
+    pub(super) line: TimedText<'line>,
+    pub(super) estimate_end: Option<f64>,
+    pub(super) position: f64,
+    pub(super) style: TextStyle<'style>,
+    pub(super) line_height_ratio: f32,
 }
 
 pub(super) fn plain(
@@ -858,14 +876,17 @@ pub(super) fn plain(
 
 pub(super) fn karaoke(
     cache: &mut Cache,
-    index: usize,
-    line: TimedText<'_>,
-    estimate_end: Option<f64>,
-    position: f64,
-    style: TextStyle,
-    line_height_ratio: f32,
+    frame: KaraokeFrame<'_, '_>,
     window: &Window,
 ) -> (AnyElement, Wake) {
+    let KaraokeFrame {
+        index,
+        line,
+        estimate_end,
+        position,
+        style,
+        line_height_ratio,
+    } = frame;
     let key = (
         index,
         style.width,
