@@ -10,8 +10,19 @@
 
 ### 全工作区
 
+Windows 上将 Rust 测试线程限制为 2：默认高并发运行会使大型 `sumi-application`
+测试进程以 `STATUS_STACK_BUFFER_OVERRUN` 异常退出；两线程方式已验证整套 workspace。
+CI 使用相同设置。局部 PowerShell 进程可这样运行：
+
 ```powershell
-pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
+$previousThreads = $env:RUST_TEST_THREADS
+try {
+    $env:RUST_TEST_THREADS = '2'
+    pwsh -NoProfile -File scripts/cargo.ps1 test --workspace --locked
+    if ($LASTEXITCODE -ne 0) { throw "Workspace tests failed: $LASTEXITCODE" }
+} finally {
+    $env:RUST_TEST_THREADS = $previousThreads
+}
 ```
 
 这条命令已经包含 `sumi-application` 的数据库测试和桌面端的投影测试；同一轮全量回归不要再重复执行下面的定向命令。
