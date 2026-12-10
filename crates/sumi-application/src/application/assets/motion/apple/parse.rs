@@ -147,16 +147,16 @@ pub(super) fn media_parts(base: &Url, media: &[u8]) -> Result<Vec<Part>, AppErro
         {
             return Err(format_error());
         }
-        if let Some(map) = segment.map {
-            if current_map.as_ref() != Some(&map) {
-                // A codec/timeline change requires remuxing, outside a cached
-                // cover clip. Never concatenate incompatible initialization data.
-                if current_map.is_some() {
-                    return Err(format_error());
-                }
-                push_part(&mut parts, base, &map.uri, map.byte_range.as_ref())?;
-                current_map = Some(map);
+        if let Some(map) = segment.map
+            && current_map.as_ref() != Some(&map)
+        {
+            // A codec/timeline change requires remuxing, outside a cached
+            // cover clip. Never concatenate incompatible initialization data.
+            if current_map.is_some() {
+                return Err(format_error());
             }
+            push_part(&mut parts, base, &map.uri, map.byte_range.as_ref())?;
+            current_map = Some(map);
         }
         if current_map.is_none() {
             return Err(format_error());

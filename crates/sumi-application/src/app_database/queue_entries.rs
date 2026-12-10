@@ -78,9 +78,9 @@ fn resolve_queue_source_access_tx(
     }
 }
 
-fn queue_source_storage_fields<'a>(
-    access: &'a QueueSourceAccess,
-) -> QueueEntryResult<(Option<&'a str>, &'static str)> {
+fn queue_source_storage_fields(
+    access: &QueueSourceAccess,
+) -> QueueEntryResult<(Option<&str>, &'static str)> {
     match access {
         QueueSourceAccess::Public => Ok((None, "public")),
         QueueSourceAccess::WebDav { source_key } => Ok((Some(source_key), "webdav")),
