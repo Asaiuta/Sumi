@@ -23,7 +23,9 @@ pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
-pub use lyrics::{LyricAlignment, LyricBlendMode, LyricExclusion, LyricStyle};
+pub use lyrics::{
+    LyricAlignment, LyricBlendMode, LyricCjkTransform, LyricExclusion, LyricProcessing, LyricStyle,
+};
 pub use sumi_application::application::assets::LyricResolutionOptions;
 
 // Each persisted field declares its default and its consumer notification in one place.
@@ -90,6 +92,7 @@ preferences! {
     lyrics: LyricStyle = LyricStyle::default() => PlayerLyrics;
     lyric_exclusion: LyricExclusion = LyricExclusion::default() => LyricExclusion;
     lyric_resolution: LyricResolutionOptions = LyricResolutionOptions::default() => LyricResolution;
+    lyric_processing: LyricProcessing = LyricProcessing::default() => LyricProcessing;
     local_lyrics: LocalLyricLibrary = LocalLyricLibrary::default() => LyricLibrary;
     lyric_offsets: LyricOffsets = LyricOffsets::default() => Lyrics;
     fonts: fonts::FontPreferences = fonts::FontPreferences::default() => Fonts;
@@ -105,6 +108,7 @@ preferences! {
     close_action: CloseAction = CloseAction::default() => Passive;
     remember_close_choice: bool = false => Passive;
     system_media_controls: bool = true => Passive;
+    orpheus_protocol_enabled: bool = false => Passive;
     taskbar_progress: bool = true => Passive;
     taskbar_cover_preview: bool = true => Passive;
     sleep_timer_minutes: u16 = 30 => Passive;
@@ -356,6 +360,7 @@ mod preference_document_tests {
         for field in [
             "onboarding_completed",
             "show_playback_source",
+            "orpheus_protocol_enabled",
             "software_update",
             "sidebar_nav_groups",
         ] {

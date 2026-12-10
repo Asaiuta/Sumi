@@ -10,6 +10,7 @@ pub enum Scope {
     LyricLibrary,
     LyricExclusion,
     LyricResolution,
+    LyricProcessing,
     RouteMotion,
     TrackLayout,
     WindowHeader,
@@ -20,7 +21,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Sidebar,
         Self::Player,
         Self::DesktopLyrics,
@@ -28,6 +29,7 @@ impl Scope {
         Self::LyricLibrary,
         Self::LyricExclusion,
         Self::LyricResolution,
+        Self::LyricProcessing,
         Self::RouteMotion,
         Self::TrackLayout,
         Self::WindowHeader,
@@ -65,6 +67,7 @@ pub(super) enum Impact {
     LyricLibrary,
     LyricExclusion,
     LyricResolution,
+    LyricProcessing,
     RouteMotion,
     TrackLayout,
     SidebarLayout,
@@ -156,6 +159,7 @@ impl Changes {
             Impact::LyricLibrary => &[Scope::LyricLibrary],
             Impact::LyricExclusion => &[Scope::LyricExclusion],
             Impact::LyricResolution => &[Scope::LyricResolution],
+            Impact::LyricProcessing => &[Scope::LyricProcessing],
         };
         for scope in scopes {
             self.scopes[*scope as usize] = true;
@@ -263,6 +267,19 @@ mod tests {
         let changes = Changes::between(&original, &next);
         assert_scopes(changes.scopes, &[Scope::LyricResolution]);
         assert!(!changes.theme && !changes.refresh);
+
+        let mut next = original.clone();
+        next.lyric_resolution.source_preference =
+            sumi_application::application::assets::LyricSourcePreference::Qq;
+        let changes = Changes::between(&original, &next);
+        assert_scopes(changes.scopes, &[Scope::LyricResolution]);
+        assert!(!changes.theme && !changes.refresh);
+
+        let mut next = original.clone();
+        next.lyric_processing.detect_background = false;
+        let changes = Changes::between(&original, &next);
+        assert_scopes(changes.scopes, &[Scope::LyricProcessing]);
+        assert!(!changes.theme && !changes.refresh);
     }
 
     #[test]
@@ -294,7 +311,8 @@ mod tests {
     #[test]
     fn player_subviews_receive_only_their_preference_domains() {
         let original = Preferences::default();
-        let cases: &[(fn(&mut Preferences), &[Scope])] = &[
+        type ChangeCase = (fn(&mut Preferences), &'static [Scope]);
+        let cases: &[ChangeCase] = &[
             (
                 |p| p.spectrum_enabled = !p.spectrum_enabled,
                 &[Scope::Spectrum],

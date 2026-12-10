@@ -196,6 +196,9 @@ impl Client {
     pub fn configure_lyric_resolution(&self, options: &crate::preferences::LyricResolutionOptions) {
         self.reads.lyric_resolution_changed(options.clone());
     }
+    pub fn configure_lyric_processing(&self, options: crate::preferences::LyricProcessing) {
+        self.reads.lyric_processing_changed(options);
+    }
     pub fn refresh_lyrics(&self) {
         if let Err(error) = self.services.assets().refresh_local_lyrics() {
             log::warn!("Could not refresh local lyrics: {error}");

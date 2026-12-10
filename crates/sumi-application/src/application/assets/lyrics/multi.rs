@@ -15,6 +15,7 @@ use crate::{
     },
     track_metadata::ProviderTrackMetadata,
 };
+use futures_util::future::join_all;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,12 +73,34 @@ pub(super) async fn fetch(
     services: AppServices,
     key: OnlineLyricKey,
     selection: OnlineSelection,
+    baseline: Option<super::CurrentLyrics>,
     cancel: Cancellation,
 ) -> Result<FetchedLyrics, AppError> {
     let context = TrackContext::from(key);
     let cache_dir = services.state()?.runtime_paths.cache_dir.clone();
 
-    fetch_in_source_order(&selection.source_order, cancel, |source, cancel| {
+    let source_order = selection.ordered_sources(context.id.map(LyricProvider::for_track));
+    if selection.prefer_online && selection.source_preference == super::LyricSourcePreference::Auto
+    {
+        return fetch_in_parallel(
+            &source_order,
+            &selection.format_order,
+            baseline.as_ref(),
+            cancel,
+            |source, cancel| {
+                let services = services.clone();
+                let context = &context;
+                let selection = &selection;
+                let cache_dir = &cache_dir;
+                Box::pin(async move {
+                    fetch_source(&services, source, context, selection, cache_dir, cancel).await
+                })
+            },
+        )
+        .await;
+    }
+
+    fetch_in_source_order(&source_order, cancel, |source, cancel| {
         let services = services.clone();
         let context = &context;
         let selection = &selection;
@@ -108,6 +131,82 @@ async fn fetch_in_source_order<'a>(
         }
     }
     Err(last_error.unwrap_or_else(|| AppError::NotFound("No matching lyrics were found".into())))
+}
+
+async fn fetch_in_parallel<'a>(
+    source_order: &[LyricProvider],
+    format_order: &[OnlineLyricFormat],
+    baseline: Option<&super::CurrentLyrics>,
+    cancel: Cancellation,
+    mut fetch: impl FnMut(LyricProvider, Cancellation) -> SourceFetch<'a>,
+) -> Result<FetchedLyrics, AppError> {
+    let requests = source_order
+        .iter()
+        .copied()
+        .map(|source| fetch(source, cancel.clone()))
+        .collect::<Vec<_>>();
+    let results = join_all(requests).await;
+    let mut candidates = Vec::with_capacity(results.len());
+    let mut last_error = None;
+    for result in results {
+        match result {
+            Ok(Some(candidate)) if !candidate.lines.is_empty() => candidates.push(candidate),
+            Ok(_) => {}
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    match select_best_candidate(candidates, format_order, baseline) {
+        Some(candidate) => Ok(candidate),
+        None => Err(last_error
+            .unwrap_or_else(|| AppError::NotFound("No matching lyrics were found".into()))),
+    }
+}
+
+fn select_best_candidate(
+    candidates: Vec<FetchedLyrics>,
+    format_order: &[OnlineLyricFormat],
+    baseline: Option<&super::CurrentLyrics>,
+) -> Option<FetchedLyrics> {
+    let baseline_rank = baseline
+        .and_then(|baseline| baseline.format.online())
+        .map(|format| format.priority_in(format_order));
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            let rank = candidate_priority(candidate, format_order);
+            let Some(baseline) = baseline else {
+                return true;
+            };
+            let Some(baseline_rank) = baseline_rank else {
+                return false;
+            };
+            rank < baseline_rank
+                && super::matching::lyrics_match(&baseline.lyrics, &candidate.lines)
+        })
+        .min_by_key(|candidate| candidate_priority(candidate, format_order))
+}
+
+fn candidate_priority(candidate: &FetchedLyrics, format_order: &[OnlineLyricFormat]) -> usize {
+    let Some(format) = candidate.format else {
+        return usize::MAX;
+    };
+    let has_word_timing = candidate.lines.iter().any(|line| {
+        line.words.as_ref().is_some_and(|words| {
+            let mut timed_words = words.iter().filter(|word| word.end_time > word.start_time);
+            let Some(first) = timed_words.next() else {
+                return false;
+            };
+            timed_words.any(|word| word.start_time != first.start_time)
+        })
+    });
+    let ranked_format = if format != OnlineLyricFormat::Lrc && !has_word_timing {
+        OnlineLyricFormat::Lrc
+    } else {
+        format
+    };
+    ranked_format.priority_in(format_order)
 }
 
 struct ProviderLyrics {
@@ -963,6 +1062,95 @@ mod tests {
         );
     }
 
+    #[test]
+    fn smart_selection_filters_each_candidate_against_the_baseline_before_ranking() {
+        let matching_lyrics = || {
+            vec![
+                fixture_line("same first verse"),
+                fixture_line("same second verse"),
+                fixture_line("same final verse"),
+            ]
+        };
+        let baseline = super::super::CurrentLyrics {
+            format: crate::application::assets::LyricFormat::Lrc,
+            lyrics: matching_lyrics(),
+            source: Some("local".into()),
+        };
+        let candidates = vec![
+            FetchedLyrics {
+                lines: vec![
+                    fixture_line("different first verse"),
+                    fixture_line("different second verse"),
+                    fixture_line("different final verse"),
+                ],
+                format: Some(OnlineLyricFormat::Ttml),
+                source: Some("ncm:ttml".into()),
+                ..FetchedLyrics::default()
+            },
+            FetchedLyrics {
+                lines: word_timed_lines(matching_lyrics()),
+                format: Some(OnlineLyricFormat::Qrc),
+                source: Some("qq:qrc".into()),
+                ..FetchedLyrics::default()
+            },
+        ];
+
+        let selected = select_best_candidate(
+            candidates,
+            &[
+                OnlineLyricFormat::Ttml,
+                OnlineLyricFormat::Qrc,
+                OnlineLyricFormat::Lrc,
+            ],
+            Some(&baseline),
+        )
+        .unwrap();
+        assert_eq!(selected.source.as_deref(), Some("qq:qrc"));
+    }
+
+    #[tokio::test]
+    async fn smart_auto_source_fetch_starts_all_providers_before_selecting_best_format() {
+        use std::sync::Arc;
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let candidates = fetch_in_parallel(
+            &[LyricProvider::Ncm, LyricProvider::Qq, LyricProvider::Kugou],
+            &[
+                OnlineLyricFormat::Ttml,
+                OnlineLyricFormat::Qrc,
+                OnlineLyricFormat::Lrc,
+            ],
+            None,
+            Cancellation::default(),
+            {
+                let barrier = Arc::clone(&barrier);
+                move |provider, _| {
+                    let barrier = Arc::clone(&barrier);
+                    Box::pin(async move {
+                        barrier.wait().await;
+                        let (format, source) = match provider {
+                            LyricProvider::Ncm => (OnlineLyricFormat::Ttml, "ncm:ttml"),
+                            LyricProvider::Qq => (OnlineLyricFormat::Qrc, "qq:qrc"),
+                            LyricProvider::Kugou => (OnlineLyricFormat::Lrc, "kugou:lrc"),
+                        };
+                        Ok(Some(FetchedLyrics {
+                            lines: vec![fixture_line("parallel candidate")],
+                            format: Some(format),
+                            source: Some(source.into()),
+                            ..FetchedLyrics::default()
+                        }))
+                    })
+                }
+            },
+        );
+
+        let selected = tokio::time::timeout(Duration::from_secs(2), candidates)
+            .await
+            .expect("all source futures should make progress concurrently")
+            .unwrap();
+        assert_eq!(selected.source.as_deref(), Some("ncm:ttml"));
+    }
+
     #[tokio::test]
     async fn source_resolution_follows_configured_order_and_stops_on_first_match() {
         use std::sync::{Arc, Mutex};
@@ -1108,6 +1296,32 @@ mod tests {
             speaker: None,
             background: Vec::new(),
         }
+    }
+
+    fn word_timed_lines(mut lines: Vec<LyricLine>) -> Vec<LyricLine> {
+        for line in &mut lines {
+            let words = line.text.split_whitespace().collect::<Vec<_>>();
+            if words.len() < 2 {
+                continue;
+            }
+            line.words = Some(
+                words
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, text)| {
+                        let start_time = line.time + index as f64 * 0.05;
+                        crate::application::lyrics::LyricWord {
+                            text: text.to_owned(),
+                            start_time,
+                            end_time: start_time + 0.05,
+                            roman: None,
+                            ruby: None,
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        lines
     }
 
     fn test_cache_dir() -> std::path::PathBuf {

@@ -72,6 +72,93 @@ impl LyricBlendMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricCjkTransform {
+    #[default]
+    None,
+    S2t,
+    T2s,
+    S2tw,
+    Tw2s,
+    S2hk,
+    Hk2s,
+    S2twp,
+    Tw2sp,
+    T2tw,
+    Tw2t,
+    T2hk,
+    Hk2t,
+    Jp2t,
+    T2jp,
+}
+
+impl LyricCjkTransform {
+    pub const ALL: [Self; 15] = [
+        Self::None,
+        Self::S2t,
+        Self::T2s,
+        Self::S2tw,
+        Self::Tw2s,
+        Self::S2hk,
+        Self::Hk2s,
+        Self::S2twp,
+        Self::Tw2sp,
+        Self::T2tw,
+        Self::Tw2t,
+        Self::T2hk,
+        Self::Hk2t,
+        Self::Jp2t,
+        Self::T2jp,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|value| *value == self)
+            .unwrap_or(0)
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::None => "settings.cjk_transform_none",
+            Self::S2t => "settings.cjk_transform_s2t",
+            Self::T2s => "settings.cjk_transform_t2s",
+            Self::S2tw => "settings.cjk_transform_s2tw",
+            Self::Tw2s => "settings.cjk_transform_tw2s",
+            Self::S2hk => "settings.cjk_transform_s2hk",
+            Self::Hk2s => "settings.cjk_transform_hk2s",
+            Self::S2twp => "settings.cjk_transform_s2twp",
+            Self::Tw2sp => "settings.cjk_transform_tw2sp",
+            Self::T2tw => "settings.cjk_transform_t2tw",
+            Self::Tw2t => "settings.cjk_transform_tw2t",
+            Self::T2hk => "settings.cjk_transform_t2hk",
+            Self::Hk2t => "settings.cjk_transform_hk2t",
+            Self::Jp2t => "settings.cjk_transform_jp2t",
+            Self::T2jp => "settings.cjk_transform_t2jp",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricProcessing {
+    pub detect_background: bool,
+    pub cjk_transform: LyricCjkTransform,
+}
+
+impl Default for LyricProcessing {
+    fn default() -> Self {
+        Self {
+            detect_background: true,
+            cjk_transform: LyricCjkTransform::None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LyricStyle {
     pub adaptive_size: bool,

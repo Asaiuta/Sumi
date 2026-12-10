@@ -139,6 +139,7 @@ struct MetadataRequest {
     lyric_revision: u64,
     lyric_dirs: Arc<Vec<String>>,
     lyric_options: sumi_application::application::assets::LyricResolutionOptions,
+    lyric_processing: crate::preferences::LyricProcessing,
     lyric_filter: Arc<crate::lyric_content::Filter>,
 }
 impl MetadataRequest {
@@ -314,6 +315,18 @@ impl ReadService {
         self.clear_lyrics();
         drop(track);
         self.0.updates.publish(LYRICS);
+        let _ = self.0.lyrics_wake.try_send(());
+    }
+    pub fn lyric_processing_changed(&self, options: crate::preferences::LyricProcessing) {
+        let Ok(mut track) = self.0.track.lock() else {
+            return;
+        };
+        if self.stopped() || track.lyric_processing == options {
+            return;
+        }
+        track.lyric_processing = options;
+        track.invalidate_lyrics();
+        drop(track);
         let _ = self.0.lyrics_wake.try_send(());
     }
     pub fn lyrics_changed(&self, directories: Option<Vec<String>>) {
@@ -615,6 +628,7 @@ impl ReadService {
                 lyric_revision,
                 lyric_dirs,
                 lyric_options,
+                lyric_processing,
                 lyric_filter,
                 ..
             } = request;
@@ -636,6 +650,7 @@ impl ReadService {
                     &self.0.app,
                     lyric_dirs.as_ref().clone(),
                     lyric_options,
+                    lyric_processing,
                     control,
                     |value| {
                         let playback = self.0.state.snapshot().playback.clone();

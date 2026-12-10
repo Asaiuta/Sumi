@@ -40,6 +40,7 @@ pub(super) async fn fetch_lyrics(
     app: &AppServices,
     lyric_dirs: Vec<String>,
     options: LyricResolutionOptions,
+    processing: crate::preferences::LyricProcessing,
     control: LyricsRequestControl,
     mut publish: impl FnMut(Lyrics),
 ) -> Result<Lyrics> {
@@ -57,7 +58,7 @@ pub(super) async fn fetch_lyrics(
         if update.version > version {
             version = update.version;
             if let Some(value) = update.value {
-                match project_lyrics(value).await {
+                match project_lyrics(value, processing).await {
                     Ok(value) => publish(value),
                     Err(error) => {
                         control.cancel();
@@ -71,16 +72,20 @@ pub(super) async fn fetch_lyrics(
             break;
         }
     }
-    project_lyrics(ticket.result().await?).await
+    project_lyrics(ticket.result().await?, processing).await
 }
 
 async fn project_lyrics(
     value: sumi_application::application::assets::CurrentLyrics,
+    processing: crate::preferences::LyricProcessing,
 ) -> Result<Lyrics> {
-    tokio::task::spawn_blocking(move || prepare_lyrics(value)).await?
+    tokio::task::spawn_blocking(move || prepare_lyrics(value, processing)).await?
 }
 
-fn prepare_lyrics(value: sumi_application::application::assets::CurrentLyrics) -> Result<Lyrics> {
+fn prepare_lyrics(
+    value: sumi_application::application::assets::CurrentLyrics,
+    processing: crate::preferences::LyricProcessing,
+) -> Result<Lyrics> {
     let format = (!value.lyrics.is_empty()).then(|| value.format.label());
     let lines: Vec<_> = value
         .lyrics
@@ -110,8 +115,10 @@ fn prepare_lyrics(value: sumi_application::application::assets::CurrentLyrics) -
     if !validate_lyrics(&lines) {
         return Err(AppError::InvalidInput("Invalid lyric timing".into()).into());
     }
+    let lines = crate::lyric_content::prepare_with_options(lines, value.format, processing)
+        .map_err(AppError::Failed)?;
     Ok(Lyrics {
-        lines: Arc::new(crate::lyric_content::prepare(lines)),
+        lines: Arc::new(lines),
         format,
         source: value.source,
         ..Lyrics::default()

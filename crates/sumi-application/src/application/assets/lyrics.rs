@@ -1,5 +1,7 @@
 //! One current-track lyric pipeline for application clients.
-use super::{CurrentLyrics, CurrentLyricsRequest, LyricResolutionOptions, local};
+use super::{
+    CurrentLyrics, CurrentLyricsRequest, LyricResolutionOptions, LyricSourcePreference, local,
+};
 use crate::application::{
     AppError, AppServices,
     assets::LyricProvider,
@@ -16,6 +18,7 @@ use std::{
 
 mod cache;
 use cache::OnlineLyricKey;
+mod matching;
 mod multi;
 
 mod request;
@@ -86,7 +89,9 @@ impl CurrentTrack {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 struct OnlineSelection {
+    prefer_online: bool,
     source_order: Vec<LyricProvider>,
+    source_preference: LyricSourcePreference,
     format_order: Vec<OnlineLyricFormat>,
     amll_mirror: Option<String>,
 }
@@ -95,10 +100,22 @@ impl From<LyricResolutionOptions> for OnlineSelection {
     fn from(mut options: LyricResolutionOptions) -> Self {
         options.normalize();
         Self {
+            prefer_online: options.prefer_online,
             source_order: options.source_order,
+            source_preference: options.source_preference,
             format_order: options.format_order,
             amll_mirror: options.amll_enabled.then_some(options.amll_db_server),
         }
+    }
+}
+
+impl OnlineSelection {
+    pub(super) fn ordered_sources(
+        &self,
+        track_provider: Option<LyricProvider>,
+    ) -> Vec<LyricProvider> {
+        self.source_preference
+            .ordered_sources(&self.source_order, track_provider)
     }
 }
 
@@ -174,33 +191,6 @@ impl From<ResolvedNcmTrackLyrics> for FetchedLyrics {
             )),
         }
     }
-}
-
-fn lyrics_match(left: &[LyricLine], right: &[LyricLine]) -> bool {
-    fn normalized(lines: &[LyricLine]) -> Option<String> {
-        let mut text = String::new();
-        for line in lines {
-            for character in line.text.chars() {
-                if character.is_alphanumeric() {
-                    for folded in character.to_lowercase() {
-                        text.push(folded);
-                    }
-                }
-                if text.len() > 128 * 1024 {
-                    return None;
-                }
-            }
-        }
-        (!text.is_empty()).then_some(text)
-    }
-    let (Some(left), Some(right)) = (normalized(left), normalized(right)) else {
-        return false;
-    };
-    // Matching only a long common prefix lets truncated lyrics, or a different
-    // song with a shared intro, replace the current baseline. Punctuation,
-    // whitespace and timestamps are already excluded above, so require the
-    // complete normalized lyric text to match before an online format upgrade.
-    left == right
 }
 
 fn lyric_format_name(format: OnlineLyricFormat) -> &'static str {
@@ -510,7 +500,9 @@ pub(super) fn current_lyrics(
         input,
         control,
         true,
-        move |key, selection, cancel| multi::fetch(provider, key, selection, cancel),
+        move |key, selection, baseline, cancel| {
+            multi::fetch(provider, key, selection, baseline, cancel)
+        },
     )
 }
 
@@ -526,7 +518,7 @@ pub(super) fn current_local_lyrics(
         },
         LyricsRequestControl::default(),
         false,
-        |_, _, _| async { Ok(FetchedLyrics::default()) },
+        |_, _, _, _| async { Ok(FetchedLyrics::default()) },
     )
 }
 
@@ -538,7 +530,9 @@ fn resolve_with<F, Fut, Output>(
     fetch: F,
 ) -> Result<Ticket<CurrentLyrics>, AppError>
 where
-    F: FnOnce(OnlineLyricKey, OnlineSelection, Cancellation) -> Fut + Send + 'static,
+    F: FnOnce(OnlineLyricKey, OnlineSelection, Option<CurrentLyrics>, Cancellation) -> Fut
+        + Send
+        + 'static,
     Fut: Future<Output = Result<Output, AppError>> + Send + 'static,
     Output: Into<FetchedLyrics> + Send + 'static,
 {
@@ -583,7 +577,15 @@ where
                     .db_jobs
                     .spawn_blocking(move |closing| {
                         closing.check()?;
-                        prepare(&state, &track, &input, &snapshot, &selection, &cancel, allow_online)
+                        prepare(
+                            &state,
+                            &track,
+                            &input,
+                            &snapshot,
+                            &selection,
+                            &cancel,
+                            allow_online,
+                        )
                     })?
                     .result()
                     .await
@@ -635,7 +637,12 @@ where
                         _ = fetch_cancel.cancelled() => {
                             return fallback.ok_or(AppError::Cancelled);
                         },
-                        result = fetch(key.clone(), selection.clone(), fetch_cancel.clone()) => result.map(Into::into),
+                        result = fetch(
+                            key.clone(),
+                            selection.clone(),
+                            fallback.clone(),
+                            fetch_cancel.clone(),
+                        ) => result.map(Into::into),
                     };
                     cancel.check()?;
                     track.check(&owned)?;
@@ -659,18 +666,28 @@ where
                         return Ok(fallback.unwrap_or_default());
                     }
                     let matched_ncm_id = fetched.matched_ncm_id;
-                    let value = CurrentLyrics {
+                    let cache_value = CurrentLyrics {
                         format: fetched.format.map(Into::into).unwrap_or_default(),
                         lyrics: fetched.lines,
                         source: Some(fetched.source.unwrap_or_else(|| source.into())),
                     };
-                    cache_entry = Some((key, value.clone(), matched_ncm_id));
+                    cache_entry = Some((key, cache_value.clone(), matched_ncm_id));
+                    let mut value = cache_value;
                     if let Some(baseline) = fallback.as_ref() {
                         let is_upgrade = baseline_format.zip(fetched.format).is_some_and(
                             |(baseline_format, candidate_format)| {
-                                candidate_format.priority_in(&selection.format_order)
-                                    < baseline_format.priority_in(&selection.format_order)
-                                    && lyrics_match(&baseline.lyrics, &value.lyrics)
+                                if candidate_format.priority_in(&selection.format_order)
+                                    >= baseline_format.priority_in(&selection.format_order)
+                                {
+                                    return false;
+                                }
+                                let Some(offset) =
+                                    matching::lyric_time_offset(&baseline.lyrics, &value.lyrics)
+                                else {
+                                    return false;
+                                };
+                                matching::shift_lyrics(&mut value.lyrics, -offset);
+                                true
                             },
                         );
                         if !is_upgrade {

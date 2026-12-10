@@ -19,6 +19,32 @@ fn ncm_key(id: u64) -> OnlineLyricKey {
     }
 }
 
+fn word_timed_lines(mut lines: Vec<LyricLine>) -> Vec<LyricLine> {
+    for line in &mut lines {
+        let words = line.text.split_whitespace().collect::<Vec<_>>();
+        if words.len() < 2 {
+            continue;
+        }
+        line.words = Some(
+            words
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    let start_time = line.time + index as f64 * 0.05;
+                    crate::application::lyrics::LyricWord {
+                        text: text.to_owned(),
+                        start_time,
+                        end_time: start_time + 0.05,
+                        roman: None,
+                        ruby: None,
+                    }
+                })
+                .collect(),
+        );
+    }
+    lines
+}
+
 struct Fixture {
     owner: Option<AppRuntime>,
     app: AppServices,
@@ -73,7 +99,12 @@ impl Fixture {
     fn activate_lrc_with_exact_id_and_text(&self, text: &str) {
         let audio = self.directory.join("exact-local.flac");
         std::fs::write(&audio, b"metadata fixture").unwrap();
-        std::fs::write(audio.with_extension("lrc"), format!("[00:01.00]{text}")).unwrap();
+        let text = if text.starts_with('[') {
+            text.to_owned()
+        } else {
+            format!("[00:01.00]{text}")
+        };
+        std::fs::write(audio.with_extension("lrc"), text).unwrap();
         self.activate(audio.to_str().unwrap(), Some(42), None);
     }
 
@@ -112,7 +143,7 @@ impl Fixture {
             },
             control,
             true,
-            move |key, _, cancel| fetch(key, cancel),
+            move |key, _, _, cancel| fetch(key, cancel),
         )
         .unwrap()
     }
@@ -304,7 +335,8 @@ fn local_override_sidecar_and_remote_embedded_precede_provider_cache() {
 #[test]
 fn exact_id_online_yrc_upgrades_a_matching_local_lrc_baseline_when_enabled() {
     let f = Fixture::new();
-    f.activate_lrc_with_exact_id_and_text("matching lyric");
+    let lyrics = "[00:01.00]matching first verse\n[00:05.00]matching second verse\n[00:09.00]matching final verse";
+    f.activate_lrc_with_exact_id_and_text(lyrics);
     let options = LyricResolutionOptions {
         prefer_online: true,
         ..LyricResolutionOptions::default()
@@ -314,10 +346,10 @@ fn exact_id_online_yrc_upgrades_a_matching_local_lrc_baseline_when_enabled() {
         .read_with_options(
             LyricsRequestControl::default(),
             options,
-            |key, _| async move {
+            move |key, _| async move {
                 assert_eq!(key, ncm_key(42));
                 Ok(FetchedLyrics {
-                    lines: read_embedded_lyric_lines("[00:01.00]matching lyric"),
+                    lines: word_timed_lines(read_embedded_lyric_lines(lyrics)),
                     format: Some(OnlineLyricFormat::Yrc),
                     ..FetchedLyrics::default()
                 })
@@ -326,30 +358,68 @@ fn exact_id_online_yrc_upgrades_a_matching_local_lrc_baseline_when_enabled() {
         .blocking_result()
         .unwrap();
 
-    assert_eq!(result.lyrics[0].text, "matching lyric");
+    assert_eq!(result.lyrics[0].text, "matching first verse");
     assert_eq!(result.source.as_deref(), Some("ncm"));
+}
+
+#[test]
+fn online_upgrade_corrects_a_consistent_small_whole_lyric_time_shift() {
+    let f = Fixture::new();
+    let baseline = "[00:01.00]matching first verse\n[00:05.00]matching second verse\n[00:09.00]matching final verse";
+    let shifted = "[00:04.00]matching first verse\n[00:08.00]matching second verse\n[00:12.00]matching final verse";
+    f.activate_lrc_with_exact_id_and_text(baseline);
+
+    let result = f
+        .read_with_options(
+            LyricsRequestControl::default(),
+            LyricResolutionOptions::default(),
+            move |_, _| async move {
+                Ok(FetchedLyrics {
+                    lines: word_timed_lines(read_embedded_lyric_lines(shifted)),
+                    format: Some(OnlineLyricFormat::Yrc),
+                    ..FetchedLyrics::default()
+                })
+            },
+        )
+        .blocking_result()
+        .unwrap();
+
+    assert_eq!(result.source.as_deref(), Some("ncm"));
+    assert_eq!(
+        result
+            .lyrics
+            .iter()
+            .map(|line| line.time)
+            .collect::<Vec<_>>(),
+        vec![1.0, 5.0, 9.0]
+    );
 }
 
 #[test]
 fn lyric_upgrade_match_checks_the_entire_text_after_normalization() {
     let baseline = read_embedded_lyric_lines(
-        "[00:01.00]The city lights are fading softly, while we walk toward the river!\n[00:02.00]And watch the stars begin to shine.",
+        "[00:01.00]The city lights are fading softly, while we walk toward the river!\n[00:02.00]And watch the stars begin to shine.\n[00:03.00]The morning follows us home.",
     );
     let same_text_with_formatting = read_embedded_lyric_lines(
-        "[00:01.00] the city lights are fading softly while we walk toward the river\n[00:02.00]and watch the stars begin to shine",
+        "[00:01.00] the city lights are fading softly while we walk toward the river\n[00:02.00]and watch the stars begin to shine\n[00:03.00]the morning follows us home",
     );
     let different_ending = read_embedded_lyric_lines(
-        "[00:01.00]The city lights are fading softly, while we walk toward the river!\n[00:02.00]And watch the stars begin to fall.",
+        "[00:01.00]The city lights are fading softly, while we walk toward the river!\n[00:02.00]And watch the stars begin to shine.\n[00:03.00]The morning follows us away.",
     );
 
-    assert!(super::lyrics_match(&baseline, &same_text_with_formatting));
-    assert!(!super::lyrics_match(&baseline, &different_ending));
+    assert!(super::matching::lyrics_match(
+        &baseline,
+        &same_text_with_formatting
+    ));
+    assert!(!super::matching::lyrics_match(&baseline, &different_ending));
 }
 
 #[test]
 fn higher_priority_online_format_with_mismatched_text_preserves_local_baseline() {
     let f = Fixture::new();
-    f.activate_lrc_with_exact_id();
+    let baseline =
+        "[00:01.00]local first verse\n[00:05.00]local second verse\n[00:09.00]local final verse";
+    f.activate_lrc_with_exact_id_and_text(baseline);
     let options = LyricResolutionOptions {
         prefer_online: true,
         ..LyricResolutionOptions::default()
@@ -358,7 +428,9 @@ fn higher_priority_online_format_with_mismatched_text_preserves_local_baseline()
     let result = f
         .read_with_options(LyricsRequestControl::default(), options, |_, _| async {
             Ok(FetchedLyrics {
-                lines: read_embedded_lyric_lines("[00:01.00]different song"),
+                lines: word_timed_lines(read_embedded_lyric_lines(
+                    "[00:01.00]different first verse\n[00:05.00]different second verse\n[00:09.00]different final verse",
+                )),
                 format: Some(OnlineLyricFormat::Yrc),
                 ..FetchedLyrics::default()
             })
@@ -366,15 +438,15 @@ fn higher_priority_online_format_with_mismatched_text_preserves_local_baseline()
         .blocking_result()
         .unwrap();
 
-    assert_eq!(result.lyrics[0].text, "local baseline");
+    assert_eq!(result.lyrics[0].text, "local first verse");
     assert_eq!(result.source.as_deref(), Some("lrc"));
 }
 
 #[test]
 fn higher_priority_online_format_with_a_shared_prefix_and_changed_ending_is_rejected() {
     let f = Fixture::new();
-    let baseline = "The city lights are fading softly while we walk toward the river and watch the stars begin to shine";
-    let candidate = "The city lights are fading softly while we walk toward the river and watch the stars begin to fall";
+    let baseline = "[00:01.00]The city lights are fading softly while we walk toward the river\n[00:05.00]and watch the stars begin to shine\n[00:09.00]the morning follows us home";
+    let candidate = "[00:01.00]The city lights are fading softly while we walk toward the river\n[00:05.00]and watch the stars begin to shine\n[00:09.00]the morning follows us away";
     f.activate_lrc_with_exact_id_and_text(baseline);
     let options = LyricResolutionOptions {
         prefer_online: true,
@@ -387,7 +459,7 @@ fn higher_priority_online_format_with_a_shared_prefix_and_changed_ending_is_reje
             options,
             move |_, _| async move {
                 Ok(FetchedLyrics {
-                    lines: read_embedded_lyric_lines(&format!("[00:01.00]{candidate}")),
+                    lines: word_timed_lines(read_embedded_lyric_lines(candidate)),
                     format: Some(OnlineLyricFormat::Yrc),
                     ..FetchedLyrics::default()
                 })
@@ -396,7 +468,10 @@ fn higher_priority_online_format_with_a_shared_prefix_and_changed_ending_is_reje
         .blocking_result()
         .unwrap();
 
-    assert_eq!(result.lyrics[0].text, baseline);
+    assert_eq!(
+        result.lyrics[0].text,
+        "The city lights are fading softly while we walk toward the river"
+    );
     assert_eq!(result.source.as_deref(), Some("lrc"));
 }
 
@@ -499,7 +574,9 @@ fn lower_ranked_online_format_does_not_replace_a_local_baseline() {
     let result = f
         .read_with_options(LyricsRequestControl::default(), options, |_, _| async {
             Ok(FetchedLyrics {
-                lines: read_embedded_lyric_lines("[00:01.00]online YRC"),
+                lines: word_timed_lines(read_embedded_lyric_lines(
+                    "[00:01.00]online first verse\n[00:05.00]online second verse\n[00:09.00]online final verse",
+                )),
                 format: Some(OnlineLyricFormat::Yrc),
                 ..FetchedLyrics::default()
             })
@@ -769,10 +846,14 @@ fn independent_sources_survive_account_changes_during_local_preparation() {
     assert!(control.is_current());
 
     f.activate("https://media.example.test/cache.flac", Some(43), None);
+    let cache_options = LyricResolutionOptions {
+        prefer_online: false,
+        ..LyricResolutionOptions::default()
+    };
     cache::write(
         &state.runtime_paths.cache_dir,
         &ncm_key(43),
-        &OnlineSelection::from(LyricResolutionOptions::default()),
+        &OnlineSelection::from(cache_options),
         &CurrentLyrics {
             lyrics: read_embedded_lyric_lines("[00:01]cached"),
             source: Some("ncm:lrc".into()),
@@ -887,7 +968,7 @@ fn reusing_control_cannot_erase_a_pending_requests_account_dependency() {
         },
         control.clone(),
         true,
-        |_, _, _| async { panic!("a reused control must be rejected before dispatch") },
+        |_, _, _, _| async { panic!("a reused control must be rejected before dispatch") },
     );
     assert!(matches!(duplicate, Err(AppError::InvalidInput(_))));
     assert!(!control.is_current());
@@ -1086,7 +1167,7 @@ fn local_metadata_repository_override_replaces_embedded_and_refreshes() {
             },
             LyricsRequestControl::default(),
             true,
-            |_, _, _| async { panic!("local match must not call provider") },
+            |_, _, _, _| async { panic!("local match must not call provider") },
         )
         .unwrap()
         .blocking_result()
@@ -1131,7 +1212,7 @@ fn cold_repository_publishes_sidecar_during_scan_then_prefers_repository() {
         },
         control.clone(),
         true,
-        |_, _, _| async { panic!("local lyrics require no provider") },
+        |_, _, _, _| async { panic!("local lyrics require no provider") },
     )
     .unwrap();
     let baseline = wait_update(&control, 0);
@@ -1148,16 +1229,17 @@ fn cold_repository_publishes_sidecar_during_scan_then_prefers_repository() {
 #[test]
 fn same_ticket_publishes_baseline_before_held_upgrade_and_finishes_with_new_version() {
     let f = Fixture::new();
-    f.activate_lrc_with_exact_id_and_text("matching lyric");
+    let lyrics = "[00:01.00]matching first verse\n[00:05.00]matching second verse\n[00:09.00]matching final verse";
+    f.activate_lrc_with_exact_id_and_text(lyrics);
     let control = LyricsRequestControl::default();
     let (release, wait) = tokio::sync::oneshot::channel();
     let ticket = f.read_with_options(
         control.clone(),
         LyricResolutionOptions::default(),
-        |_, _| async {
+        move |_, _| async move {
             wait.await.unwrap();
             Ok(FetchedLyrics {
-                lines: read_embedded_lyric_lines("[00:01]matching lyric"),
+                lines: word_timed_lines(read_embedded_lyric_lines(lyrics)),
                 format: Some(OnlineLyricFormat::Yrc),
                 ..FetchedLyrics::default()
             })
@@ -1165,16 +1247,19 @@ fn same_ticket_publishes_baseline_before_held_upgrade_and_finishes_with_new_vers
     );
     let baseline = wait_update(&control, 0);
     assert!(!baseline.finished);
-    assert_eq!(baseline.value.unwrap().lyrics[0].text, "matching lyric");
+    assert_eq!(
+        baseline.value.unwrap().lyrics[0].text,
+        "matching first verse"
+    );
     release.send(()).unwrap();
     let result = ticket.blocking_result().unwrap();
-    assert_eq!(result.lyrics[0].text, "matching lyric");
+    assert_eq!(result.lyrics[0].text, "matching first verse");
     assert_eq!(result.source.as_deref(), Some("ncm"));
     let upgraded = wait_update(&control, baseline.version);
     assert!(upgraded.finished);
     assert!(upgraded.version > baseline.version);
     let update = upgraded.value.unwrap();
-    assert_eq!(update.lyrics[0].text, "matching lyric");
+    assert_eq!(update.lyrics[0].text, "matching first verse");
     assert_eq!(update.source.as_deref(), Some("ncm"));
 }
 

@@ -372,9 +372,58 @@ impl SettingsView {
             cx,
         );
         let resolution_dialog = self.lyric_resolution.clone();
+        let preference = cx
+            .global::<Preferences>()
+            .lyric_resolution
+            .source_preference;
+        let source_options =
+            sumi_application::application::assets::LyricSourcePreference::ALL.map(|mode| {
+                let key = match mode {
+                    sumi_application::application::assets::LyricSourcePreference::Auto => {
+                        "settings.lyric_source_preference_auto"
+                    }
+                    sumi_application::application::assets::LyricSourcePreference::Qq => {
+                        "settings.lyric_source_preference_qq"
+                    }
+                    sumi_application::application::assets::LyricSourcePreference::Kugou => {
+                        "settings.lyric_source_preference_kugou"
+                    }
+                    sumi_application::application::assets::LyricSourcePreference::Ncm => {
+                        "settings.lyric_source_preference_ncm"
+                    }
+                    sumi_application::application::assets::LyricSourcePreference::Track => {
+                        "settings.lyric_source_preference_track"
+                    }
+                };
+                crate::i18n::text(key).to_owned()
+            });
+        let lyric_source_preference = self.row(
+            settings::LYRIC_SOURCE_PREFERENCE,
+            move |_window, _cx| {
+                crate::select_field::SelectField::new(
+                    "lyric-source-preference",
+                    crate::i18n::text(settings::LYRIC_SOURCE_PREFERENCE.key),
+                    &source_options,
+                    preference.index(),
+                )
+                .scaled(self.scale)
+                .on_change(|index, _, cx| {
+                    if let Some(mode) =
+                        sumi_application::application::assets::LyricSourcePreference::from_index(
+                            index,
+                        )
+                    {
+                        preferences::change(cx, |p| p.lyric_resolution.source_preference = mode);
+                    }
+                })
+            },
+            cx,
+            window,
+        );
         let lyric_sources = self.section(
             "settings.group_sources",
             [
+                lyric_source_preference,
                 self.toggle(
                     "lyric-prefer-online",
                     settings::LYRIC_PREFER_ONLINE,
@@ -391,7 +440,6 @@ impl SettingsView {
                             crate::tr!("settings.configure"),
                             32.,
                         )
-                        .icon(crate::assets::Icon::Sort)
                         .scaled(self.scale)
                         .on_click({
                             let dialog = resolution_dialog.clone();
@@ -413,7 +461,6 @@ impl SettingsView {
                             crate::tr!("settings.configure"),
                             32.,
                         )
-                        .icon(crate::assets::Icon::ListChecks)
                         .scaled(self.scale)
                         .on_click({
                             let dialog = resolution_dialog.clone();
@@ -430,15 +477,45 @@ impl SettingsView {
             ],
             cx,
         );
-        let lyric_content = unavailable::section_with_keys(
+        let cjk_transform = cx.global::<Preferences>().lyric_processing.cjk_transform;
+        let cjk_options = crate::preferences::LyricCjkTransform::ALL
+            .map(|mode| crate::i18n::text(mode.label_key()).to_owned());
+        let lyric_content = self.section(
             "settings.group_lyric_content",
-            &[
-                "settings.option_lyric_source_preference",
-                "settings.option_prefer_plugin_lyric",
-                "settings.option_detect_background_lyrics",
-                "settings.option_cjk_transform",
+            [
+                self.toggle(
+                    "detect-background-lyrics",
+                    settings::DETECT_BACKGROUND_LYRICS,
+                    |p| p.lyric_processing.detect_background,
+                    |p, enabled| p.lyric_processing.detect_background = enabled,
+                    window,
+                    cx,
+                ),
+                self.row(
+                    settings::CJK_TRANSFORM,
+                    move |_window, _cx| {
+                        crate::select_field::SelectField::new(
+                            "lyric-cjk-transform",
+                            crate::i18n::text(settings::CJK_TRANSFORM.key),
+                            &cjk_options,
+                            cjk_transform.index(),
+                        )
+                        .scaled(self.scale)
+                        .on_change(|index, _, cx| {
+                            if let Some(mode) =
+                                crate::preferences::LyricCjkTransform::from_index(index)
+                            {
+                                preferences::change(cx, |p| {
+                                    p.lyric_processing.cjk_transform = mode
+                                });
+                            }
+                        })
+                    },
+                    cx,
+                    window,
+                ),
+                unavailable::row("settings.option_prefer_plugin_lyric"),
             ],
-            self,
             cx,
         );
         let lyric_exclude = self.section(
@@ -487,6 +564,11 @@ impl SettingsView {
 }
 
 describe_settings! {
+    LYRIC_SOURCE_PREFERENCE = Setting::text(
+        Category::Lyrics,
+        "settings.option_lyric_source_preference",
+        "settings.lyric_source_preference_help",
+    );
     LYRIC_PREFER_ONLINE = Setting::text(
         Category::Lyrics,
         "settings.option_smart_prefer_online",
@@ -501,6 +583,16 @@ describe_settings! {
         Category::Lyrics,
         "settings.option_lyric_format_order",
         "settings.lyric_format_order_help",
+    );
+    DETECT_BACKGROUND_LYRICS = Setting::text(
+        Category::Lyrics,
+        "settings.option_detect_background_lyrics",
+        "settings.detect_background_lyrics_help",
+    );
+    CJK_TRANSFORM = Setting::text(
+        Category::Lyrics,
+        "settings.option_cjk_transform",
+        "settings.cjk_transform_help",
     );
     ENABLE_EXCLUSION = Setting::text(Category::Lyrics, "settings.option_enable_exclude_lyrics", "settings.lyric_exclusion_help");
     EXCLUSION_RULES = Setting::text(Category::Lyrics, "settings.option_exclude_lyrics_rules", "settings.lyric_exclusion_rules_help");

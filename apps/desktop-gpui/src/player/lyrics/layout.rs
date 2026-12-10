@@ -248,6 +248,9 @@ impl<'a> Iterator for RowTextIter<'a> {
                 }
                 (false, 1) => {
                     self.phase = 2;
+                    if self.line.text.trim().is_empty() && !self.line.background.is_empty() {
+                        continue;
+                    }
                     return Some(RowText::Main(self.line));
                 }
                 (false, 2) => {
@@ -264,6 +267,9 @@ impl<'a> Iterator for RowTextIter<'a> {
                 }
                 (true, 0) => {
                     self.phase = 1;
+                    if self.line.text.trim().is_empty() && !self.line.background.is_empty() {
+                        continue;
+                    }
                     return Some(RowText::Main(self.line));
                 }
                 (true, 1) => {
@@ -621,6 +627,30 @@ mod tests {
         assert_eq!(top(0, 1), 25.);
         assert_eq!(top(0, 2), 35.);
         assert_eq!(top(1, 0), 47.);
+    }
+
+    #[test]
+    fn fully_parenthetical_background_line_does_not_emit_an_empty_main_row() {
+        let line = LyricLine {
+            time: 1.,
+            end_time: Some(5.),
+            text: String::new(),
+            translated: None,
+            roman: None,
+            words: Vec::new(),
+            speaker: None,
+            background: vec![LyricSubline {
+                time: 1.,
+                end_time: Some(5.),
+                text: "echo".into(),
+                speaker: None,
+                words: None,
+            }],
+        };
+        let parts = row_text(&line, LyricStyle::default())
+            .map(RowText::text)
+            .collect::<Vec<_>>();
+        assert_eq!(parts, ["echo"]);
     }
 
     #[test]

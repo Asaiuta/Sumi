@@ -55,6 +55,63 @@ impl LyricProvider {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricSourcePreference {
+    /// Follow the track's own provider, then the configured fallback order.
+    #[default]
+    Auto,
+    Ncm,
+    Qq,
+    Kugou,
+    /// Restrict online resolution to the provider that owns the track.
+    Track,
+}
+
+impl LyricSourcePreference {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Qq, Self::Kugou, Self::Ncm, Self::Track];
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|value| *value == self)
+            .unwrap_or(0)
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    pub fn ordered_sources(
+        self,
+        configured: &[LyricProvider],
+        track_provider: Option<LyricProvider>,
+    ) -> Vec<LyricProvider> {
+        let preferred = match self {
+            Self::Auto | Self::Track => track_provider,
+            Self::Ncm => Some(LyricProvider::Ncm),
+            Self::Qq => Some(LyricProvider::Qq),
+            Self::Kugou => Some(LyricProvider::Kugou),
+        };
+        if self == Self::Track {
+            return preferred.into_iter().collect();
+        }
+
+        let mut result = Vec::with_capacity(LyricProvider::ALL.len());
+        if let Some(preferred) = preferred {
+            result.push(preferred);
+        }
+        for provider in configured.iter().copied() {
+            if !result.contains(&provider) {
+                result.push(provider);
+            }
+        }
+        result
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LyricResolutionOptions {
@@ -65,6 +122,8 @@ pub struct LyricResolutionOptions {
     pub format_order: Vec<OnlineLyricFormat>,
     /// Providers tried in order when resolving a track or searching by metadata.
     pub source_order: Vec<LyricProvider>,
+    /// Preferred provider before the configurable fallback order.
+    pub source_preference: LyricSourcePreference,
     /// Enable the optional AMLL TTML database lookup.
     pub amll_enabled: bool,
     /// Empty selects the official AMLL API; otherwise `%s` is required and `%p` is optional.
@@ -77,6 +136,7 @@ impl Default for LyricResolutionOptions {
             prefer_online: true,
             format_order: OnlineLyricFormat::default_order(),
             source_order: LyricProvider::ALL.to_vec(),
+            source_preference: LyricSourcePreference::Auto,
             amll_enabled: false,
             amll_db_server: String::new(),
         }
@@ -332,6 +392,29 @@ enum PreparedCover {
 mod tests {
     use super::*;
     use crate::application::{AppOptions, AppRuntime};
+
+    #[test]
+    fn lyric_source_preference_orders_owner_before_fallbacks() {
+        let configured = [LyricProvider::Kugou, LyricProvider::Ncm, LyricProvider::Qq];
+        assert_eq!(
+            LyricSourcePreference::Auto.ordered_sources(&configured, Some(LyricProvider::Qq)),
+            [LyricProvider::Qq, LyricProvider::Kugou, LyricProvider::Ncm]
+        );
+        assert_eq!(
+            LyricSourcePreference::Ncm.ordered_sources(&configured, Some(LyricProvider::Qq)),
+            [LyricProvider::Ncm, LyricProvider::Kugou, LyricProvider::Qq]
+        );
+        assert_eq!(
+            LyricSourcePreference::Track.ordered_sources(&configured, Some(LyricProvider::Qq)),
+            [LyricProvider::Qq]
+        );
+        assert!(
+            LyricSourcePreference::Track
+                .ordered_sources(&configured, None)
+                .is_empty()
+        );
+    }
+
     #[test]
     fn amll_server_template_accepts_only_supported_placeholders() {
         let options = LyricResolutionOptions {
