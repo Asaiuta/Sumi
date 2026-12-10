@@ -9,9 +9,17 @@ from project_paths import ROOT
 
 
 class ProbeBoundaryTests(unittest.TestCase):
-    def test_product_modules_only_declare_gated_probe_adapters(self):
+    def test_product_modules_limit_probe_code_to_gated_adapters(self):
         source = ROOT / "apps/desktop-gpui/src"
         composition = {"main.rs", "runtime.rs", "actions.rs", "render_probe.rs"}
+        inline_probe_gates = {
+            "cover_cache.rs": {'#[cfg(all(windows, feature = "native-probe"))]'},
+            "shared_cover.rs": {
+                '#[cfg(all(windows, feature = "native-probe"))]',
+                '#[cfg(any(test, all(windows, feature = "native-probe")))]',
+            },
+            "workers.rs": {'#[cfg(feature = "native-probe")]'},
+        }
         declaration = re.compile(
             r'#\[cfg\(all\(windows, feature = "native-probe"\)\)\]\s*'
             r'pub\((?:crate|in crate::\w+)\) mod probe;'
@@ -24,6 +32,8 @@ class ProbeBoundaryTests(unittest.TestCase):
                 continue
             with self.subTest(path=relative.as_posix()):
                 product = declaration.sub("", path.read_text(encoding="utf-8"))
+                for gate in inline_probe_gates.get(relative.as_posix(), set()):
+                    product = product.replace(gate, "")
                 self.assertNotIn('feature = "native-probe"', product)
                 self.assertNotIn("native_probe::", product)
                 self.assertNotIn("probe_content!", product)

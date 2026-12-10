@@ -2,7 +2,7 @@
 use super::budget::{Budget, BudgetExceeded};
 use super::parsers::collapse_whitespace;
 use super::{LyricLine, LyricSubline, LyricWord};
-use quick_xml::{Reader, events::Event};
+use quick_xml::{Reader, XmlVersion, events::Event};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -56,7 +56,7 @@ pub(crate) fn metadata(text: &str) -> Result<Metadata, String> {
                 let attribute = attribute
                     .map_err(|error| format!("Could not read TTML metadata attribute: {error}"))?;
                 let decoded = attribute
-                    .decode_and_unescape_value(reader.decoder())
+                    .decoded_and_normalized_value(XmlVersion::Explicit1_0, reader.decoder())
                     .map_err(|error| {
                         format!("Could not decode TTML metadata attribute: {error}")
                     })?;
@@ -182,7 +182,7 @@ pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, P
                     let attribute = attribute
                         .map_err(|error| format!("Could not read TTML lyric attribute: {error}"))?;
                     let value = attribute
-                        .decode_and_unescape_value(reader.decoder())
+                        .decoded_and_normalized_value(XmlVersion::Explicit1_0, reader.decoder())
                         .map_err(|error| {
                             format!("Could not decode TTML lyric attribute: {error}")
                         })?;
@@ -239,12 +239,28 @@ pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, P
             }
             Event::Text(value) if paragraph.is_some() => {
                 let text = value
-                    .unescape()
-                    .map_err(|error| format!("Could not decode TTML lyric text: {error}"))?;
+                    .xml_content(XmlVersion::Explicit1_0)
+                    .map_err(|error| format!("Could not decode TTML lyric text: {error}"))?
+                    .into_owned();
                 budget.text(text.len())?;
                 stack
                     .last_mut()
                     .ok_or_else(|| "TTML lyric text has no containing element".to_string())?
+                    .text
+                    .push_str(&text);
+            }
+            Event::GeneralRef(reference) if paragraph.is_some() => {
+                let name = reference
+                    .decode()
+                    .map_err(|error| format!("Could not decode TTML entity reference: {error}"))?;
+                let reference = format!("&{name};");
+                let text = quick_xml::escape::unescape(&reference)
+                    .map_err(|error| format!("Could not unescape TTML entity reference: {error}"))?
+                    .into_owned();
+                budget.text(text.len())?;
+                stack
+                    .last_mut()
+                    .ok_or_else(|| "TTML entity reference has no containing element".to_string())?
                     .text
                     .push_str(&text);
             }
@@ -264,7 +280,7 @@ pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, P
                         .map_err(|error| format!("Could not read TTML agent attribute: {error}"))?;
                     if attribute.key.local_name().as_ref() == b"id" {
                         let value = attribute
-                            .decode_and_unescape_value(reader.decoder())
+                            .decoded_and_normalized_value(XmlVersion::Explicit1_0, reader.decoder())
                             .map_err(|error| format!("Could not decode TTML agent id: {error}"))?;
                         register_agent(&mut agent_ids, value.into_owned())?;
                     }

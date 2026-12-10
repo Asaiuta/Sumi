@@ -163,7 +163,7 @@ impl FixedInPlaceProcessor for GatedEqPreamp {}
 pub(super) enum PendingEq {
     Hold {
         epoch: u64,
-        kernel: Option<FFTConvolver>,
+        kernel: Box<Option<FFTConvolver>>,
     },
     Receipt {
         epoch: u64,
@@ -191,7 +191,7 @@ impl RegisteredConvolver {
         let Some(PendingEq::Hold { epoch, kernel }) = self.pending_eq.take() else {
             return Ok(());
         };
-        self.publish_eq(epoch, kernel)
+        self.publish_eq(epoch, *kernel)
     }
     pub(super) fn publish_eq(
         &mut self,

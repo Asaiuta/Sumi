@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit, KeyIvInit, block_padding::Pkcs7};
+use crypto_bigint::{
+    BoxedUint, Odd,
+    modular::{BoxedMontyForm, BoxedMontyParams},
+};
 use md5::{Digest, Md5};
 use rand::Rng;
-use rsa::{BigUint, RsaPublicKey, traits::PublicKeyParts};
+use rsa::{PublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
 use serde_json::Value;
 
 use crate::NcmApiError;
@@ -32,8 +36,6 @@ fn encrypt_weapi_with_secret(
     secret_key: &str,
 ) -> Result<HashMap<String, String>, NcmApiError> {
     use base64::Engine;
-    use rsa::pkcs8::DecodePublicKey;
-
     let plaintext = serde_json::to_vec(data)?;
     let first = aes_cbc_encrypt(&plaintext, PRESET_KEY)?;
     let first_base64 = base64::engine::general_purpose::STANDARD.encode(first);
@@ -42,7 +44,7 @@ fn encrypt_weapi_with_secret(
     let der = base64::engine::general_purpose::STANDARD
         .decode(PUBLIC_KEY_DER_B64)
         .map_err(|error| NcmApiError::Crypto(error.to_string()))?;
-    let public_key = RsaPublicKey::from_public_key_der(&der)
+    let public_key = PublicKey::from_public_key_der(&der)
         .map_err(|error| NcmApiError::Crypto(error.to_string()))?;
     let reversed_key = secret_key.chars().rev().collect::<String>();
     let encrypted_key = rsa_no_padding(reversed_key.as_bytes(), &public_key)?;
@@ -100,16 +102,53 @@ fn aes_ecb_encrypt(plaintext: &[u8], key: &[u8]) -> Result<Vec<u8>, NcmApiError>
     Ok(cipher.encrypt_padded_vec_mut::<Pkcs7>(plaintext))
 }
 
-fn rsa_no_padding(plaintext: &[u8], public_key: &RsaPublicKey) -> Result<Vec<u8>, NcmApiError> {
-    let modulus = public_key.n();
-    let message = BigUint::from_bytes_be(plaintext);
-    if &message >= modulus {
+pub(crate) fn rsa_modpow_no_padding(
+    plaintext: &[u8],
+    exponent: &[u8],
+    modulus: &[u8],
+) -> Result<Vec<u8>, NcmApiError> {
+    let bits = u32::try_from(
+        modulus
+            .len()
+            .checked_mul(8)
+            .ok_or_else(|| NcmApiError::Crypto("RSA modulus size overflowed".into()))?,
+    )
+    .map_err(|_| NcmApiError::Crypto("RSA modulus is too large".into()))?;
+    let modulus = BoxedUint::from_be_slice(modulus, bits)
+        .map_err(|error| NcmApiError::Crypto(error.to_string()))?;
+    let exponent = BoxedUint::from_be_slice(exponent, bits)
+        .map_err(|error| NcmApiError::Crypto(error.to_string()))?;
+    let message = BoxedUint::from_be_slice(plaintext, bits)
+        .map_err(|error| NcmApiError::Crypto(error.to_string()))?;
+    if message >= modulus {
         return Err(NcmApiError::Crypto(
             "WeAPI secret exceeded the RSA modulus".into(),
         ));
     }
-    let ciphertext = message.modpow(public_key.e(), modulus).to_bytes_be();
-    let width = modulus.bits().div_ceil(8);
+
+    let odd_modulus = Odd::new(modulus.clone())
+        .into_option()
+        .ok_or_else(|| NcmApiError::Crypto("RSA modulus must be odd".into()))?;
+    let params = BoxedMontyParams::new(odd_modulus);
+    let ciphertext = BoxedMontyForm::new(message, &params)
+        .pow(&exponent)
+        .retrieve()
+        .to_be_bytes_trimmed_vartime();
+    let width = bits.div_ceil(8) as usize;
+    if ciphertext.len() > width {
+        return Err(NcmApiError::Crypto(
+            "WeAPI RSA output exceeded the modulus width".into(),
+        ));
+    }
+    let mut output = vec![0; width - ciphertext.len()];
+    output.extend_from_slice(&ciphertext);
+    Ok(output)
+}
+
+fn rsa_no_padding(plaintext: &[u8], public_key: &PublicKey) -> Result<Vec<u8>, NcmApiError> {
+    let ciphertext =
+        rsa_modpow_no_padding(plaintext, &public_key.e_bytes(), &public_key.n_bytes())?;
+    let width = public_key.size();
     if ciphertext.len() > width {
         return Err(NcmApiError::Crypto(
             "WeAPI RSA output exceeded the modulus width".into(),
@@ -142,6 +181,15 @@ mod tests {
         let encrypted = encrypt_weapi(&serde_json::json!({"id":123})).unwrap();
         assert_eq!(encrypted["encSecKey"].len(), 256);
         assert!(!encrypted["params"].is_empty());
+    }
+
+    #[test]
+    fn rsa_modpow_matches_a_known_vector_and_keeps_modulus_width() {
+        // Textbook RSA: 65^17 mod 3233 = 2790 (0x0ae6).
+        assert_eq!(
+            rsa_modpow_no_padding(&[65], &[17], &[0x0c, 0xa1]).unwrap(),
+            [0x0a, 0xe6]
+        );
     }
 
     #[test]

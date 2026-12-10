@@ -290,7 +290,10 @@ impl LockfreeDspContext {
         publication.fir = fir;
         for (entry, kernel) in controls.iter_mut().zip(kernels) {
             entry.eq_gate.hold(epoch);
-            entry.pending_eq = Some(PendingEq::Hold { epoch, kernel });
+            entry.pending_eq = Some(PendingEq::Hold {
+                epoch,
+                kernel: Box::new(kernel),
+            });
         }
         Ok(())
     }

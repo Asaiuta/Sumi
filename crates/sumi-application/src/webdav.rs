@@ -335,7 +335,9 @@ fn parse_propfind_response_limited(
     entry_budget: usize,
 ) -> Result<WebDavListing, WebDavError> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    // Keep spaces around GeneralRef events; quick-xml splits text at references,
+    // so trimming each event would turn "A &amp; B" into "A&B".
+    reader.config_mut().trim_text(false);
 
     let mut entries: Vec<DavEntry> = Vec::new();
     let mut total_field_bytes = 0_usize;
@@ -388,14 +390,24 @@ fn parse_propfind_response_limited(
                 }
             }
             Ok(Event::Text(ref e)) => {
-                if depth == 0 && !e.is_empty() {
-                    return Err(WebDavError::Xml("Text outside WebDAV multistatus".into()));
-                }
-                if !in_response {
+                let text = e
+                    .xml_content(quick_xml::XmlVersion::Explicit1_0)
+                    .map_err(|error| WebDavError::Xml(error.to_string()))?;
+                if depth == 0 {
+                    if !text.trim().is_empty() {
+                        return Err(WebDavError::Xml("Text outside WebDAV multistatus".into()));
+                    }
                     buf.clear();
                     continue;
                 }
-                let text = e.unescape().map_err(|e| WebDavError::Xml(e.to_string()))?;
+                if !in_response
+                    || (text.trim().is_empty()
+                        && current_tag != "href"
+                        && current_tag != "displayname")
+                {
+                    buf.clear();
+                    continue;
+                }
                 total_field_bytes = total_field_bytes.saturating_add(text.len());
                 if text.len() > WEBDAV_FIELD_MAX_BYTES
                     || total_field_bytes > WEBDAV_TOTAL_FIELD_MAX_BYTES
@@ -405,14 +417,39 @@ fn parse_propfind_response_limited(
                     ));
                 }
                 match current_tag.as_str() {
-                    "href" => current_href = text.to_string(),
-                    "displayname" => current_name = text.to_string(),
+                    "href" => current_href.push_str(&text),
+                    "displayname" => current_name.push_str(&text),
                     "getcontentlength" => {
                         content_length = text.trim().parse().ok();
                     }
                     "getcontenttype" => {
-                        content_type = Some(text.to_string());
+                        content_type = Some(text.trim().to_string());
                     }
+                    _ => {}
+                }
+            }
+            Ok(Event::GeneralRef(reference)) => {
+                if !in_response {
+                    buf.clear();
+                    continue;
+                }
+                let name = reference
+                    .decode()
+                    .map_err(|error| WebDavError::Xml(error.to_string()))?;
+                let reference = format!("&{name};");
+                let text = quick_xml::escape::unescape(&reference)
+                    .map_err(|error| WebDavError::Xml(error.to_string()))?;
+                total_field_bytes = total_field_bytes.saturating_add(text.len());
+                if text.len() > WEBDAV_FIELD_MAX_BYTES
+                    || total_field_bytes > WEBDAV_TOTAL_FIELD_MAX_BYTES
+                {
+                    return Err(WebDavError::Xml(
+                        "WebDAV response exceeded field budget".into(),
+                    ));
+                }
+                match current_tag.as_str() {
+                    "href" => current_href.push_str(&text),
+                    "displayname" => current_name.push_str(&text),
                     _ => {}
                 }
             }
@@ -427,16 +464,17 @@ fn parse_propfind_response_limited(
                     let display_name = if current_name.is_empty() {
                         // Fall back to last path segment
                         current_href
+                            .trim()
                             .trim_end_matches('/')
                             .rsplit('/')
                             .next()
                             .unwrap_or(&current_href)
                             .to_string()
                     } else {
-                        current_name.clone()
+                        current_name.trim().to_string()
                     };
 
-                    match config.normalize_href(&current_href) {
+                    match config.normalize_href(current_href.trim()) {
                         Ok(_) if entries.len() == entry_budget => {
                             // Validate the rest of the bounded XML body before returning.
                             truncated = true;
@@ -753,6 +791,27 @@ mod tests {
             "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{long_href}</d:href></d:response></d:multistatus>"
         );
         assert!(parse_propfind_response_limited(&oversized_xml, &config, 10).is_err());
+    }
+
+    #[test]
+    fn propfind_parser_decodes_xml_entities_in_href_and_displayname() {
+        let config = WebDavConfig {
+            base_url: "https://nas.example.test/dav".to_string(),
+            username: None,
+            password: None,
+        };
+        let xml = r#"<d:multistatus xmlns:d="DAV:">
+            <d:response>
+                <d:href>/dav/song%20A&amp;B.flac</d:href>
+                <d:propstat><d:prop><d:displayname>A &amp; B &#x1F3B5;</d:displayname></d:prop></d:propstat>
+            </d:response>
+        </d:multistatus>"#;
+
+        let entries = parse_propfind_response(xml, &config).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].href, "/song%20A&B.flac");
+        assert_eq!(entries[0].display_name, "A & B 🎵");
     }
 
     #[test]

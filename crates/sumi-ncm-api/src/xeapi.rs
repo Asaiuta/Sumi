@@ -226,7 +226,7 @@ fn encrypt_session_envelope(
     let server_public_key = PublicKey::from(server_public_key);
 
     // Each request uses an ephemeral X25519 pair, so the shared envelope key is not reused.
-    let ephemeral_secret = StaticSecret::random_from_rng(OsRng);
+    let ephemeral_secret = StaticSecret::random();
     let ephemeral_public_key = PublicKey::from(&ephemeral_secret);
     let shared_secret = ephemeral_secret.diffie_hellman(&server_public_key);
     let aes_key = derive_x25519_aes_key(shared_secret.as_bytes(), ephemeral_public_key.as_bytes())?;

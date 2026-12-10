@@ -104,7 +104,7 @@ hex = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png"] }
 jwalk = { workspace = true }
 rand = { workspace = true }
-rusqlite = { workspace = true, features = ["bundled", "collation"] }
+rusqlite = { workspace = true, features = ["bundled", "collation", "fallible_uint"] }
 rustfft = "6.2"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

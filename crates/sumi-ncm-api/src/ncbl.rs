@@ -4,8 +4,8 @@
 //! with `NcmApiClient`.
 
 use crate::NcmScrobbleReport;
+use crate::crypto::rsa_modpow_no_padding;
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
-use rsa::BigUint;
 use serde_json::Value;
 
 const RSA_MODULUS_HEX: &str = "fd90bd466ff9bc8a3fec2fbcf263b90d5c564879fa5d7aab89b31c1d5cb4139d";
@@ -16,12 +16,10 @@ const MAX_FRAME_BYTES: usize = 0x8000;
 const MAX_ZSTD_BLOCK_BYTES: usize = 0x20000;
 
 pub(crate) fn wrap_key(key: &[u8; 32]) -> Result<[u8; 32], String> {
-    let modulus = BigUint::parse_bytes(RSA_MODULUS_HEX.as_bytes(), 16)
-        .ok_or_else(|| "invalid NCBL RSA modulus".to_owned())?;
-    let exponent = BigUint::from(RSA_EXPONENT);
-    let wrapped = BigUint::from_bytes_be(key)
-        .modpow(&exponent, &modulus)
-        .to_bytes_be();
+    let modulus = hex::decode(RSA_MODULUS_HEX)
+        .map_err(|error| format!("invalid NCBL RSA modulus: {error}"))?;
+    let wrapped = rsa_modpow_no_padding(key, &RSA_EXPONENT.to_be_bytes(), &modulus)
+        .map_err(|error| error.to_string())?;
     if wrapped.len() > 32 {
         return Err("NCBL wrapped key exceeded its wire size".into());
     }

@@ -59,10 +59,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        # Keep the Windows test harness bounded; the default worker count can
-        # abort the large application suite with STATUS_STACK_BUFFER_OVERRUN.
+        # Serialize the Windows test harness; concurrent application tests can
+        # abort with STATUS_STACK_BUFFER_OVERRUN even at a worker count of two.
         env:
-          RUST_TEST_THREADS: 2
+          RUST_TEST_THREADS: 1
         run: cargo test --workspace --locked
 
       - name: Build embedded desktop and verify Windows runtime
@@ -100,6 +100,9 @@ jobs:
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
 
