@@ -1,6 +1,9 @@
 use crate::service_config::{Configuration, EditMode, ServiceConfig};
 use anyhow::Result;
-use sumi_application::application::{AppServices, online::OnlineSettings as DomainSettings};
+use sumi_application::application::{
+    AppServices,
+    online::{NcmScrobbleMode, OnlineSettings as DomainSettings},
+};
 use sumi_application::stream_quality::QualityPreference;
 pub(super) type Values = DomainSettings;
 pub(super) type OnlineSettings = ServiceConfig<Values>;
@@ -9,6 +12,7 @@ pub(crate) enum Change {
     Quality(&'static str),
     Trial(bool),
     Scrobble(bool),
+    ScrobbleMode(NcmScrobbleMode),
     Cache(bool),
     CacheBudget(u64),
 }
@@ -46,6 +50,7 @@ impl Change {
             Self::Quality(value) => values.default_level = value.into(),
             Self::Trial(value) => values.allow_trial_playback = value,
             Self::Scrobble(value) => values.ncm_scrobble_enabled = value,
+            Self::ScrobbleMode(value) => values.ncm_scrobble_mode = value,
             Self::Cache(value) => values.cache_enabled = value,
             Self::CacheBudget(value) => values.cache_max_bytes = value,
         }

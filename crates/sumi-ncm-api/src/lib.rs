@@ -7,12 +7,15 @@ mod client;
 mod crypto;
 mod endpoints;
 mod error;
+mod ncbl;
 mod query;
+mod scrobble;
 mod xeapi;
 
 pub use client::{NcmApiClient, NcmApiResponse, NcmCrypto, NcmRequestOptions};
 pub use error::NcmApiError;
 pub use query::NcmQuery;
+pub use scrobble::{NcmScrobbleReport, NcmScrobbleResourceKind, NcmScrobbleSourceKind};
 
 /// Whether the input contains a signed-in NetEase session cookie.
 pub fn has_login_cookie(cookie: &str) -> bool {

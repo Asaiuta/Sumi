@@ -16,6 +16,7 @@ use std::{
     sync::{Arc, atomic::AtomicU64},
     time::{Duration, Instant},
 };
+use sumi_ncm_api::NcmScrobbleSourceKind;
 
 /// Application state shared across handlers
 /// NetEase Cloud Music integration state: upstream client, resolved-audio
@@ -114,9 +115,20 @@ impl NcmScrobbleState {
     }
 }
 
+#[derive(Clone)]
 pub struct NcmScrobbleSession {
     pub source_path: String,
     pub song_id: u64,
+    /// Account that owned the playback round when it started. A later login
+    /// must not receive a report for this round.
+    pub account_user_id: i64,
+    pub mode: super::online::NcmScrobbleMode,
+    pub started: bool,
+    pub duration_secs: u64,
+    pub bitrate: u32,
+    pub level: String,
+    pub source_id: u64,
+    pub source_type: NcmScrobbleSourceKind,
     pub accumulated: Duration,
     pub segment_started_at: Option<Instant>,
 }

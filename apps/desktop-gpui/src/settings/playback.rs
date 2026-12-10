@@ -1,6 +1,12 @@
 use super::*;
 use audio::Change;
-use sumi_application::config::{CROSSFADE_DURATION_MS, TransitionMode};
+use sumi_application::{
+    application::online::NcmScrobbleMode,
+    config::{
+        DEFAULT_CROSSFADE_DURATION_MS, MAX_CROSSFADE_DURATION_MS, MIN_CROSSFADE_DURATION_MS,
+        TransitionMode,
+    },
+};
 
 impl SettingsView {
     pub(super) fn playback(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Section> {
@@ -40,6 +46,12 @@ impl SettingsView {
                 v.fade_duration_ms
             });
         let prefetch = values.is_some_and(|v| v.use_next_prefetch);
+        let remember_device_volume = values.is_some_and(|v| v.remember_device_volume);
+        let pause_on_device_switch = values.is_some_and(|v| v.pause_on_device_switch);
+        let crossfade_duration_ms =
+            values.map_or(DEFAULT_CROSSFADE_DURATION_MS, |v| v.crossfade_duration_ms);
+        let crossfade_enabled =
+            values.is_some_and(|v| v.transition_mode == TransitionMode::Crossfade);
         let mut sections = Vec::new();
         if settings::SETTINGS_COULD_NOT_BE_UPDATED.is_available(self, cx) {
             let model = self.audio.clone();
@@ -261,57 +273,104 @@ impl SettingsView {
             ));
         }
         sections.push(self.section("settings.audio_source", sources, cx));
-        sections.push(self.section(
-            "settings.group_mix",
-            [
-                self.row(
-                    settings::TRANSITION_MODE,
-                    |_, _| {
-                        let modes = [TransitionMode::Off, TransitionMode::Crossfade];
-                        let selected = usize::from(
-                            values.is_some_and(|v| v.transition_mode == TransitionMode::Crossfade),
-                        );
-                        let options = [
-                            crate::tr!("settings.transition_off").to_owned(),
-                            crate::tf!(
-                                "settings.transition_crossfade",
-                                duration = CROSSFADE_DURATION_MS
-                            ),
-                        ];
-                        let model = self.audio.clone();
-                        crate::select_field::SelectField::new(
-                            "audio-transition-mode",
-                            crate::i18n::text(settings::TRANSITION_MODE.key),
-                            &options,
-                            selected,
-                        )
-                        .scaled(self.scale)
-                        .disabled(disabled)
-                        .on_change(move |index, _, cx| {
-                            if let Some(mode) = modes.get(index).copied() {
-                                model
-                                    .update(cx, |m, cx| m.change(Change::TransitionMode(mode), cx));
-                            }
-                        })
-                    },
-                    cx,
-                    window,
-                ),
-                unavailable::row("settings.option_automix_components"),
-                unavailable::row("settings.option_automix_crossfade_fallback"),
-                unavailable::row("settings.option_transition_preference"),
-            ],
+        let mut transition_rows = vec![self.row(
+            settings::TRANSITION_MODE,
+            move |_, _| {
+                let modes = [TransitionMode::Off, TransitionMode::Crossfade];
+                let selected = usize::from(
+                    values.is_some_and(|v| v.transition_mode == TransitionMode::Crossfade),
+                );
+                let options = [
+                    crate::tr!("settings.transition_off").to_owned(),
+                    crate::tf!(
+                        "settings.transition_crossfade",
+                        duration = crossfade_duration_ms
+                    ),
+                ];
+                let model = self.audio.clone();
+                crate::select_field::SelectField::new(
+                    "audio-transition-mode",
+                    crate::i18n::text(settings::TRANSITION_MODE.key),
+                    &options,
+                    selected,
+                )
+                .scaled(self.scale)
+                .disabled(disabled)
+                .on_change(move |index, _, cx| {
+                    if let Some(mode) = modes.get(index).copied() {
+                        model.update(cx, |m, cx| m.change(Change::TransitionMode(mode), cx));
+                    }
+                })
+            },
             cx,
-        ));
-        let scrobble = self
-            .section(
-                "settings.scrobble",
-                [
-                    self.scrobble_row(window, cx),
-                    unavailable::row("settings.option_netease_scrobble_mode"),
-                ],
+            window,
+        )];
+        if crossfade_enabled {
+            transition_rows.push(self.row(
+                settings::CROSSFADE_DURATION,
+                move |_window, _cx| {
+                    let mut durations = vec![
+                        MIN_CROSSFADE_DURATION_MS,
+                        250,
+                        DEFAULT_CROSSFADE_DURATION_MS,
+                        750,
+                        1_000,
+                        1_500,
+                        2_000,
+                        3_000,
+                        MAX_CROSSFADE_DURATION_MS,
+                    ];
+                    if !durations.contains(&crossfade_duration_ms) {
+                        durations.push(crossfade_duration_ms);
+                        durations.sort_unstable();
+                    }
+                    let options = durations
+                        .iter()
+                        .map(|duration| format!("{duration} ms"))
+                        .collect::<Vec<_>>();
+                    let selected = durations
+                        .iter()
+                        .position(|duration| *duration == crossfade_duration_ms)
+                        .unwrap_or(0);
+                    let changed_durations = durations.clone();
+                    let model = self.audio.clone();
+                    crate::select_field::SelectField::new(
+                        "audio-crossfade-duration",
+                        crate::i18n::text(settings::CROSSFADE_DURATION.key),
+                        &options,
+                        selected,
+                    )
+                    .scaled(self.scale)
+                    .disabled(disabled)
+                    .on_change(move |index, _, cx| {
+                        if let Some(duration) = changed_durations.get(index).copied() {
+                            model.update(cx, |model, cx| {
+                                model.change(Change::CrossfadeDurationMs(duration), cx)
+                            });
+                        }
+                    })
+                },
                 cx,
-            )
+                window,
+            ));
+        }
+        transition_rows.extend([
+            unavailable::row("settings.option_automix_components"),
+            unavailable::row("settings.option_automix_crossfade_fallback"),
+            unavailable::row("settings.option_transition_preference"),
+        ]);
+        sections.push(self.section("settings.group_mix", transition_rows, cx));
+        let mut scrobble_rows = vec![self.scrobble_row(window, cx)];
+        if self
+            .online
+            .read(cx)
+            .value()
+            .is_some_and(|online| online.ncm_scrobble_enabled)
+        {
+            scrobble_rows.push(self.scrobble_mode_row(window, cx));
+        }
+        let scrobble = self
+            .section("settings.scrobble", scrobble_rows, cx)
             .with_status(settings::NCM_SCROBBLE.status);
         sections.push(scrobble);
         let width = cx.global::<Preferences>().spectrum_bar_width as f32;
@@ -356,6 +415,8 @@ impl SettingsView {
         sections.push(spectrum);
         let model = self.audio.clone();
         let owner = cx.entity().downgrade();
+        let remember_model = self.audio.clone();
+        let pause_model = self.audio.clone();
         sections.push(self.section(
             "player.output_device",
             [
@@ -377,7 +438,27 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                unavailable::row("settings.option_remember_device_volume"),
+                self.row(
+                    settings::REMEMBER_DEVICE_VOLUME,
+                    move |window, cx| {
+                        crate::controls::toggle_scaled(
+                            "remember-device-volume",
+                            crate::i18n::text(settings::REMEMBER_DEVICE_VOLUME.key),
+                            remember_device_volume,
+                            self.scale,
+                            window,
+                            cx,
+                        )
+                        .disabled(disabled)
+                        .on_change(move |value, _, _, cx| {
+                            remember_model.update(cx, |m, cx| {
+                                m.change(Change::RememberDeviceVolume(value), cx)
+                            })
+                        })
+                    },
+                    cx,
+                    window,
+                ),
                 self.row(
                     settings::AUDIO_OUTPUT_MODE,
                     move |_window, _cx| {
@@ -412,7 +493,27 @@ impl SettingsView {
                     cx,
                     window,
                 ),
-                unavailable::row("settings.option_pause_on_device_switch"),
+                self.row(
+                    settings::PAUSE_ON_DEVICE_SWITCH,
+                    move |window, cx| {
+                        crate::controls::toggle_scaled(
+                            "pause-on-device-switch",
+                            crate::i18n::text(settings::PAUSE_ON_DEVICE_SWITCH.key),
+                            pause_on_device_switch,
+                            self.scale,
+                            window,
+                            cx,
+                        )
+                        .disabled(disabled)
+                        .on_change(move |value, _, _, cx| {
+                            pause_model.update(cx, |m, cx| {
+                                m.change(Change::PauseOnDeviceSwitch(value), cx)
+                            })
+                        })
+                    },
+                    cx,
+                    window,
+                ),
             ],
             cx,
         ));
@@ -439,6 +540,41 @@ impl SettingsView {
                 .when(disabled, |el| el.opacity(0.5))
                 .on_change(move |value, _, _, cx| {
                     model.update(cx, |m, cx| m.change(online::Change::Scrobble(value), cx))
+                })
+            },
+            cx,
+            window,
+        )
+    }
+
+    fn scrobble_mode_row(&self, window: &mut Window, cx: &mut Context<Self>) -> SettingRow {
+        let online = self.online.read(cx);
+        let disabled = online.disabled();
+        let mode = online
+            .value()
+            .map_or(NcmScrobbleMode::default(), |value| value.ncm_scrobble_mode);
+        let labels = [
+            crate::tr!("settings.ncm_scrobble_legacy").to_owned(),
+            crate::tr!("settings.ncm_scrobble_ncbl").to_owned(),
+        ];
+        let model = self.online.clone();
+        self.row(
+            settings::NCM_SCROBBLE_MODE,
+            move |_window, _cx| {
+                crate::select_field::SelectField::new(
+                    "ncm-scrobble-mode",
+                    crate::i18n::text(settings::NCM_SCROBBLE_MODE.key),
+                    &labels,
+                    mode.index(),
+                )
+                .scaled(self.scale)
+                .disabled(disabled)
+                .on_change(move |index, _, cx| {
+                    if let Some(mode) = NcmScrobbleMode::ALL.get(index).copied() {
+                        model.update(cx, |settings, cx| {
+                            settings.change(online::Change::ScrobbleMode(mode), cx)
+                        });
+                    }
                 })
             },
             cx,
@@ -550,6 +686,7 @@ describe_settings! {
     SEARCH_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_search_play_behavior", "settings.search_play_behavior_help");
     SONG_LIST_PLAY_BEHAVIOR = Setting::text(Category::Player, "settings.option_song_list_play_behavior", "settings.song_list_play_behavior_help");
     NCM_SCROBBLE = Setting::text(Category::Player, "settings.ncm_scrobble", "settings.ncm_scrobble_help").with_status(Status::Beta).in_group("settings.scrobble");
+    NCM_SCROBBLE_MODE = Setting::text(Category::Player, "settings.option_netease_scrobble_mode", "settings.netease_scrobble_mode_help").in_group("settings.scrobble");
 
     SETTINGS_COULD_NOT_BE_UPDATED = Setting::text(
         Category::Player,
@@ -576,6 +713,21 @@ describe_settings! {
         "settings.option_transition_mode",
         "settings.transition_mode_help",
     ).with_status(Status::Beta).in_group("settings.group_mix");
+    CROSSFADE_DURATION = Setting::text(
+        Category::Player,
+        "settings.option_crossfade_duration",
+        "settings.crossfade_duration_help",
+    ).in_group("settings.group_mix").when(crossfade_duration_available);
+    REMEMBER_DEVICE_VOLUME = Setting::text(
+        Category::Player,
+        "settings.option_remember_device_volume",
+        "settings.remember_device_volume_help",
+    );
+    PAUSE_ON_DEVICE_SWITCH = Setting::text(
+        Category::Player,
+        "settings.option_pause_on_device_switch",
+        "settings.pause_on_device_switch_help",
+    );
     ONLINE_AUDIO_QUALITY = Setting::text(
         Category::Player,
         "settings.online_audio_quality",
@@ -628,6 +780,12 @@ fn audio_failed(view: &SettingsView, cx: &App) -> bool {
 }
 fn online_failed(view: &SettingsView, cx: &App) -> bool {
     view.online.read(cx).error().is_some()
+}
+fn crossfade_duration_available(view: &SettingsView, cx: &App) -> bool {
+    view.audio
+        .read(cx)
+        .value()
+        .is_some_and(|audio| audio.snapshot.desired.transition_mode == TransitionMode::Crossfade)
 }
 fn applied_description(
     view: &SettingsView,

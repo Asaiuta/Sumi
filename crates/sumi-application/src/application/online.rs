@@ -7,6 +7,25 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NcmScrobbleMode {
+    #[default]
+    Legacy,
+    Ncbl,
+}
+
+impl NcmScrobbleMode {
+    pub const ALL: [Self; 2] = [Self::Legacy, Self::Ncbl];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Legacy => 0,
+            Self::Ncbl => 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OnlineSettings {
     /// Cache resolved NCM streams to disk for instant re-play.
@@ -20,6 +39,7 @@ pub struct OnlineSettings {
     /// unavailable.
     pub allow_trial_playback: bool,
     pub ncm_scrobble_enabled: bool,
+    pub ncm_scrobble_mode: NcmScrobbleMode,
     /// Quality tier used when a resolve request does not specify one.
     pub default_level: String,
 }
@@ -33,6 +53,7 @@ impl Default for OnlineSettings {
             quality_fallback_enabled: true,
             allow_trial_playback: false,
             ncm_scrobble_enabled: false,
+            ncm_scrobble_mode: NcmScrobbleMode::Legacy,
             default_level: "exhigh".to_string(),
         }
     }
@@ -166,6 +187,7 @@ mod tests {
         assert!(s.cache_enabled);
         assert!(s.quality_fallback_enabled);
         assert!(!s.allow_trial_playback);
+        assert_eq!(s.ncm_scrobble_mode, NcmScrobbleMode::Legacy);
         assert_eq!(s.default_level, "exhigh");
     }
 
@@ -216,6 +238,7 @@ mod tests {
 
         let next = OnlineSettings {
             allow_trial_playback: true,
+            ncm_scrobble_mode: NcmScrobbleMode::Ncbl,
             default_level: "lossless".into(),
             cache_enabled: false,
             ..Default::default()
@@ -240,6 +263,12 @@ mod tests {
             serde_json::from_value::<OnlineSettings>(document).unwrap(),
             current
         );
+        let mut missing_mode = serde_json::to_value(&current).unwrap();
+        missing_mode
+            .as_object_mut()
+            .unwrap()
+            .remove("ncm_scrobble_mode");
+        assert!(serde_json::from_value::<OnlineSettings>(missing_mode).is_err());
     }
 
     #[test]

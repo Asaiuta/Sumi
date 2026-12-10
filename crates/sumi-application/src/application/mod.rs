@@ -10,6 +10,8 @@ pub mod changes;
 pub mod cloud_upload;
 pub mod comments;
 pub mod control;
+pub(crate) mod default_output_monitor;
+pub(crate) mod device_watcher;
 pub mod diagnostics;
 pub(crate) mod downloaded_files;
 pub mod downloads;
@@ -125,6 +127,22 @@ mod ncm_error_tests {
         assert!(
             matches!(error, AppError::Upstream(message) if message.contains("code Some(-460)"))
         );
+    }
+
+    #[test]
+    fn special_platform_response_code_remains_an_application_upstream_error() {
+        let error = AppError::from(NcmApiError::Api {
+            http_status: 200,
+            api_code: Some(800),
+            message: "web-log submission rejected".into(),
+        });
+
+        assert!(matches!(
+            error,
+            AppError::Upstream(message)
+                if message.contains("code Some(800)")
+                    && message.contains("web-log submission rejected")
+        ));
     }
 
     #[test]

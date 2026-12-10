@@ -130,7 +130,11 @@ mod tests {
     fn current_backup_round_trips_all_settings() {
         let backup = Backup::capture(
             Preferences::default(),
-            EngineSettings::application_defaults(),
+            EngineSettings {
+                transition_mode: sumi_application::config::TransitionMode::Crossfade,
+                crossfade_duration_ms: 1_500,
+                ..EngineSettings::application_defaults()
+            },
             OnlineSettings::default(),
             vec!["search term".into()],
         )
@@ -143,6 +147,9 @@ mod tests {
             restored.domains["search_history"],
             serde_json::json!(["search term"])
         );
+        let (audio, _) = restored.service_settings().unwrap().values().unwrap();
+        assert_eq!(audio["transition_mode"], "crossfade");
+        assert_eq!(audio["crossfade_duration_ms"], 1_500);
     }
 
     #[test]
@@ -155,7 +162,7 @@ mod tests {
         )
         .unwrap();
         let document = serde_json::to_value(backup).unwrap();
-        for field in ["ncm_scrobble_enabled", "default_level"] {
+        for field in ["ncm_scrobble_enabled", "ncm_scrobble_mode", "default_level"] {
             let mut incomplete = document.clone();
             incomplete["online"].as_object_mut().unwrap().remove(field);
             assert!(

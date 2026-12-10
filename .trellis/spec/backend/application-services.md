@@ -211,10 +211,30 @@ projection remain database responsibilities.
 
 NCM scrobbling defaults off and is owned by playback lifecycle. It binds an audible listening
 session to the persisted NCM source identity, accumulates only active playback
-segments across pause/resume, and submits only after at least 30 seconds. It
-respects the scrobble setting, active account cookie and session generation;
-successful provider submission marks the source as scrobbled. Views do not run a
-wall-clock timer or call the provider directly.
+segments across pause/resume, and settles after positive rounded actual play time.
+It respects the scrobble setting, the account that owned the round and the session
+generation; successful settle submission marks the source as scrobbled. Views do
+not run a wall-clock timer or call the provider directly.
+
+The captured session fixes both the selected report mode (`legacy` web log or
+`ncbl` encrypted NCBL v3) and account identity. Legacy sends `startPlay` on the
+first audible segment and `play` on settle. NCBL v3 skips the start event and sends
+the settle record only, retrying each transient upload send up to three times
+with bounded backoff. A queued request rechecks that its captured user remains
+the active account before attaching the current cookie. NCBL posts separate `_plv`
+and `_pld` encrypted records through `sumi-ncm-api`; success means both upload
+acknowledgements named the submitted files, not that the service updated a
+listening count. PlaybackSnapshot does not currently retain per-track NCM fee
+metadata, so the NCBL payload reports `fee: 0`; full fee-field parity is pending.
+A report-mode change applies to the next captured playback session. Collection
+source IDs are included only when the captured NCM source page explicitly
+identifies a supported playlist, album, artist, or radio page; otherwise the
+track ID is reported as the source.
+The playback lifecycle projects captured session data into the typed
+`NcmScrobbleReport` at the API boundary. It owns account, mode, and elapsed-time
+decisions; `sumi-ncm-api` owns legacy log and NCBL protocol field names and
+serialization. Cookie remains an explicit transport input and is not part of
+the playback report.
 
 ### Local library catalog projection
 

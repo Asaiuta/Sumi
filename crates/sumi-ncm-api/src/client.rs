@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
+    future::Future,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rand::Rng;
@@ -15,15 +16,19 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::{
-    crypto,
+    NcmScrobbleReport, crypto,
     error::NcmApiError,
+    ncbl,
     xeapi::{self, XeapiPublicKey},
 };
 
 const WEB_DOMAIN: &str = "https://music.163.com";
+const WEB_LOG_DOMAIN: &str = "https://clientlogusf.music.163.com";
 const API_DOMAIN: &str = "https://interface.music.163.com";
 const EAPI_DOMAIN: &str = "https://interfacepc.music.163.com";
 const XEAPI_DOMAIN: &str = "https://interface3.music.163.com";
+const NCBL_LOG_URL: &str =
+    "https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true";
 const XEAPI_USER_AGENT: &str = "NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)";
 const WEAPI_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
 const EAPI_USER_AGENT: &str = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)";
@@ -100,6 +105,30 @@ impl NcmApiClient {
         data: Value,
         options: NcmRequestOptions,
     ) -> Result<NcmApiResponse, NcmApiError> {
+        self.request_with_web_log_domain(uri, data, options, false)
+            .await
+    }
+
+    /// Send a web API request to the dedicated feedback log host. NCM web-log
+    /// reports use the same WeAPI payload as other web endpoints, but Netease
+    /// routes this endpoint through a separate domain.
+    pub async fn request_web_log(
+        &self,
+        uri: &str,
+        data: Value,
+        options: NcmRequestOptions,
+    ) -> Result<NcmApiResponse, NcmApiError> {
+        self.request_with_web_log_domain(uri, data, options, true)
+            .await
+    }
+
+    async fn request_with_web_log_domain(
+        &self,
+        uri: &str,
+        data: Value,
+        options: NcmRequestOptions,
+        use_web_log_domain: bool,
+    ) -> Result<NcmApiResponse, NcmApiError> {
         let endpoint = api_endpoint(uri)?;
         let request_cookies = parse_cookie(options.cookie.as_deref().unwrap_or_default());
         let mut cookies = prepare_cookies(request_cookies, &self.device_id, &self.wnmcid, uri);
@@ -114,7 +143,12 @@ impl NcmApiClient {
                 insert_header(&mut headers, USER_AGENT.as_str(), WEAPI_USER_AGENT)?;
                 insert_header(&mut headers, REFERER.as_str(), WEB_DOMAIN)?;
                 insert_header(&mut headers, COOKIE.as_str(), &cookie_header(&cookies))?;
-                (format!("{WEB_DOMAIN}/weapi/{endpoint}"), form, None)
+                let domain = if use_web_log_domain {
+                    WEB_LOG_DOMAIN
+                } else {
+                    WEB_DOMAIN
+                };
+                (format!("{domain}/weapi/{endpoint}"), form, None)
             }
             NcmCrypto::Eapi => {
                 let header_fields = eapi_header_fields(&cookies);
@@ -240,7 +274,12 @@ impl NcmApiClient {
 
         let api_code = read_api_code(&body);
         let effective_code = api_code.unwrap_or(i64::from(http_status.as_u16()));
-        if !is_success_status(http_status, effective_code) {
+        let succeeded = if use_web_log_domain {
+            is_web_log_success(http_status, &body)
+        } else {
+            is_success_status(http_status, effective_code)
+        };
+        if !succeeded {
             let message = body
                 .get("msg")
                 .and_then(Value::as_str)
@@ -259,6 +298,110 @@ impl NcmApiClient {
             body,
             cookie: response_cookies,
         })
+    }
+
+    /// Submit a playback report through the manually selected NCBL v3 log
+    /// protocol. The upload acknowledgment means the encrypted log file was
+    /// accepted by the service; it does not prove that listen counts changed.
+    pub async fn scrobble_ncbl(
+        &self,
+        cookie: &str,
+        report: &NcmScrobbleReport,
+    ) -> Result<NcmApiResponse, NcmApiError> {
+        report.validate()?;
+        let report = report.normalized();
+        let request_cookies = parse_cookie(cookie);
+        let supplied_app_version = request_cookies.contains_key("appver");
+        let mut cookies = prepare_cookies(
+            request_cookies,
+            &self.device_id,
+            &self.wnmcid,
+            "/api/clientlog/encrypt/upload",
+        );
+        require_ncbl_login(&cookies)?;
+        if !supplied_app_version {
+            cookies.insert("appver".into(), "3.1.37".into());
+        }
+        cookies
+            .entry("versioncode".into())
+            .or_insert_with(|| "205354".into());
+        cookies.entry("JSESSIONID-WYYY".into()).or_default();
+        cookies.entry("clientSign".into()).or_default();
+        cookies.entry("mode".into()).or_default();
+
+        let timestamp = unix_timestamp_seconds().parse::<u64>().unwrap_or_default();
+        let channel = cookies
+            .get("channel")
+            .map(String::as_str)
+            .unwrap_or("netease");
+        let vip_type = cookies.get("vipType").map(String::as_str).unwrap_or("");
+        let (plv_body, pld_body) = ncbl::playback_records(timestamp, &report, channel, vip_type)
+            .map_err(NcmApiError::Crypto)?;
+        let meta = ncbl_meta(&cookies);
+        let plv_file = ncbl_file_name();
+        let pld_file = ncbl_file_name();
+        let plv_response = self
+            .upload_ncbl_file(&meta, &plv_body, &cookies, &plv_file)
+            .await?;
+        if !ncbl_upload_succeeded(&plv_response.0, &plv_response.1, &plv_file) {
+            return Err(ncbl_upload_error(&plv_response.0, &plv_response.1));
+        }
+        let pld_response = self
+            .upload_ncbl_file(&meta, &pld_body, &cookies, &pld_file)
+            .await?;
+        if !ncbl_upload_succeeded(&pld_response.0, &pld_response.1, &pld_file) {
+            return Err(ncbl_upload_error(&pld_response.0, &pld_response.1));
+        }
+        Ok(NcmApiResponse {
+            status: pld_response.0.as_u16() as i64,
+            body: pld_response.1,
+            cookie: Vec::new(),
+        })
+    }
+
+    async fn upload_ncbl_file(
+        &self,
+        meta: &Value,
+        body: &[u8],
+        cookies: &HashMap<String, String>,
+        file_name: &str,
+    ) -> Result<(StatusCode, Value), NcmApiError> {
+        let meta = serde_json::to_vec(meta)?;
+        let payload = ncbl::encrypt(&meta, body).map_err(NcmApiError::Crypto)?;
+        let boundary = format!("SumiNCBL{}", hex::encode(rand::random::<[u8; 16]>()));
+        let multipart = ncbl::multipart_body(&boundary, file_name, &payload);
+        let mut headers = HeaderMap::new();
+        insert_header(
+            &mut headers,
+            CONTENT_TYPE.as_str(),
+            &format!("multipart/form-data; boundary={boundary}"),
+        )?;
+        insert_header(&mut headers, REFERER.as_str(), WEB_DOMAIN)?;
+        insert_header(
+            &mut headers,
+            USER_AGENT.as_str(),
+            "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.1.29.205117",
+        )?;
+        insert_header(&mut headers, "Accept-Language", "zh-CN,zh;q=0.8")?;
+        insert_header(&mut headers, COOKIE.as_str(), &cookie_header(cookies))?;
+        let response = retry_ncbl_upload(|| {
+            self.http
+                .post(NCBL_LOG_URL)
+                .headers(headers.clone())
+                .timeout(Duration::from_secs(15))
+                .body(multipart.clone())
+                .send()
+        })
+        .await?;
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = read_bounded_response(response, MAX_RESPONSE_BYTES).await?;
+        let value = decode_json_response(NCBL_LOG_URL, status.as_u16(), content_type, &bytes)?;
+        Ok((status, value))
     }
 
     async fn xeapi_material(
@@ -574,6 +717,85 @@ fn eapi_header_fields(cookies: &HashMap<String, String>) -> Map<String, Value> {
     fields
 }
 
+fn ncbl_meta(cookies: &HashMap<String, String>) -> Value {
+    let value = |key: &str| cookies.get(key).map(String::as_str).unwrap_or_default();
+    let app_version = value("appver");
+    let app_version_code = value("versioncode");
+    json!({
+        "JSESSIONID-WYYY": value("JSESSIONID-WYYY"),
+        "MUSIC_U": value("MUSIC_U"),
+        "NMTID": value("NMTID"),
+        "WEVNSM": value("WEVNSM"),
+        "WNMCID": value("WNMCID"),
+        "__csrf": value("__csrf"),
+        "_iuqxldmzr_": "33",
+        "_ntes_nnid": value("_ntes_nnid"),
+        "_ntes_nuid": value("_ntes_nuid"),
+        "appver": format!("{app_version}.{app_version_code}"),
+        "channel": value("channel"),
+        "clientSign": value("clientSign"),
+        "deviceId": value("deviceId"),
+        "mode": value("mode"),
+        "ntes_kaola_ad": "1",
+        "os": value("os"),
+        "osver": value("osver")
+    })
+}
+
+fn require_ncbl_login(cookies: &HashMap<String, String>) -> Result<(), NcmApiError> {
+    if cookies.get("MUSIC_U").is_none_or(String::is_empty) {
+        return Err(NcmApiError::InvalidRequest(
+            "NCBL scrobbling requires a MUSIC_U session".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn ncbl_file_name() -> String {
+    let number = rand::thread_rng().gen_range(10_000..100_000);
+    let suffix = rand::random::<u32>().max(1);
+    format!("op_{number}_0_{suffix}")
+}
+
+fn ncbl_upload_succeeded(status: &StatusCode, body: &Value, file_name: &str) -> bool {
+    status.is_success()
+        && read_api_code(body) == Some(200)
+        && body
+            .get("data")
+            .and_then(|data| data.get("successfiles"))
+            .and_then(Value::as_array)
+            .is_some_and(|files| files.iter().any(|file| file.as_str() == Some(file_name)))
+}
+
+fn ncbl_upload_error(status: &StatusCode, body: &Value) -> NcmApiError {
+    let message = body
+        .get("msg")
+        .and_then(Value::as_str)
+        .or_else(|| body.get("message").and_then(Value::as_str))
+        .unwrap_or("NCBL log file was not accepted")
+        .to_owned();
+    NcmApiError::Api {
+        http_status: status.as_u16(),
+        api_code: read_api_code(body),
+        message,
+    }
+}
+
+async fn retry_ncbl_upload<T, E, F, Fut>(mut upload: F) -> Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    for attempt in 1_u64..=3 {
+        match upload().await {
+            Ok(response) => return Ok(response),
+            Err(error) if attempt == 3 => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(attempt * 200)).await,
+        }
+    }
+    unreachable!("the bounded NCBL retry loop always returns")
+}
+
 pub(crate) fn parse_cookie(cookie: &str) -> HashMap<String, String> {
     cookie
         .split(';')
@@ -666,6 +888,16 @@ fn is_success_status(http_status: StatusCode, api_code: i64) -> bool {
         || (readable_http_success(http_status) && api_code == i64::from(http_status.as_u16()))
 }
 
+/// SPlayer treats web-log reports as successful only for HTTP 200 plus an
+/// explicit API `code: 200` or NetEase's documented `data: "success"` body.
+/// The generic client intentionally accepts additional platform codes for
+/// endpoints where those codes represent usable responses.
+fn is_web_log_success(http_status: StatusCode, body: &Value) -> bool {
+    http_status == StatusCode::OK
+        && (read_api_code(body) == Some(200)
+            || body.get("data").and_then(Value::as_str) == Some("success"))
+}
+
 fn readable_http_success(status: StatusCode) -> bool {
     status.is_success()
 }
@@ -737,6 +969,84 @@ fn host_configuration() -> (&'static str, &'static str, &'static str, &'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ncbl_ack_requires_http_success_and_matching_file() {
+        let body = json!({"code": 200, "data": {"successfiles": ["accepted.bin"]}});
+        assert!(ncbl_upload_succeeded(
+            &StatusCode::OK,
+            &body,
+            "accepted.bin"
+        ));
+        assert!(!ncbl_upload_succeeded(
+            &StatusCode::OK,
+            &body,
+            "another.bin"
+        ));
+        assert!(!ncbl_upload_succeeded(
+            &StatusCode::BAD_GATEWAY,
+            &body,
+            "accepted.bin"
+        ));
+    }
+
+    #[test]
+    fn ncbl_requires_a_login_cookie_before_network_access() {
+        let error = require_ncbl_login(&HashMap::new()).unwrap_err();
+        assert!(matches!(error, NcmApiError::InvalidRequest(_)));
+    }
+
+    #[test]
+    fn ncbl_upload_retries_transient_send_errors_without_rebuilding_payload() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let attempts = std::sync::atomic::AtomicUsize::new(0);
+                let response = retry_ncbl_upload(|| {
+                    let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    async move {
+                        if attempt < 2 {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionRefused,
+                                "fixture connection failure",
+                            ))
+                        } else {
+                            Ok("accepted")
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+
+                assert_eq!(response, "accepted");
+                assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 3);
+            });
+    }
+
+    #[test]
+    fn web_log_accepts_only_explicit_success_responses() {
+        assert!(is_web_log_success(StatusCode::OK, &json!({"code": 200})));
+        assert!(is_web_log_success(
+            StatusCode::OK,
+            &json!({"code": 400, "data": "success"})
+        ));
+        for code in [201, 301, 302, 400, 502, 800, 801, 802, 803] {
+            assert!(
+                !is_web_log_success(StatusCode::OK, &json!({"code": code})),
+                "platform code {code} must not count as a web-log success"
+            );
+        }
+        assert!(!is_web_log_success(
+            StatusCode::OK,
+            &json!({"message": "ok"})
+        ));
+        assert!(!is_web_log_success(
+            StatusCode::ACCEPTED,
+            &json!({"code": 200})
+        ));
+    }
 
     #[test]
     fn bounded_response_accumulation_accepts_exact_budget_and_rejects_chunk_overrun() {

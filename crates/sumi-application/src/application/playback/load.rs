@@ -527,6 +527,7 @@ fn finish_queue_entry_playback_start(
         data,
         session_id,
         source_path,
+        &state_response,
         state_response.is_playing && !state_response.is_loading,
     );
     let payload = serde_json::json!({
@@ -625,6 +626,7 @@ fn load_resolved_media_source_for_playback(
                 data,
                 session_id,
                 &identity_path,
+                &state_response,
                 state_response.is_playing && !state_response.is_loading,
             );
             let payload = serde_json::json!({
