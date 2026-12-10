@@ -341,7 +341,32 @@ impl SettingsView {
                         window,
                         cx,
                     ),
-                    unavailable::row("settings.option_orpheus_protocol"),
+                    #[cfg(windows)]
+                    self.row(
+                        settings::ORPHEUS_PROTOCOL,
+                        |window, cx| {
+                            crate::controls::toggle_scaled(
+                                "orpheus-protocol",
+                                crate::i18n::text(settings::ORPHEUS_PROTOCOL.key),
+                                cx.global::<Preferences>().orpheus_protocol_enabled,
+                                self.scale,
+                                window,
+                                cx,
+                            )
+                            .on_change(|enabled, _, _, cx| {
+                                match crate::platform::set_orpheus_protocol_enabled(enabled) {
+                                    Ok(()) => preferences::change(cx, |p| {
+                                        p.orpheus_protocol_enabled = enabled
+                                    }),
+                                    Err(error) => {
+                                        crate::feedback::show(crate::i18n::error(&error), true, cx)
+                                    }
+                                }
+                            })
+                        },
+                        cx,
+                        window,
+                    ),
                     self.row(
                         settings::CLOSE_BUTTON_ACTION,
                         |_window, cx| {
@@ -490,6 +515,11 @@ describe_settings! {
         Category::General,
         "settings.taskbar_cover_preview",
         "settings.show_current_artwork_in_the_taskbar_hover_preview",
+    ).when(windows_only);
+    ORPHEUS_PROTOCOL = Setting::text(
+        Category::General,
+        "settings.option_orpheus_protocol",
+        "settings.orpheus_protocol_help",
     ).when(windows_only);
     CLOSE_BUTTON_ACTION = Setting::text(
         Category::General,

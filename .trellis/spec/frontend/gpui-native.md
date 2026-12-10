@@ -545,7 +545,10 @@ Settings categories share section headings and card styling. Use the common
 settings card surface for standard rows and custom cards, including About.
 Pages own their content, controls and layout. Use SPlayer-Next as the
 reference for product UI layout, controls, visual states and motion. Compare
-the actual reference behavior and the corresponding native surface.
+the actual reference behavior and the corresponding native surface, including
+secondary dialogs and their labels. Reuse shared controls and surfaces; add a
+feature-specific component only when no existing shared component can meet the
+required behavior or reference.
 
 During the current cleanup, retain the settings UI for capabilities that are not
 yet connected, including their entries and localized explanations. The owner
@@ -647,6 +650,15 @@ typed handles before HWND use; stale callbacks cannot affect replacements.
 Single-instance admission precedes audio/runtime. Canonical data identity names
 Local mutex/ready event/versioned mapping. Secondary validates PID/HWND, grants
 foreground only to that PID, sends bounded message and requires enqueue receipt.
+Orpheus activation parses a bounded URL into an `ActivationRequest` at process
+argument admission; the same request carries its validated URL to single-instance
+rendezvous and its typed intent to startup dispatch. A secondary instance passes
+the URL through synchronous `WM_COPYDATA`; the HWND owner independently parses
+and validates this cross-process input, then acknowledges only after enqueue.
+Windows registration and unregistration belong to the platform integration
+module. Supported song/play, album and playlist payloads become typed application
+actions. Unknown payload actions only wake the window. No URI text is interpreted
+as a shell command.
 Unready/stale/timeout is failure, not another runtime or success. Retain instance
 lease until joins. System close hides once native owner is ready, startup-close
 quits; custom close follows stored choice/dialog, Cancel saves nothing. Quit closes

@@ -59,6 +59,7 @@ mod online;
 mod online_likes;
 mod online_playback;
 mod online_track;
+mod orpheus_protocol;
 mod paged_list;
 mod paint_scale;
 mod palette;
@@ -127,6 +128,7 @@ struct Desktop {
     _lyric_library: Subscription,
     _lyric_exclusion: Subscription,
     _lyric_resolution: Subscription,
+    _lyric_processing: Subscription,
     _covers: Task<()>,
     focus: FocusHandle,
     _bounds: Subscription,
@@ -144,6 +146,7 @@ impl Desktop {
         client.configure_lyric_exclusion(&cx.global::<preferences::Preferences>().lyric_exclusion);
         client
             .configure_lyric_resolution(&cx.global::<preferences::Preferences>().lyric_resolution);
+        client.configure_lyric_processing(cx.global::<preferences::Preferences>().lyric_processing);
         let exclusion_client = client.clone();
         let lyric_exclusion =
             preferences::observe(preferences::Scope::LyricExclusion, cx, move |_, cx| {
@@ -156,6 +159,13 @@ impl Desktop {
             preferences::observe(preferences::Scope::LyricResolution, cx, move |_, cx| {
                 resolution_client.configure_lyric_resolution(
                     &cx.global::<preferences::Preferences>().lyric_resolution,
+                );
+            });
+        let processing_client = client.clone();
+        let lyric_processing =
+            preferences::observe(preferences::Scope::LyricProcessing, cx, move |_, cx| {
+                processing_client.configure_lyric_processing(
+                    cx.global::<preferences::Preferences>().lyric_processing,
                 );
             });
         let lyric_client = client.clone();
@@ -284,6 +294,7 @@ impl Desktop {
             _lyric_library: lyric_library,
             _lyric_exclusion: lyric_exclusion,
             _lyric_resolution: lyric_resolution,
+            _lyric_processing: lyric_processing,
             _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
             _preferences: preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
@@ -468,22 +479,35 @@ impl Render for Startup {
     }
 }
 fn run() -> anyhow::Result<()> {
+    let activation = orpheus_protocol::activation_argument(std::env::args_os().skip(1))?;
+    let activation_intent = activation
+        .as_ref()
+        .and_then(orpheus_protocol::ActivationRequest::intent);
     #[cfg(not(all(windows, feature = "native-probe")))]
     anyhow::ensure!(
-        std::env::args_os().len() == 1,
+        activation.is_some() || std::env::args_os().len() == 1,
         "This desktop build does not accept measurement arguments"
     );
     #[cfg(all(windows, feature = "native-probe"))]
-    let activate = !native_probe::arguments()?.no_activate;
+    let activate = if activation.is_some() {
+        true
+    } else {
+        !native_probe::arguments()?.no_activate
+    };
     #[cfg(not(all(windows, feature = "native-probe")))]
     let activate = true;
     let data_directory = runtime::data_directory()?;
-    let Some(instance) = platform::instance::Instance::acquire(&data_directory)? else {
+    let Some(instance) = platform::instance::Instance::acquire_with_activation(
+        &data_directory,
+        activation.as_ref(),
+    )?
+    else {
         return Ok(());
     };
     let preferences_path = data_directory.join("preferences.json");
     let instance = Arc::new(instance);
     let primary_instance = instance.clone();
+    let initial_orpheus = activation_intent;
     let (runtime, ready) = runtime::Runtime::launch()?;
     let runtime = Arc::new(std::sync::Mutex::new(Some(runtime)));
     let closing = runtime.clone();
@@ -506,9 +530,27 @@ fn run() -> anyhow::Result<()> {
             menu::init(cx);
             cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
             preferences::init(preferences, cx);
+            let protocol_enabled = cfg!(windows)
+                && cx
+                    .global::<preferences::Preferences>()
+                    .orpheus_protocol_enabled;
+            let protocol_error = match platform::set_orpheus_protocol_enabled(protocol_enabled) {
+                Ok(()) => None,
+                Err(error) => {
+                    log::warn!("Cannot reconcile the Orpheus protocol registration: {error:#}");
+                    if protocol_enabled {
+                        preferences::change(cx, |p| p.orpheus_protocol_enabled = false);
+                    }
+                    Some(crate::i18n::error(&error))
+                }
+            };
             visibility::init(cx);
             cx.set_global(window_state::WindowState::new(placement));
             feedback::init(cx);
+            #[cfg(windows)]
+            if let Some(error) = protocol_error {
+                crate::feedback::show(error, true, cx);
+            }
             cx.set_global(search_history);
             if let Err(error) =
                 cx.text_system()
@@ -539,7 +581,9 @@ fn run() -> anyhow::Result<()> {
                 cx,
                 move |window, cx| {
                     window.set_window_title("Sumi");
-                    if let Err(error) = platform::install(window, primary_instance, cx) {
+                    if let Err(error) =
+                        platform::install(window, primary_instance, initial_orpheus, cx)
+                    {
                         log::error!("Cannot initialize native integration: {error:#}");
                         actions::dispatch(actions::Action::Quit, cx);
                     }

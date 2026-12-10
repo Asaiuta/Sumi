@@ -18,6 +18,7 @@ pub enum Action {
     HideWindow,
     RequestClose,
     Quit,
+    Orpheus(crate::orpheus_protocol::Intent),
     SetRepeat(crate::service_adapter::state::RepeatMode),
     SetShuffle(crate::service_adapter::state::ShuffleMode),
     ToggleLike,
@@ -155,6 +156,7 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
         owner.settings.clone(),
         owner.close.clone(),
     );
+    let client = owner.client.clone();
     if let Err(error) = main.update(cx, |_, window, cx| {
         #[cfg(all(windows, feature = "native-probe"))]
         if let Action::Probe(request) = &action {
@@ -182,6 +184,38 @@ pub(crate) fn dispatch_view(action: Action, cx: &mut App) {
                     player.open_track_comments(title, artist, track_id, window, cx)
                 }) {
                     log::warn!("Could not open track comments: {error}");
+                }
+            }
+            Action::Orpheus(intent) => {
+                use crate::orpheus_protocol::Intent;
+                match intent {
+                    Intent::PlaySong(id) => client.play_online(sumi_application::TrackId::Ncm(id)),
+                    Intent::OpenAlbum(id) => {
+                        let route = crate::navigation::Route::ncm_collection(
+                            crate::online::data::DetailRoute::new(
+                                crate::online::data::CollectionKind::Album,
+                                id,
+                            ),
+                        );
+                        if let Err(error) =
+                            shell.update(cx, |shell, cx| shell.navigate(route.clone(), window, cx))
+                        {
+                            log::warn!("Could not open Orpheus album {id}: {error}");
+                        }
+                    }
+                    Intent::OpenPlaylist(id) => {
+                        let route = crate::navigation::Route::ncm_collection(
+                            crate::online::data::DetailRoute::new(
+                                crate::online::data::CollectionKind::Playlist,
+                                id,
+                            ),
+                        );
+                        if let Err(error) =
+                            shell.update(cx, |shell, cx| shell.navigate(route.clone(), window, cx))
+                        {
+                            log::warn!("Could not open Orpheus playlist {id}: {error}");
+                        }
+                    }
                 }
             }
             Action::RequestClose => {
@@ -285,6 +319,18 @@ fn shortcut_command(
 mod tests {
     use super::*;
 
+    struct TestRoot;
+
+    impl gpui_kit::Render for TestRoot {
+        fn render(
+            &mut self,
+            _window: &mut gpui_kit::Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::div()
+        }
+    }
+
     #[test]
     fn stale_presentation_never_selects_absolute_toggle_targets() {
         let now = Instant::now();
@@ -336,5 +382,65 @@ mod tests {
             panic!("volume command");
         };
         assert!((gain - 0.95f64.powf(1.66)).abs() < 1e-10);
+    }
+
+    #[gpui_kit::test]
+    fn orpheus_intent_dispatched_before_controller_initialization_is_lost(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext, WeakEntity};
+        use sumi_application::application::{AppOptions, AppRuntime};
+
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-orpheus-startup-dispatch-{}",
+            rand::random::<u64>()
+        ));
+        let (mut runtime, services) =
+            AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+        let client = Arc::new(Client::new(services).unwrap());
+        let generation = client.begin_online_preparation();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::menu::init(cx);
+        });
+        let main = cx.add_window(|window, cx| {
+            let content = cx.new(|_| TestRoot);
+            gpui_kit::base::Root::new(content, window, cx)
+        });
+
+        // The native owner can deliver the queued cold-start intent before
+        // Startup has produced Desktop and installed actions::Controller.
+        cx.update(|cx| {
+            dispatch_view(
+                Action::Orpheus(crate::orpheus_protocol::Intent::PlaySong(42)),
+                cx,
+            );
+        });
+        assert!(client.online_preparation_current(generation));
+
+        cx.update(|cx| {
+            cx.set_global(Controller {
+                client: client.clone(),
+                main: main.into(),
+                shell: WeakEntity::new_invalid(),
+                player: WeakEntity::new_invalid(),
+                settings: WeakEntity::new_invalid(),
+                close: WeakEntity::new_invalid(),
+            });
+        });
+        cx.update(|cx| {
+            dispatch_view(
+                Action::Orpheus(crate::orpheus_protocol::Intent::PlaySong(42)),
+                cx,
+            );
+        });
+
+        assert!(!client.online_preparation_current(generation));
+        client.request_shutdown();
+        client.shutdown().unwrap();
+        runtime.request_shutdown();
+        runtime.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

@@ -52,23 +52,6 @@ pub(super) fn section_with_keys(
 
 const GROUPS: &[Group] = &[
     Group {
-        category: Category::General,
-        title: "settings.group_protocol",
-        reason: "settings.requires_protocol",
-        status: Status::Unavailable,
-        keys: &["settings.option_orpheus_protocol"],
-    },
-    Group {
-        category: Category::Player,
-        title: "settings.group_device_policy",
-        reason: "settings.requires_device_policy",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_remember_device_volume",
-            "settings.option_pause_on_device_switch",
-        ],
-    },
-    Group {
         category: Category::Player,
         title: "settings.group_mix",
         reason: "settings.requires_automix",
@@ -80,38 +63,11 @@ const GROUPS: &[Group] = &[
         ],
     },
     Group {
-        category: Category::Player,
-        title: "settings.scrobble",
-        reason: "settings.requires_report",
-        status: Status::Unavailable,
-        keys: &["settings.option_netease_scrobble_mode"],
-    },
-    Group {
         category: Category::Lyrics,
         title: "settings.group_sources",
-        reason: "settings.requires_sources",
+        reason: "settings.requires_plugin_host",
         status: Status::Unavailable,
-        keys: &[
-            "settings.option_lyric_source_preference",
-            "settings.option_prefer_plugin_lyric",
-        ],
-    },
-    Group {
-        category: Category::Lyrics,
-        title: "settings.group_lyric_content",
-        reason: "settings.requires_lyric_content",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_detect_background_lyrics",
-            "settings.option_cjk_transform",
-        ],
-    },
-    Group {
-        category: Category::Lyrics,
-        title: "settings.group_rich",
-        reason: "settings.requires_rich",
-        status: Status::Unavailable,
-        keys: &[],
+        keys: &["settings.option_prefer_plugin_lyric"],
     },
     Group {
         category: Category::ExternalLyrics,

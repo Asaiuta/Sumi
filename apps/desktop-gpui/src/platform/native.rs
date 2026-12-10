@@ -466,6 +466,22 @@ unsafe extern "system" fn subclass_proc(
             return DefSubclassProc(hwnd, message, wparam, lparam);
         }
     }
+    if message == WM_COPYDATA {
+        // SAFETY: WM_COPYDATA is synchronously marshalled by Windows and the
+        // receiver may read the copied payload only until this procedure returns.
+        let Some(intent) = (unsafe { decode_orpheus_copydata(lparam) }) else {
+            return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+        };
+        let admitted = state
+            .sender
+            .try_send(super::Message::Request(super::Request::Show(
+                intent.map(crate::actions::Action::Orpheus),
+            )))
+            .is_ok();
+        // The second process requires an acknowledgement only after the bounded
+        // owner queue accepted the action.
+        return LRESULT(isize::from(admitted));
+    }
     if matches!(
         message,
         super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL
@@ -518,6 +534,39 @@ unsafe extern "system" fn subclass_proc(
     }
     // Wake callers receive acknowledgement only after admission to the channel.
     LRESULT(isize::from(admitted))
+}
+
+/// Copy and validate a synchronous WM_COPYDATA Orpheus packet. `Some(None)`
+/// means the protocol URL is valid but its payload is an unsupported action;
+/// the receiver still wakes the app, matching SPlayer's no-op behavior.
+unsafe fn decode_orpheus_copydata(
+    lparam: LPARAM,
+) -> Option<Option<crate::orpheus_protocol::Intent>> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    // SAFETY: the caller handles WM_COPYDATA, whose sender supplies a live
+    // COPYDATASTRUCT for the synchronous duration of SendMessage.
+    let data = unsafe { &*(lparam.0 as *const super::instance::CopyDataStruct) };
+    if data.dw_data != super::instance::ORPHEUS_COPYDATA_TAG
+        || data.cb_data < 2
+        || data.cb_data > 4098
+        || data.cb_data % 2 != 0
+        || data.lp_data.is_null()
+    {
+        return None;
+    }
+    let count = usize::try_from(data.cb_data).ok()? / size_of::<u16>();
+    // SAFETY: WM_COPYDATA guarantees the target-readable byte range described
+    // by cbData for the duration of the receiving window procedure.
+    let utf16 = unsafe { std::slice::from_raw_parts(data.lp_data.cast::<u16>(), count) };
+    let (&terminator, content) = utf16.split_last()?;
+    if terminator != 0 || content.contains(&0) {
+        return None;
+    }
+    let uri = String::from_utf16(content).ok()?;
+    let request = crate::orpheus_protocol::ActivationRequest::parse(uri).ok()?;
+    Some(request.intent())
 }
 
 /// WM_SETTINGCHANGE supplies a borrowed, NUL-terminated system parameter name.
@@ -812,6 +861,53 @@ pub(super) fn dark_menu_icons() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn copydata_routes_only_bounded_orpheus_uris() {
+        let uri = "orpheus://eyJ0eXBlIjoic29uZyIsImlkIjoiNDIiLCJjbWQiOiJwbGF5In0";
+        let utf16 = uri.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let packet = super::super::instance::CopyDataStruct {
+            dw_data: super::super::instance::ORPHEUS_COPYDATA_TAG,
+            cb_data: (utf16.len() * size_of::<u16>()) as u32,
+            lp_data: utf16.as_ptr().cast(),
+        };
+        assert_eq!(
+            unsafe {
+                super::decode_orpheus_copydata(LPARAM(
+                    (&packet as *const super::super::instance::CopyDataStruct) as isize,
+                ))
+            },
+            Some(Some(crate::orpheus_protocol::Intent::PlaySong(42)))
+        );
+
+        let unknown = "orpheus://eyJ0eXBlIjoic29uZyIsImlkIjoiNDIiLCJjbWQiOiJwYXVzZSJ9";
+        let utf16 = unknown.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let packet = super::super::instance::CopyDataStruct {
+            dw_data: super::super::instance::ORPHEUS_COPYDATA_TAG,
+            cb_data: (utf16.len() * size_of::<u16>()) as u32,
+            lp_data: utf16.as_ptr().cast(),
+        };
+        assert_eq!(
+            unsafe {
+                super::decode_orpheus_copydata(LPARAM(
+                    (&packet as *const super::super::instance::CopyDataStruct) as isize,
+                ))
+            },
+            Some(None)
+        );
+        let mut malformed = packet;
+        malformed.dw_data = 0;
+        assert_eq!(
+            unsafe {
+                super::decode_orpheus_copydata(LPARAM(
+                    (&malformed as *const super::super::instance::CopyDataStruct) as isize,
+                ))
+            },
+            None
+        );
+    }
+
     #[test]
     fn theme_parameter_ignores_other_system_settings() {
         assert!(!unsafe { super::theme_setting(0) });
@@ -829,8 +925,6 @@ mod tests {
             );
         }
     }
-
-    use super::*;
 
     #[test]
     #[ignore = "requires Windows DWM; uses a hidden owned HWND without activation"]

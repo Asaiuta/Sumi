@@ -7,6 +7,8 @@ pub mod instance;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod orpheus;
+#[cfg(windows)]
 mod popup;
 #[cfg(windows)]
 mod smtc;
@@ -68,6 +70,20 @@ pub enum Request {
     Show(Option<actions::Action>),
     Hide,
     Quit,
+}
+
+pub fn set_orpheus_protocol_enabled(enabled: bool) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        orpheus::set_enabled(enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        if enabled {
+            anyhow::bail!("Orpheus protocol registration is available only on Windows")
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -366,6 +382,7 @@ pub fn connect(_: Arc<Client>, _: &mut App) {}
 pub fn install(
     window: &Window,
     instance: Arc<instance::Instance>,
+    initial_orpheus: Option<crate::orpheus_protocol::Intent>,
     cx: &mut App,
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
@@ -430,6 +447,9 @@ pub fn install(
         media_generation: 0,
         connection: None,
     });
+    if let Some(intent) = initial_orpheus {
+        request(Request::Show(Some(actions::Action::Orpheus(intent))), cx);
+    }
     Ok(())
 }
 
@@ -891,11 +911,23 @@ pub mod instance {
         pub fn acquire(_: &std::path::Path) -> anyhow::Result<Option<Self>> {
             Ok(Some(Self))
         }
+
+        pub fn acquire_with_activation(
+            _: &std::path::Path,
+            _: Option<&crate::orpheus_protocol::ActivationRequest>,
+        ) -> anyhow::Result<Option<Self>> {
+            Ok(Some(Self))
+        }
     }
 }
 
 #[cfg(not(windows))]
-pub fn install(window: &Window, _: Arc<instance::Instance>, cx: &mut App) -> anyhow::Result<()> {
+pub fn install(
+    window: &Window,
+    _: Arc<instance::Instance>,
+    initial_orpheus: Option<crate::orpheus_protocol::Intent>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     let main = window.window_handle();
     let (sender, messages) = async_channel::bounded(32);
     let worker = cx.spawn(async move |cx| {
@@ -920,5 +952,8 @@ pub fn install(window: &Window, _: Arc<instance::Instance>, cx: &mut App) -> any
         focus: None,
         _worker: worker,
     });
+    if let Some(intent) = initial_orpheus {
+        request(Request::Show(Some(actions::Action::Orpheus(intent))), cx);
+    }
     Ok(())
 }

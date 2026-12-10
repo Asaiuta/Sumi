@@ -32,7 +32,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             AllowSetForegroundWindow, GetWindowThreadProcessId, IsWindow, RegisterWindowMessageW,
-            SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT, SendMessageTimeoutW,
+            SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_ERRORONEXIT, SendMessageTimeoutW, WM_COPYDATA,
         },
     },
     core::PCWSTR,
@@ -41,6 +41,14 @@ use windows::{
 const READY_TIMEOUT_MS: u32 = 15_000;
 const SEND_TIMEOUT_MS: u32 = 1_500;
 const SHARED_VERSION: u32 = 1;
+pub const ORPHEUS_COPYDATA_TAG: usize = 0x5355_4f52;
+
+#[repr(C)]
+pub(super) struct CopyDataStruct {
+    pub(super) dw_data: usize,
+    pub(super) cb_data: u32,
+    pub(super) lp_data: *const std::ffi::c_void,
+}
 
 #[repr(C)]
 struct Shared {
@@ -62,11 +70,23 @@ pub struct Instance {
 }
 
 impl Instance {
+    #[cfg(test)]
     pub fn acquire(directory: &Path) -> Result<Option<Self>> {
-        Self::acquire_with_timeout(directory, READY_TIMEOUT_MS)
+        Self::acquire_with_activation(directory, None)
     }
 
-    fn acquire_with_timeout(directory: &Path, ready_timeout_ms: u32) -> Result<Option<Self>> {
+    pub fn acquire_with_activation(
+        directory: &Path,
+        activation: Option<&crate::orpheus_protocol::ActivationRequest>,
+    ) -> Result<Option<Self>> {
+        Self::acquire_with_timeout(directory, READY_TIMEOUT_MS, activation)
+    }
+
+    fn acquire_with_timeout(
+        directory: &Path,
+        ready_timeout_ms: u32,
+        activation: Option<&crate::orpheus_protocol::ActivationRequest>,
+    ) -> Result<Option<Self>> {
         let key = directory_key(directory)?;
         let name = format!("Local\\Sumi-{key}");
         let mutex_name = wide(&name);
@@ -113,7 +133,7 @@ impl Instance {
                 .store(unsafe { GetCurrentProcessId() }, Ordering::Release);
             return Ok(Some(instance));
         }
-        instance.wake_existing(ready_timeout_ms)?;
+        instance.wake_existing(ready_timeout_ms, activation)?;
         Ok(None)
     }
 
@@ -149,7 +169,11 @@ impl Instance {
         Ok(())
     }
 
-    fn wake_existing(&self, ready_timeout_ms: u32) -> Result<()> {
+    fn wake_existing(
+        &self,
+        ready_timeout_ms: u32,
+        activation: Option<&crate::orpheus_protocol::ActivationRequest>,
+    ) -> Result<()> {
         // This wait runs only in the short-lived second process, before GPUI
         // starts. Timeout is an error, never a falsely acknowledged wakeup.
         match unsafe { WaitForSingleObject(HANDLE(self.ready.as_raw_handle()), ready_timeout_ms) } {
@@ -190,15 +214,41 @@ impl Instance {
             }
             let mut acknowledged = 0;
             SetLastError(ERROR_SUCCESS);
-            let delivered = SendMessageTimeoutW(
-                hwnd,
-                self.wake_message,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
-                SEND_TIMEOUT_MS,
-                Some(&mut acknowledged),
-            );
+            let delivered = if let Some(activation) = activation {
+                let uri = activation
+                    .uri()
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect::<Vec<_>>();
+                let data = CopyDataStruct {
+                    dw_data: ORPHEUS_COPYDATA_TAG,
+                    cb_data: u32::try_from(uri.len() * size_of::<u16>())
+                        .context("Orpheus URI payload is too large")?,
+                    lp_data: uri.as_ptr().cast(),
+                };
+                // WM_COPYDATA is marshalled by Windows across process
+                // boundaries. The receiver copies the bounded URI into its
+                // owner channel before returning the enqueue acknowledgement.
+                SendMessageTimeoutW(
+                    hwnd,
+                    WM_COPYDATA,
+                    WPARAM(0),
+                    LPARAM((&data as *const CopyDataStruct) as isize),
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+                    SEND_TIMEOUT_MS,
+                    Some(&mut acknowledged),
+                )
+            } else {
+                SendMessageTimeoutW(
+                    hwnd,
+                    self.wake_message,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+                    SEND_TIMEOUT_MS,
+                    Some(&mut acknowledged),
+                )
+            };
             ensure!(
                 delivered.0 != 0,
                 "existing instance did not accept the wake message within {SEND_TIMEOUT_MS} ms (Win32 {})",
@@ -371,7 +421,7 @@ mod tests {
     fn early_second_launch_times_out_instead_of_claiming_a_lost_wakeup() {
         let directory = Directory::new();
         let first = Instance::acquire(&directory.0).unwrap().unwrap();
-        assert!(Instance::acquire_with_timeout(&directory.0, 0).is_err());
+        assert!(Instance::acquire_with_timeout(&directory.0, 0, None).is_err());
         assert!(first.mark_ready(0).is_err());
         drop(first);
         // All mapping, readiness and mutex handles have been reclaimed.
