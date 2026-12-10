@@ -7,9 +7,9 @@
 ## Current Status
 
 <!-- @@@auto:current-status -->
-- **Active File**: `journal-3.md`
-- **Total Sessions**: 209
-- **Last Active**: 2026-12-09
+- **Active File**: `journal-4.md`
+- **Total Sessions**: 215
+- **Last Active**: 2026-12-10
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,8 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-3.md` | ~1985 | Active |
+| `journal-4.md` | ~173 | Active |
+| `journal-3.md` | ~1985 | Archived |
 | `journal-2.md` | ~2000 | Archived |
 | `journal-1.md` | ~1973 | Archived |
 <!-- @@@/auto:active-documents -->
@@ -31,6 +32,12 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 215 | 2026-12-10 | 按功能边界分批提交本地修改 | `4552027`, `3ecffd2`, `0d52758`, `bb905e3`, `a506b3b`, `facdc7d`, `12d8e61` | `master` |
+| 214 | 2026-12-10 | 按 SPlayer 对照补齐设置与功能 | - | `master` |
+| 213 | 2026-12-10 | 对照 SPlayer 歌词排序二级弹窗并校正视觉 | - | `master` |
+| 212 | 2026-12-10 | 歌词排序设置文案与二级窗口对齐 | - | `master` |
+| 211 | 2026-12-10 | 设置待实现项接线与可配置交叉淡化 | - | `master` |
+| 210 | 2026-12-09 | 区间交叉淡化与 AutoMix 边界 | - | `master` |
 | 209 | 2026-12-09 | 继续复核全仓整改项并完成可落地收口 | - | `master` |
 | 208 | 2026-12-09 | 清理范围：暂时保留未接入设置 UI | - | `master` |
 | 207 | 2026-12-09 | 取消旧版兼容并收敛维护边界 | - | `master` |
