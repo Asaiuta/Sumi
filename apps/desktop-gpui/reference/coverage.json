@@ -604,9 +604,9 @@
         "separate persisted playback scope for search-result double-click and song-row play buttons; list scope starts at the selected track in the loaded ordering",
         "startup autoplay and clean-exit position recovery are independently configurable for the saved current queue entry",
         "opt-in native render-rate and process working-set overlay in the visible main window",
-        "Beta controls for playback bar lyric mode, NetEase preferred quality, full-player source label and estimated lyric highlights, Windows display request during playback, NetEase scrobbling, in-page filter shortcut and WebDAV connection tests before saving. NetEase scrobbling defaults off and carries its Beta badge at the section heading",
+        "Beta controls for playback bar lyric mode, NetEase preferred quality, full-player source label and estimated lyric highlights, Windows display request during playback, NCM scrobbling with legacy/NCBL modes, in-page filter shortcut and WebDAV connection tests before saving. NCM scrobbling defaults off and carries its Beta badge at the section heading",
         "actual output devices, normalization and preload apply status",
-        "default-off fixed 500 ms crossfade for eligible preloaded local tracks at original speed and pitch",
+        "default-off configurable crossfade duration for eligible preloaded local tracks at original speed and pitch",
         "250ms settings navigation color transitions",
         "typed remappable application shortcuts and conflict rejection",
         "portable v2 settings backup including earlier v2 online preferences, restart-time restore/reset and double-confirmed profile clear",
@@ -624,7 +624,9 @@
         "route Zoom and shared-cover intermediate frames verified in the 12-scenario native matrix for two route directions, Classic/Apple full-player entry/exit, delayed targets, reduced motion and disabled transitions (.tmp/shared-cover-transition-20261205-09/manifest.json)",
         "lyric exclusion supports built-in credit detection and editable keyword/regular-expression rules, with live re-projection of the current lyrics",
         "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration",
-        "Lyrics settings expose source order (NCM/QQ/Kugou), lyric-format priority, optional AMLL TTML lookup/server configuration and automatic format upgrade; native lyric source/format settings overview is captured in the advanced-lyrics acceptance record"
+        "Lyrics settings expose SPlayer-matched source preference labels, source order, lyric-format priority, automatic format upgrade, parenthetical background-vocal recognition, CJK conversion including Ruby annotations, and optional AMLL TTML lookup/server configuration; the source-order modal is visually close to SPlayer, while the format-order modal has 6 online formats versus 8 in SPlayer, KRC is not implemented, and local sidecar ordering remains fixed",
+        "Audio settings remember volume by uniquely identified device and pause on manual or followed-default output changes; default-device observation polls at about one-second intervals",
+        "General settings register the Orpheus URI for Windows and route song/play, album and playlist intents through the single-instance owner queue; Windows registry and two-process runtime acceptance remain pending"
       ]
     },
     {
