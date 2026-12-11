@@ -12,7 +12,7 @@ impl Drop for ConfigurationGuard {
     }
 }
 
-pub(super) fn configure(
+pub(crate) fn configure(
     window: &mut Window,
     top: bool,
     initial: Option<(Size<Pixels>, Point<Pixels>)>,
@@ -156,23 +156,74 @@ fn queue_bounds(window: &Window, cx: &App, rect: windows_sys::Win32::Foundation:
     });
 }
 
-pub(super) fn resize(window: &mut Window, target: Size<Pixels>, cx: &App) {
+pub(crate) fn resize(window: &mut Window, target: Size<Pixels>, cx: &App) {
+    resize_at(window, target, None, cx);
+}
+
+pub(crate) fn resize_at(
+    window: &mut Window,
+    target: Size<Pixels>,
+    origin: Option<Point<Pixels>>,
+    cx: &App,
+) {
     #[cfg(target_os = "windows")]
     {
         let scale = window.scale_factor();
         queue_native(window, cx, move |hwnd| {
-            set_content_bounds(hwnd, target, None, scale);
+            set_content_bounds(hwnd, target, origin, scale);
         });
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = cx;
+        let _ = (cx, origin);
         window.resize(target);
     }
 }
 
+pub(crate) fn work_area(window: &Window) -> Option<Bounds<Pixels>> {
+    #[cfg(target_os = "windows")]
+    if let Ok(handle) = crate::platform::win32_window_handle(window) {
+        use windows_sys::Win32::{
+            Foundation::RECT,
+            Graphics::Gdi::{
+                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+            },
+        };
+        // SAFETY: the GPUI-owned HWND is live; monitor and output structures are initialized.
+        unsafe {
+            let hwnd = handle.hwnd.get() as _;
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if monitor.is_null() {
+                return None;
+            }
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                rcMonitor: RECT::default(),
+                rcWork: RECT::default(),
+                dwFlags: 0,
+            };
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return None;
+            }
+            let scale = window.scale_factor();
+            return Some(Bounds::new(
+                point(
+                    px(info.rcWork.left as f32 / scale),
+                    px(info.rcWork.top as f32 / scale),
+                ),
+                size(
+                    px((info.rcWork.right - info.rcWork.left) as f32 / scale),
+                    px((info.rcWork.bottom - info.rcWork.top) as f32 / scale),
+                ),
+            ));
+        }
+    }
+    let _ = window;
+    None
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum DragKind {
+pub(crate) enum DragKind {
     Move,
     Left,
     Right,
@@ -180,7 +231,7 @@ pub(super) enum DragKind {
 
 /// A client drag keeps its original physical rectangle. Never feed rounded
 /// logical bounds back through DPI conversion on each pointer movement.
-pub(super) struct Drag {
+pub(crate) struct Drag {
     #[cfg(target_os = "windows")]
     cursor: windows_sys::Win32::Foundation::POINT,
     #[cfg(target_os = "windows")]
@@ -189,7 +240,7 @@ pub(super) struct Drag {
     kind: DragKind,
 }
 
-pub(super) fn begin_drag(window: &Window, kind: DragKind) -> Option<Drag> {
+pub(crate) fn begin_drag(window: &Window, kind: DragKind) -> Option<Drag> {
     #[cfg(target_os = "windows")]
     if let Ok(handle) = crate::platform::win32_window_handle(window) {
         let hwnd = handle.hwnd.get() as _;
@@ -218,7 +269,7 @@ pub(super) fn begin_drag(window: &Window, kind: DragKind) -> Option<Drag> {
 }
 
 impl Drag {
-    pub(super) fn update(&self, window: &Window, limit_bounds: bool, cx: &App) {
+    pub(crate) fn update(&self, window: &Window, limit_bounds: bool, cx: &App) {
         #[cfg(target_os = "windows")]
         if crate::platform::win32_window_handle(window).is_ok() {
             use windows_sys::Win32::{
@@ -284,16 +335,81 @@ impl Drag {
         #[cfg(not(target_os = "windows"))]
         let _ = (window, limit_bounds, cx);
     }
+
+    pub(crate) fn update_dynamic_island(&self, window: &Window, cx: &App) -> Option<Point<Pixels>> {
+        #[cfg(target_os = "windows")]
+        if crate::platform::win32_window_handle(window).is_ok() {
+            use windows_sys::Win32::{
+                Foundation::POINT,
+                Graphics::Gdi::{
+                    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+                },
+                UI::WindowsAndMessaging::*,
+            };
+            let mut cursor = POINT::default();
+            // SAFETY: the GPUI window and drag snapshot own the live HWND and
+            // physical rectangle; all Win32 output structures are initialized.
+            unsafe {
+                if GetCursorPos(&mut cursor) == 0 {
+                    return None;
+                }
+                let dx = cursor.x - self.cursor.x;
+                let dy = cursor.y - self.cursor.y;
+                let mut rect = self.bounds;
+                rect.left += dx;
+                rect.right += dx;
+                rect.top += dy;
+                rect.bottom += dy;
+                let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+                    let width = rect.right - rect.left;
+                    let height = rect.bottom - rect.top;
+                    rect.left = rect
+                        .left
+                        .min((info.rcWork.right - width).max(info.rcWork.left))
+                        .max(info.rcWork.left);
+                    rect.right = rect.left + width;
+                    rect.top = rect
+                        .top
+                        .min((info.rcWork.bottom - height).max(info.rcWork.top))
+                        .max(info.rcWork.top);
+                    rect.bottom = rect.top + height;
+                }
+                queue_bounds(window, cx, rect, SWP_NOZORDER | SWP_NOACTIVATE);
+                let scale = window.scale_factor();
+                return Some(point(
+                    px(rect.left as f32 / scale),
+                    px(rect.top as f32 / scale),
+                ));
+            }
+        }
+        let _ = cx;
+        Some(window.bounds().origin)
+    }
 }
 
 /// A locked window is click-through except for the unlock button. Polling the
 /// native cursor lets that button recover input without relying on mouse events
 /// which a transparent HWND cannot receive.
-pub(super) fn cursor_inside(
+pub(crate) fn cursor_inside(
     window: &Window,
     locked: bool,
     unlock_bounds: Option<Bounds<Pixels>>,
 ) -> bool {
+    cursor_state(window, |position| {
+        locked && !unlock_bounds.is_some_and(|bounds| bounds.contains(&position))
+    })
+}
+
+pub(crate) fn cursor_inside_passthrough(window: &Window, passthrough: bool) -> bool {
+    cursor_state(window, |_| passthrough)
+}
+
+fn cursor_state(window: &Window, click_through: impl FnOnce(Point<Pixels>) -> bool) -> bool {
     #[cfg(target_os = "windows")]
     if let Ok(handle) = crate::platform::win32_window_handle(window) {
         let hwnd = handle.hwnd.get() as _;
@@ -314,9 +430,8 @@ pub(super) fn cursor_inside(
             }
             let scale = window.scale_factor();
             let position = point(px(cursor.x as f32 / scale), px(cursor.y as f32 / scale));
-            let inside = unlock_bounds.is_some_and(|bounds| bounds.contains(&position));
             let old = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let next = if locked && !inside {
+            let next = if click_through(position) {
                 old | WS_EX_TRANSPARENT as isize
             } else {
                 old & !(WS_EX_TRANSPARENT as isize)
@@ -331,6 +446,6 @@ pub(super) fn cursor_inside(
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, locked, unlock_bounds);
+    let _ = (window, click_through);
     false
 }

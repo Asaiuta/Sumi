@@ -837,7 +837,7 @@ impl NativeOwner {
             controller.connection = None;
             crate::visibility::set(false, cx);
             if cx.try_global::<actions::Controller>().is_some() {
-                crate::desktop_lyrics::release(cx);
+                crate::external_lyrics::release(cx);
             }
         });
         self.preview_task = None;
@@ -871,6 +871,14 @@ fn tray_snapshot(cx: &mut App) -> tray::TrayState {
             .global::<crate::preferences::Preferences>()
             .desktop_lyric
             .enabled,
+        dynamic_island: cx
+            .global::<crate::preferences::Preferences>()
+            .dynamic_island
+            .enabled,
+        taskbar_lyrics: cx
+            .global::<crate::preferences::Preferences>()
+            .taskbar_lyric
+            .enabled,
     };
     if let Some(owner) = cx.try_global::<actions::Controller>() {
         let playback = owner.client.state.snapshot().playback.clone();
@@ -899,6 +907,8 @@ fn dispatch_menu(action: tray::MenuAction, cx: &mut App) {
         MenuAction::SetShuffle(mode) => Action::SetShuffle(mode),
         MenuAction::ToggleLike => Action::ToggleLike,
         MenuAction::DesktopLyrics => Action::Shortcut(Shortcut::DesktopLyrics),
+        MenuAction::DynamicIsland => Action::Shortcut(Shortcut::DynamicIsland),
+        MenuAction::TaskbarLyrics => Action::Shortcut(Shortcut::TaskbarLyrics),
         MenuAction::Quit => Action::Quit,
     };
     actions::dispatch(action, cx);

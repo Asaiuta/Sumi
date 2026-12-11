@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-4.md`
-- **Total Sessions**: 215
-- **Last Active**: 2026-12-10
+- **Total Sessions**: 220
+- **Last Active**: 2026-12-12
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-4.md` | ~173 | Active |
+| `journal-4.md` | ~300 | Active |
 | `journal-3.md` | ~1985 | Archived |
 | `journal-2.md` | ~2000 | Archived |
 | `journal-1.md` | ~1973 | Archived |
@@ -32,6 +32,11 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 220 | 2026-12-12 | 对照 SPlayer 完成 Win11 任务栏歌词 | - | `master` |
+| 219 | 2026-12-12 | 灵动岛双行与 Smooth 宽度过渡 | - | `master` |
+| 218 | 2026-12-11 | 灵动岛歌词实现与 SPlayer 设置对齐 | - | `master` |
+| 217 | 2026-12-11 | Win11 任务栏歌词 PoC 与 SPlayer 对比 | - | `master` |
+| 216 | 2026-12-11 | 任务栏歌词视觉对齐参考 SPlayer | - | `master` |
 | 215 | 2026-12-10 | 按功能边界分批提交本地修改 | `4552027`, `3ecffd2`, `0d52758`, `bb905e3`, `a506b3b`, `facdc7d`, `12d8e61` | `master` |
 | 214 | 2026-12-10 | 按 SPlayer 对照补齐设置与功能 | - | `master` |
 | 213 | 2026-12-10 | 对照 SPlayer 歌词排序二级弹窗并校正视觉 | - | `master` |

@@ -1,28 +1,14 @@
-use super::text::Geometry;
-use super::{
-    DesktopLyric,
+use super::DesktopLyric;
+use super::timing::Wake;
+use crate::external_lyrics::{
+    Pose,
     content::{self, Item},
-    timing::Wake,
+    text::{Geometry, LyricTextStyle},
 };
 use crate::{lyric_clock::LyricClock, preferences};
 use gpui_kit::{base::motion::Easing, *};
 use std::{rc::Rc, time::Instant};
 
-#[derive(Clone, Copy)]
-pub(super) struct Pose {
-    pub y: f32,
-    pub scale: f32,
-    pub opacity: f32,
-}
-impl Pose {
-    fn mix(self, target: Self, t: f32) -> Self {
-        Self {
-            y: self.y + (target.y - self.y) * t,
-            scale: self.scale + (target.scale - self.scale) * t,
-            opacity: self.opacity + (target.opacity - self.opacity) * t,
-        }
-    }
-}
 struct Row {
     item: Item,
     geometry: Rc<Geometry>,
@@ -53,6 +39,7 @@ impl Stage {
         window: &mut Window,
         cx: &mut Context<DesktopLyric>,
     ) -> (Div, Wake) {
+        let text_style = LyricTextStyle::desktop(style);
         let now = Instant::now();
         let position = clock.at(now);
         let duration = if style.animation && !cx.reduce_motion() {
@@ -99,7 +86,7 @@ impl Stage {
                 let found = old.iter().position(|row| row.item.same_line(item));
                 let retained = found.map(|i| old.remove(i));
                 let geometry = retained.as_ref().filter(|_| !reset).map_or_else(
-                    || Rc::new(Geometry::new(item, &font, style, window)),
+                    || Rc::new(Geometry::new(item, &font, &text_style, window)),
                     |r| r.geometry.clone(),
                 );
                 let target = Pose {
@@ -187,7 +174,7 @@ impl Stage {
             let available = (width - 48.).max(0.);
             let overflow = (row.geometry.width - available).max(0.);
             if advancing {
-                wake = wake.merge(row.geometry.wake(&row.item, style, position));
+                wake = wake.merge(row.geometry.wake(&row.item, &text_style, position));
                 if overflow > 0.5 && !row.item.placeholder {
                     wake = wake.merge(Wake::during(
                         content::scroll_range(
@@ -216,7 +203,7 @@ impl Stage {
             };
             let geometry = row.geometry.clone();
             let item = row.item.clone();
-            let style = style.clone();
+            let style = text_style;
             stage = stage.child(
                 canvas(
                     |_, _, _| (),

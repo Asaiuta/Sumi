@@ -389,6 +389,7 @@ mod tests {
         assert_eq!(row.setting.key, "settings.interface_language");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn unavailable_search_includes_group_and_localized_status() {
         let setting = crate::settings::unavailable::settings()
@@ -398,6 +399,37 @@ mod tests {
         assert!(row.normalized.contains("任务栏歌词 字号"));
         assert!(row.normalized.contains("暂不可用"));
         assert_eq!(row.group, Some("任务栏歌词"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn implemented_taskbar_settings_are_not_listed_as_unavailable() {
+        let unavailable = crate::settings::unavailable::settings()
+            .map(|setting| setting.key)
+            .collect::<Vec<_>>();
+        for key in [
+            "settings.option_taskbar_lyric_enabled",
+            "settings.option_taskbar_lyric_position",
+            "settings.option_taskbar_lyric_auto_max_width",
+            "settings.option_taskbar_lyric_auto_adjust_occupied_space",
+            "settings.option_taskbar_lyric_max_width",
+            "settings.option_taskbar_lyric_left_margin",
+            "settings.option_taskbar_lyric_right_margin",
+            "settings.option_taskbar_lyric_color_mode",
+            "settings.option_taskbar_lyric_show_background",
+            "settings.option_taskbar_lyric_font_size",
+            "settings.option_taskbar_lyric_font_weight",
+            "settings.option_taskbar_lyric_show_cover",
+            "settings.option_taskbar_lyric_word_by_word",
+            "settings.option_taskbar_lyric_double_line",
+            "settings.option_taskbar_lyric_show_translation",
+            "settings.option_taskbar_font",
+        ] {
+            assert!(
+                !unavailable.contains(&key),
+                "{key} should be available on Windows"
+            );
+        }
     }
 
     #[test]

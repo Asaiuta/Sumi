@@ -22,6 +22,8 @@ mod daily;
 mod desktop_lyrics;
 mod detail_header;
 mod downloads;
+mod dynamic_island;
+mod external_lyrics;
 mod favorites;
 mod feedback;
 mod file_clipboard;
@@ -124,7 +126,7 @@ struct Desktop {
     _player_navigation: Subscription,
     _visibility: Vec<Subscription>,
     _appearance: Subscription,
-    _preferences: Subscription,
+    _external_preferences: Vec<Subscription>,
     _lyric_library: Subscription,
     _lyric_exclusion: Subscription,
     _lyric_resolution: Subscription,
@@ -217,6 +219,9 @@ impl Desktop {
         let header = cx.new(|cx| shell::WindowHeader::new(&shell, cx));
         let player =
             cx.new(|cx| player::PlayerView::new(client.clone(), settings.clone(), window, cx));
+        settings.update(cx, |settings, cx| {
+            settings.attach_player(player.downgrade(), cx);
+        });
         let shell_navigation = shell.downgrade();
         let player_navigation = cx.subscribe_in(
             &player,
@@ -237,7 +242,7 @@ impl Desktop {
             close.downgrade(),
             cx,
         );
-        desktop_lyrics::init(cx);
+        external_lyrics::init(cx);
         performance_monitor::init(window.window_handle(), cx);
         platform::connect(client.clone(), cx);
         if !show_onboarding {
@@ -297,10 +302,21 @@ impl Desktop {
             _lyric_processing: lyric_processing,
             _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
-            _preferences: preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
-                desktop_lyrics::sync(cx);
-                cx.notify();
-            }),
+            _external_preferences: vec![
+                preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
+                    external_lyrics::sync(cx);
+                    cx.notify();
+                }),
+                preferences::observe(preferences::Scope::DynamicIsland, cx, |_, cx| {
+                    external_lyrics::sync(cx);
+                    cx.notify();
+                }),
+                #[cfg(windows)]
+                preferences::observe(preferences::Scope::TaskbarLyrics, cx, |_, cx| {
+                    external_lyrics::sync(cx);
+                    cx.notify();
+                }),
+            ],
             _covers: covers,
             focus: cx.focus_handle(),
             _bounds: cx.observe_window_bounds(window, |_, window, cx| {

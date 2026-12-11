@@ -1,14 +1,6 @@
 //! Native measurement adapter. Excluded from ordinary builds.
-use super::*;
+use gpui_kit::App;
 
 pub(crate) fn window(cx: &mut App) -> Option<usize> {
-    let overlay = cx.global::<Controller>().overlay?;
-    overlay
-        .update(cx, |_, window, _| {
-            crate::platform::win32_window_handle(window)
-                .ok()
-                .map(|handle| handle.hwnd.get() as usize)
-        })
-        .ok()
-        .flatten()
+    crate::external_lyrics::desktop_hwnd(cx)
 }

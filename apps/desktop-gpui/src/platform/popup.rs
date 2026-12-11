@@ -743,12 +743,14 @@ mod tests {
             repeat: crate::service_adapter::state::RepeatMode::Off,
             shuffle: crate::service_adapter::state::ShuffleMode::Off,
             desktop_lyrics: false,
+            dynamic_island: false,
+            taskbar_lyrics: false,
         })
     }
     #[test]
     fn measured_rows_match_reference_after_explicit_design_omissions() {
         let entries = entries();
-        assert_eq!(menu_height(&entries), 344.);
+        assert_eq!(menu_height(&entries), 400.);
         assert_eq!(row_offset(&entries, 7), 186.);
         let MenuEntry::Item(item) = &entries[7] else {
             panic!()
@@ -784,7 +786,7 @@ mod tests {
             let work = [-2560, -300, 0, 1140];
             for anchor in [[-2540, -290], [-10, 1120], [-1280, 600]] {
                 let layout =
-                    Layout::new(work, anchor, scale, 344., [ROOT_WIDTH, CHILD_WIDTH]).unwrap();
+                    Layout::new(work, anchor, scale, 372., [ROOT_WIDTH, CHILD_WIDTH]).unwrap();
                 assert!(layout.rect[0] >= work[0] && layout.rect[1] >= work[1]);
                 assert!(layout.rect[2] <= work[2] && layout.rect[3] <= work[3]);
                 assert_eq!(layout.child_left, anchor[0] == -10);
@@ -803,7 +805,7 @@ mod tests {
                 [0, 0, 200, 200],
                 [10, 10],
                 1.,
-                344.,
+                372.,
                 [ROOT_WIDTH, CHILD_WIDTH]
             )
             .is_err()

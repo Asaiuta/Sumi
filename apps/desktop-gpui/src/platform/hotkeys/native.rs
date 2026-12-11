@@ -296,6 +296,8 @@ mod tests {
             Action::Repeat,
             Action::Shuffle,
             Action::DesktopLyrics,
+            Action::DynamicIsland,
+            Action::TaskbarLyrics,
             Action::OpenPlayer,
             Action::ClosePlayer,
             Action::Queue,

@@ -1,0 +1,758 @@
+//! Windows 11 taskbar host, taskbar discovery, and window lifetime.
+mod layout;
+pub(super) mod native;
+pub(super) mod view;
+
+use self::{
+    layout::{Layout, Rect},
+    view::TaskbarLyric,
+};
+use crate::preferences::{self, Preferences, TaskbarLyricPosition};
+use anyhow::{Context, Result, ensure};
+use gpui_kit::*;
+#[cfg(feature = "native-probe")]
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+type ScanResult = std::result::Result<Layout, String>;
+
+struct Job {
+    cancelled: Arc<AtomicBool>,
+    reply: async_channel::Sender<ScanResult>,
+}
+
+struct Scanner {
+    sender: mpsc::Sender<Job>,
+    thread: Option<JoinHandle<()>>,
+    current: Option<Arc<AtomicBool>>,
+}
+
+impl Scanner {
+    fn new() -> Result<Self> {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let thread = thread::Builder::new()
+            .name("sumi-taskbar-uia".into())
+            .spawn(move || {
+                while let Ok(job) = receiver.recv() {
+                    let result = layout::scan(&job.cancelled).map_err(|error| format!("{error:#}"));
+                    let _ = job.reply.try_send(result);
+                }
+            })?;
+        Ok(Self {
+            sender,
+            thread: Some(thread),
+            current: None,
+        })
+    }
+
+    fn cancel(&mut self) {
+        if let Some(cancelled) = self.current.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn scan(&mut self) -> Result<async_channel::Receiver<ScanResult>> {
+        self.cancel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (reply, receiver) = async_channel::bounded(1);
+        self.sender.send(Job {
+            cancelled: cancelled.clone(),
+            reply,
+        })?;
+        self.current = Some(cancelled);
+        Ok(receiver)
+    }
+}
+
+impl Drop for Scanner {
+    fn drop(&mut self) {
+        self.cancel();
+        let (replacement, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.sender, replacement));
+        if let Some(worker) = self.thread.take()
+            && worker.join().is_err()
+        {
+            log::error!("Taskbar lyric UIA worker panicked");
+        }
+    }
+}
+
+#[derive(Default)]
+struct Manager {
+    requested: bool,
+    generation: u64,
+    handle: Option<WindowHandle<TaskbarLyric>>,
+    scanner: Option<Scanner>,
+    scan: Option<Task<()>>,
+    poll: Option<Task<()>>,
+    refresh: Option<Task<()>>,
+    retry: Option<Task<()>>,
+    layout: Option<Layout>,
+    bounds: Option<Rect>,
+    settings: Option<preferences::TaskbarLyricSettings>,
+    anchor_right: bool,
+    released: bool,
+}
+impl Global for Manager {}
+
+pub(super) fn init(cx: &mut App) {
+    cx.set_global(Manager::default());
+}
+
+#[cfg(feature = "native-probe")]
+pub(super) fn command(open: bool, fixture: bool, cx: &mut App) -> Value {
+    if fixture {
+        let client = cx.global::<crate::actions::Controller>().client.clone();
+        crate::service_adapter::probe::dynamic_island_lyrics(&client, open);
+    }
+    preferences::change(cx, |p| p.taskbar_lyric.enabled = open);
+    sync(cx);
+    json!({"requested": open, "motion_fixture": fixture && open})
+}
+
+#[cfg(feature = "native-probe")]
+pub(super) fn probe_state(cx: &mut App) -> Value {
+    let (requested, generation, layout, bounds, anchor_right, handle, status) = {
+        let manager = cx.global::<Manager>();
+        (
+            manager.requested,
+            manager.generation,
+            manager.layout.clone(),
+            manager.bounds,
+            manager.anchor_right,
+            manager.handle,
+            if manager.handle.is_some() {
+                "visible"
+            } else if manager.scan.is_some() {
+                "scanning"
+            } else if manager.retry.is_some() {
+                "waiting_for_space"
+            } else {
+                "closed"
+            },
+        )
+    };
+    let hwnd = handle.and_then(|handle| {
+        handle
+            .update(cx, |_, window, _| {
+                crate::platform::win32_window_handle(window)
+                    .ok()
+                    .map(|handle| handle.hwnd.get() as usize)
+            })
+            .ok()
+            .flatten()
+    });
+    let view = handle.and_then(|handle| handle.read(cx).ok().map(TaskbarLyric::probe_state));
+    let native = hwnd.and_then(|hwnd| native::inspect(hwnd as isize).as_object().cloned());
+    json!({
+        "requested": requested,
+        "generation": generation,
+        "status": status,
+        "layout": layout,
+        "bounds": bounds,
+        "anchor_right": anchor_right,
+        "hwnd": hwnd,
+        "view": view,
+        "native": native,
+    })
+}
+
+pub(super) fn sync(cx: &mut App) {
+    let enabled = cx.global::<Preferences>().taskbar_lyric.enabled;
+    let mut manager = std::mem::take(cx.global_mut::<Manager>());
+    if manager.released {
+        cx.set_global(manager);
+        return;
+    }
+    manager.requested = enabled;
+    if !enabled {
+        manager.generation = manager.generation.wrapping_add(1);
+        manager.scan = None;
+        manager.poll = None;
+        manager.refresh = None;
+        manager.retry = None;
+        if let Some(scanner) = &mut manager.scanner {
+            scanner.cancel();
+        }
+        let scanner = manager.scanner.take();
+        if let Some(handle) = manager.handle.take() {
+            close_window(handle, cx);
+        }
+        manager.layout = None;
+        manager.bounds = None;
+        manager.settings = None;
+        cx.set_global(manager);
+        drop(scanner);
+        return;
+    }
+    if manager.handle.is_some() {
+        let settings = cx.global::<Preferences>().taskbar_lyric.clone();
+        let layout_changed = manager.settings.as_ref().is_none_or(|old| {
+            old.position != settings.position
+                || old.auto_max_width != settings.auto_max_width
+                || old.max_width != settings.max_width
+                || old.left_margin != settings.left_margin
+                || old.right_margin != settings.right_margin
+        });
+        if layout_changed && let Some(layout) = manager.layout.clone() {
+            if let Err(error) = apply_layout(&layout, &mut manager, cx) {
+                log::warn!("Cannot update taskbar lyric layout: {error:#}");
+                if let Some(handle) = manager.handle.take() {
+                    close_window(handle, cx);
+                }
+                manager.layout = None;
+                manager.bounds = None;
+                manager.settings = None;
+                manager.poll = None;
+            } else {
+                manager.settings = Some(settings);
+            }
+        } else {
+            manager.settings = Some(settings);
+        }
+    }
+    if manager.handle.is_none() && manager.scan.is_none() && manager.retry.is_none() {
+        begin_scan(&mut manager, cx);
+    }
+    cx.set_global(manager);
+}
+
+fn begin_scan(manager: &mut Manager, cx: &mut App) {
+    manager.generation = manager.generation.wrapping_add(1);
+    manager.requested = true;
+    let generation = manager.generation;
+    let receiver = (|| -> Result<_> {
+        if manager.scanner.is_none() {
+            manager.scanner = Some(Scanner::new()?);
+        }
+        manager
+            .scanner
+            .as_mut()
+            .context("UIA scanner unavailable")?
+            .scan()
+    })();
+    let receiver = match receiver {
+        Ok(receiver) => receiver,
+        Err(error) => {
+            log::warn!("Cannot start taskbar lyric discovery: {error:#}");
+            preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
+            return;
+        }
+    };
+    manager.scan = Some(cx.spawn(async move |cx| {
+        let result = receiver
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err("UIA scanner stopped".into()));
+        cx.update(|cx| {
+            let mut manager = std::mem::take(cx.global_mut::<Manager>());
+            manager.scan = None;
+            if manager.requested && !manager.released && manager.generation == generation {
+                match result {
+                    Ok(layout) => {
+                        if let Err(error) = open_window(layout, &mut manager, cx) {
+                            log::warn!("Cannot open taskbar lyric window: {error:#}");
+                            schedule_retry(&mut manager, cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("Taskbar lyric is unavailable: {error}");
+                        if error.contains("requires Windows 11") {
+                            preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
+                        } else {
+                            schedule_retry(&mut manager, cx);
+                        }
+                    }
+                }
+            }
+            cx.set_global(manager);
+        });
+    }));
+}
+
+fn schedule_retry(manager: &mut Manager, cx: &mut App) {
+    if manager.retry.is_some() || !manager.requested || manager.released {
+        return;
+    }
+    let generation = manager.generation;
+    manager.retry = Some(cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(5)).await;
+        cx.update(|cx| {
+            let mut manager = std::mem::take(cx.global_mut::<Manager>());
+            manager.retry = None;
+            if manager.requested && !manager.released && manager.generation == generation {
+                begin_scan(&mut manager, cx);
+            }
+            cx.set_global(manager);
+        });
+    }));
+}
+
+fn choose_space(layout: &Layout, preference: TaskbarLyricPosition) -> Option<(Rect, bool)> {
+    let left = layout.left;
+    let right = layout.right;
+    let selected = match preference {
+        TaskbarLyricPosition::Left if left.width > 0 => Some((left, false)),
+        TaskbarLyricPosition::Right if right.width > 0 => Some((right, true)),
+        TaskbarLyricPosition::Auto if layout.is_centered => {
+            if left.width >= right.width {
+                Some((left, false))
+            } else {
+                Some((right, true))
+            }
+        }
+        TaskbarLyricPosition::Auto if right.width > 0 => Some((right, true)),
+        _ => None,
+    };
+    selected.filter(|(rect, _)| rect.width > 0).or({
+        if right.width > 0 {
+            Some((right, true))
+        } else if left.width > 0 {
+            Some((left, false))
+        } else {
+            None
+        }
+    })
+}
+
+fn placement(
+    layout: &Layout,
+    preferences: &preferences::TaskbarLyricSettings,
+) -> Result<(Rect, bool)> {
+    let (area, right) =
+        choose_space(layout, preferences.position).context("no free taskbar area is available")?;
+    let scale = layout.dpi as f32 / 96.;
+    ensure!(scale.is_finite() && scale > 0., "taskbar DPI is invalid");
+    let left_margin = (preferences.left_margin * scale).round() as i32;
+    let right_margin = (preferences.right_margin * scale).round() as i32;
+    let x = area.x.saturating_add(left_margin);
+    let width = area
+        .width
+        .saturating_sub(left_margin)
+        .saturating_sub(right_margin);
+    ensure!(
+        width as f32 / scale >= 120.,
+        "less than 120 DIP taskbar space remains"
+    );
+    let maximum = if preferences.auto_max_width {
+        width
+    } else {
+        ((preferences.max_width * scale).round() as i32).min(width)
+    };
+    let origin_x = if right { x + width - maximum } else { x };
+    Ok((
+        Rect {
+            x: origin_x,
+            y: area.y,
+            width: maximum,
+            height: area.height,
+        },
+        right,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        layout::{Layout, Rect},
+        placement,
+        view::shape_width,
+    };
+    use crate::preferences::{self, TaskbarLyricPosition};
+
+    fn layout() -> Layout {
+        Layout {
+            taskbar: 1,
+            explorer_pid: 2,
+            dpi: 96,
+            build: 26100,
+            taskbar_rect: Rect {
+                x: 0,
+                y: 1392,
+                width: 2560,
+                height: 48,
+            },
+            left: Rect {
+                x: 0,
+                y: 1392,
+                width: 1000,
+                height: 48,
+            },
+            right: Rect {
+                x: 1600,
+                y: 1392,
+                width: 800,
+                height: 48,
+            },
+            is_centered: true,
+            is_light: true,
+            automation_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn automatic_width_uses_the_larger_centered_taskbar_space() {
+        let (bounds, right) = placement(&layout(), &preferences::TaskbarLyricSettings::default())
+            .expect("a free taskbar area");
+        assert!(!right);
+        assert_eq!(
+            bounds,
+            Rect {
+                x: 0,
+                y: 1392,
+                width: 1000,
+                height: 48
+            }
+        );
+    }
+
+    #[test]
+    fn fixed_width_and_margins_preserve_the_right_anchor() {
+        let settings = preferences::TaskbarLyricSettings {
+            position: TaskbarLyricPosition::Right,
+            auto_max_width: false,
+            max_width: 400.,
+            left_margin: 20.,
+            right_margin: 30.,
+            ..Default::default()
+        };
+        let (bounds, right) = placement(&layout(), &settings).expect("right taskbar area");
+        assert!(right);
+        assert_eq!(
+            bounds,
+            Rect {
+                x: 1970,
+                y: 1392,
+                width: 400,
+                height: 48
+            }
+        );
+    }
+
+    #[test]
+    fn taskbar_content_shrink_has_a_minimum_clickable_width() {
+        assert_eq!(shape_width(400., 40., true), 120.);
+        assert_eq!(shape_width(400., 260., true), 260.);
+        assert_eq!(shape_width(400., 600., true), 400.);
+        assert_eq!(shape_width(400., 120., false), 400.);
+    }
+}
+
+fn open_window(layout: Layout, manager: &mut Manager, cx: &mut App) -> Result<()> {
+    let prefs = cx.global::<Preferences>().taskbar_lyric.clone();
+    let (bounds, anchor_right) = placement(&layout, &prefs)?;
+    let scale = layout.dpi as f32 / 96.;
+    let client = cx.global::<crate::actions::Controller>().client.clone();
+    let handle = cx.open_window(
+        WindowOptions {
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            focus: false,
+            show: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(bounds.x as f32 / scale), px(bounds.y as f32 / scale)),
+                size(
+                    px(bounds.width as f32 / scale),
+                    px(bounds.height as f32 / scale),
+                ),
+            ))),
+            window_min_size: Some(size(px(1.), px(1.))),
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(|cx| TaskbarLyric::new(client, anchor_right, layout.is_light, window, cx))
+        },
+    )?;
+    manager.handle = Some(handle);
+    manager.layout = Some(layout.clone());
+    manager.bounds = Some(bounds);
+    manager.settings = Some(prefs);
+    manager.anchor_right = anchor_right;
+    schedule_configure(handle, layout, bounds, manager.generation, true, cx);
+    Ok(())
+}
+
+fn apply_layout(layout: &Layout, manager: &mut Manager, cx: &mut App) -> Result<()> {
+    let preferences = cx.global::<Preferences>().taskbar_lyric.clone();
+    let (bounds, anchor_right) = placement(layout, &preferences)?;
+    let Some(handle) = manager.handle else {
+        return Ok(());
+    };
+    handle.update(cx, |this, window, cx| {
+        if this.update_layout(anchor_right, layout.is_light) {
+            cx.notify();
+        }
+        crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
+    })??;
+    manager.bounds = Some(bounds);
+    manager.anchor_right = anchor_right;
+    manager.settings = Some(preferences);
+    schedule_configure(
+        handle,
+        layout.clone(),
+        bounds,
+        manager.generation,
+        false,
+        cx,
+    );
+    Ok(())
+}
+
+/// HWND placement synchronously dispatches move/resize messages back into GPUI.
+/// Run it after the current App update releases its RefCell borrow.
+fn schedule_configure(
+    handle: WindowHandle<TaskbarLyric>,
+    layout: Layout,
+    bounds: Rect,
+    generation: u64,
+    start_watchers: bool,
+    cx: &mut App,
+) {
+    let mut app = cx.to_async();
+    cx.foreground_executor()
+        .spawn(async move {
+            let configured = (|| -> Result<()> {
+                let hwnd = handle.update(&mut app, |_, window, _| {
+                    crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
+                })??;
+                ensure!(
+                    layout::still_current(&layout),
+                    "taskbar changed during taskbar lyric configuration"
+                );
+                native::configure(hwnd, &layout, bounds)?;
+                ensure!(
+                    native::alive(hwnd),
+                    "taskbar lyric HWND was destroyed during setup"
+                );
+                Ok(())
+            })();
+            app.update(|cx| {
+                let mut manager = std::mem::take(cx.global_mut::<Manager>());
+                let is_current = manager.generation == generation
+                    && manager
+                        .handle
+                        .is_some_and(|current| current.window_id() == handle.window_id());
+                if !is_current {
+                    close_window(handle, cx);
+                } else if let Err(error) = configured {
+                    log::warn!("Cannot configure taskbar lyric window: {error:#}");
+                    manager.handle = None;
+                    manager.poll = None;
+                    manager.refresh = None;
+                    close_window(handle, cx);
+                    manager.layout = None;
+                    manager.bounds = None;
+                    manager.settings = None;
+                    if manager.requested && !manager.released {
+                        schedule_retry(&mut manager, cx);
+                    }
+                } else if start_watchers {
+                    start_poll(&mut manager, layout.clone(), cx);
+                    start_refresh(&mut manager, cx);
+                }
+                cx.set_global(manager);
+            });
+        })
+        .detach();
+}
+
+fn start_refresh(manager: &mut Manager, cx: &mut App) {
+    let generation = manager.generation;
+    manager.refresh = Some(cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let receiver = cx.update(|cx| {
+                let mut manager = std::mem::take(cx.global_mut::<Manager>());
+                let receiver =
+                    if manager.requested && !manager.released && manager.generation == generation {
+                        manager
+                            .scanner
+                            .as_mut()
+                            .and_then(|scanner| scanner.scan().ok())
+                    } else {
+                        None
+                    };
+                cx.set_global(manager);
+                receiver
+            });
+            let Some(receiver) = receiver else { break };
+            let result = receiver.recv().await;
+            cx.update(|cx| {
+                let mut manager = std::mem::take(cx.global_mut::<Manager>());
+                if manager.requested
+                    && !manager.released
+                    && manager.generation == generation
+                    && let Ok(Ok(layout)) = result
+                    && manager.layout.as_ref() != Some(&layout)
+                {
+                    match apply_layout(&layout, &mut manager, cx) {
+                        Ok(()) => manager.layout = Some(layout),
+                        Err(error) => {
+                            log::warn!("Cannot refresh taskbar lyric placement: {error:#}")
+                        }
+                    }
+                }
+                cx.set_global(manager);
+            });
+        }
+    }));
+}
+
+fn start_poll(manager: &mut Manager, layout: Layout, cx: &mut App) {
+    let Some(handle) = manager.handle else { return };
+    let generation = manager.generation;
+    manager.poll = Some(cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let target = cx.update(|cx| {
+                let (requested, released, current_generation, anchor_right) = {
+                    let manager = cx.global::<Manager>();
+                    (
+                        manager.requested,
+                        manager.released,
+                        manager.generation,
+                        manager.anchor_right,
+                    )
+                };
+                if !requested || released || current_generation != generation {
+                    return None;
+                }
+                let hwnd = handle
+                    .update(cx, |_, window, _| {
+                        crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
+                    })
+                    .ok()?
+                    .ok()?;
+                if !layout::still_current(&layout) {
+                    return None;
+                }
+                Some((hwnd, anchor_right))
+            });
+            let valid = target.and_then(|(hwnd, anchor_right)| {
+                if let Err(error) = native::sync_z_order(hwnd, layout.taskbar) {
+                    log::warn!("Cannot synchronize taskbar lyric z-order: {error:#}");
+                    return None;
+                }
+                let taskbar_light = layout::taskbar_is_light();
+                cx.update(|cx| {
+                    let manager = cx.global::<Manager>();
+                    if !manager.requested
+                        || manager.released
+                        || manager.generation != generation
+                        || !manager
+                            .handle
+                            .is_some_and(|current| current.window_id() == handle.window_id())
+                    {
+                        return None;
+                    }
+                    let _ = handle.update(cx, |this, _, cx| {
+                        if this.update_layout(anchor_right, taskbar_light) {
+                            cx.notify();
+                        }
+                    });
+                    Some(())
+                })
+            });
+            if valid.is_none() {
+                cx.update(|cx| {
+                    let mut manager = std::mem::take(cx.global_mut::<Manager>());
+                    if manager.generation == generation && manager.requested && !manager.released {
+                        manager.poll = None;
+                        manager.refresh = None;
+                        manager.retry = None;
+                        if let Some(handle) = manager.handle.take() {
+                            close_window(handle, cx);
+                        }
+                        manager.layout = None;
+                        manager.bounds = None;
+                        manager.settings = None;
+                        schedule_retry(&mut manager, cx);
+                    }
+                    cx.set_global(manager);
+                });
+                break;
+            }
+        }
+    }));
+}
+
+fn close_window(handle: WindowHandle<TaskbarLyric>, cx: &mut App) {
+    let hwnd = handle
+        .update(cx, |this, window, _cx| {
+            this.release();
+            crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
+        })
+        .ok()
+        .and_then(Result::ok);
+    let mut app = cx.to_async();
+    cx.foreground_executor()
+        .spawn(async move {
+            if let Some(hwnd) = hwnd
+                && handle
+                    .update(&mut app, |_, window, _| {
+                        crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
+                    })
+                    .is_ok_and(|current| current.is_ok_and(|current| current == hwnd))
+            {
+                native::hide(hwnd);
+                native::detach(hwnd);
+            }
+            let _ = handle.update(&mut app, |_, window, _| window.remove_window());
+        })
+        .detach();
+}
+
+pub(super) fn closed(id: gpui_kit::WindowId, released: bool, cx: &mut App) {
+    let mut manager = std::mem::take(cx.global_mut::<Manager>());
+    let matches = manager
+        .handle
+        .is_some_and(|handle| handle.window_id() == id);
+    if matches {
+        manager.handle = None;
+        manager.poll = None;
+        manager.refresh = None;
+        manager.retry = None;
+        manager.layout = None;
+        manager.bounds = None;
+        manager.settings = None;
+        manager.generation = manager.generation.wrapping_add(1);
+        if !released && manager.requested {
+            preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
+        }
+    }
+    cx.set_global(manager);
+}
+
+pub(super) fn release(cx: &mut App) {
+    let mut manager = std::mem::take(cx.global_mut::<Manager>());
+    if !manager.released {
+        manager.released = true;
+        manager.requested = false;
+        manager.generation = manager.generation.wrapping_add(1);
+        manager.scan = None;
+        manager.poll = None;
+        manager.refresh = None;
+        manager.retry = None;
+        if let Some(scanner) = &mut manager.scanner {
+            scanner.cancel();
+        }
+        if let Some(handle) = manager.handle.take() {
+            close_window(handle, cx);
+        }
+    }
+    let scanner = manager.scanner.take();
+    cx.set_global(manager);
+    drop(scanner);
+}

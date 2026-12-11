@@ -17,7 +17,7 @@ struct Field {
     group: Option<&'static str>,
     value: fn(&mut FontPreferences) -> &mut String,
 }
-fn fields() -> [Field; 7] {
+fn fields() -> [Field; 9] {
     [
         Field {
             label: "settings.application_font",
@@ -60,6 +60,18 @@ fn fields() -> [Field; 7] {
             placeholder: "settings.follow_global",
             group: Some("settings.external_lyric_windows"),
             value: |p| &mut p.desktop_lyric,
+        },
+        Field {
+            label: "settings.option_island_font",
+            placeholder: "settings.follow_global",
+            group: Some("settings.external_lyric_windows"),
+            value: |p| &mut p.dynamic_island,
+        },
+        Field {
+            label: "settings.option_taskbar_font",
+            placeholder: "settings.follow_global",
+            group: Some("settings.external_lyric_windows"),
+            value: |p| &mut p.taskbar_lyric,
         },
     ]
 }

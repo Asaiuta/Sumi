@@ -1,4 +1,4 @@
-"""Capture full-client screenshots for the AudioPlayer GPUI visual matrix."""
+"""Capture GPUI client, external-window, and taskbar visual scenarios."""
 
 import argparse
 import hashlib
@@ -46,6 +46,7 @@ OPERATIONS = {
     "account",
     "navigate_and_upload",
     "desktop_lyrics",
+    "taskbar_lyrics",
     "queue",
     "full_player",
     "playlist",
@@ -277,7 +278,7 @@ def activate_scene(endpoint, window, scenario, tracks=None):
         wait_for_route(endpoint, route)
         if operation == "navigate_and_upload":
             visual_action(endpoint, {"kind": "cloud_upload", "open": True})
-    elif operation in {"settings", "account", "desktop_lyrics", "queue", "full_player"}:
+    elif operation in {"settings", "account", "desktop_lyrics", "taskbar_lyrics", "queue", "full_player"}:
         visual_action(endpoint, {"kind": "navigate", "route": "home"})
         wait_for_route(endpoint, "home")
         if operation == "settings":
@@ -286,6 +287,14 @@ def activate_scene(endpoint, window, scenario, tracks=None):
             visual_action(endpoint, {"kind": "account", "open": scenario["open"]})
         elif operation == "desktop_lyrics":
             visual_action(endpoint, {"kind": "desktop_lyrics", "open": True})
+        elif operation == "taskbar_lyrics":
+            action = {
+                "kind": "taskbar_lyrics",
+                "open": True,
+                "motion_fixture": scenario.get("motion_fixture", True),
+            }
+            action.update(scenario.get("taskbar_settings", {}))
+            visual_action(endpoint, action)
         elif operation == "queue":
             visual_action(endpoint, {"kind": "queue", "open": True})
         elif operation == "full_player":
@@ -315,7 +324,7 @@ def readiness_state(endpoint, window, scenario, account, timeout=20):
     route = scenario.get("route", "cloud" if operation == "navigate_and_upload" else None)
     if operation == "desktop_lyrics":
         route = "home"
-    if operation in {"settings", "account"} or operation in {"queue", "full_player"}:
+    if operation in {"settings", "account", "taskbar_lyrics"} or operation in {"queue", "full_player"}:
         route = "home"
     deadline = time.monotonic() + timeout
     last_state = None
@@ -362,11 +371,41 @@ def readiness_state(endpoint, window, scenario, account, timeout=20):
                 and isinstance(state.get("desktop_lyrics_hwnd"), int)
                 and state["lyrics_ready"]
             )
+        elif operation == "taskbar_lyrics":
+            taskbar = state.get("taskbar_lyrics") or {}
+            ready = (
+                ready
+                and taskbar.get("status") == "visible"
+                and isinstance(taskbar.get("hwnd"), int)
+            )
         if ready:
             return state
         time.sleep(0.1)
     raise TimeoutError(
         f"scene did not reach its requested UI state: {scenario['id']}; last state={last_state}"
+    )
+
+
+def wait_for_taskbar_paint(endpoint, window, scenario, account, timeout=5):
+    deadline = time.monotonic() + timeout
+    last_state = None
+    while time.monotonic() < deadline:
+        state = readiness_state(endpoint, window, scenario, account, timeout=1)
+        last_state = state
+        taskbar = state.get("taskbar_lyrics") or {}
+        view = taskbar.get("view") or {}
+        rows = [row for row in view.get("row_geometry", []) if not row.get("exiting")]
+        if (
+            taskbar.get("status") == "visible"
+            and isinstance(taskbar.get("hwnd"), int)
+            and view.get("painted_rows", 0) > 0
+            and rows
+            and all(float(row.get("opacity", 0)) >= 0.99 for row in rows)
+        ):
+            return state
+        time.sleep(0.1)
+    raise TimeoutError(
+        f"taskbar lyric window did not finish painting: {scenario['id']}; last state={last_state}"
     )
 
 
@@ -406,6 +445,15 @@ def close_scene(endpoint, window, scenario):
         visual_action(endpoint, {"kind": "full_player", "open": False})
     elif operation == "desktop_lyrics":
         visual_action(endpoint, {"kind": "desktop_lyrics", "open": False})
+    elif operation == "taskbar_lyrics":
+        visual_action(
+            endpoint,
+            {
+                "kind": "taskbar_lyrics",
+                "open": False,
+                "motion_fixture": scenario.get("motion_fixture", True),
+            },
+        )
     time.sleep(0.25)
 
 
@@ -419,6 +467,11 @@ def parser():
     capture.add_argument("--out", type=Path, required=True)
     capture.add_argument("--catalog", type=Path, default=CATALOG)
     capture.add_argument("--scenarios", nargs="+")
+    capture.add_argument(
+        "--allow-missing-reference-manifest",
+        action="store_true",
+        help="capture implementation output without claiming paired SPlayer evidence",
+    )
     capture.add_argument("--empty-library", action="store_true")
     capture.add_argument("--width", type=int, default=1280)
     capture.add_argument("--height", type=int, default=800)
@@ -430,8 +483,18 @@ def capture(args):
     if args.width < 960 or args.height < 640 or args.settle < 0:
         raise ValueError("viewport must be at least 960x640 and settle must be nonnegative")
     catalog = load_catalog(args.catalog)
-    reference_manifest_path = same_project_drive(ROOT / catalog["reference_manifest"])
-    reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
+    reference_manifest_path = (ROOT / catalog["reference_manifest"]).resolve()
+    if not reference_manifest_path.is_relative_to(ROOT):
+        raise ValueError("reference manifest must remain inside AudioPlayer")
+    if reference_manifest_path.is_file():
+        reference_manifest = json.loads(reference_manifest_path.read_text(encoding="utf-8"))
+    elif args.allow_missing_reference_manifest:
+        reference_manifest = None
+    else:
+        raise FileNotFoundError(
+            f"SPlayer-Next reference manifest is missing: {reference_manifest_path}; "
+            "use --allow-missing-reference-manifest for a non-paired implementation capture"
+        )
     scenarios = selected_scenarios(catalog, args.scenarios)
     if args.empty_library and any(scenario.get("requires_track") for scenario in scenarios):
         raise ValueError("--empty-library cannot capture scenarios that require a track")
@@ -475,12 +538,16 @@ def capture(args):
             "path": str(ROOT / catalog["reference_catalog"]),
             "sha256": sha256(ROOT / catalog["reference_catalog"]),
         },
-        reference_manifest={
-            "path": str(reference_manifest_path),
-            "sha256": sha256(reference_manifest_path),
-            "catalog_sha256": reference_manifest.get("catalog_sha256"),
-            "fixture": reference_manifest.get("results", [{}])[0].get("fixture_data"),
-        },
+        reference_manifest=(
+            {
+                "path": str(reference_manifest_path),
+                "sha256": sha256(reference_manifest_path),
+                "catalog_sha256": reference_manifest.get("catalog_sha256"),
+                "fixture": reference_manifest.get("results", [{}])[0].get("fixture_data"),
+            }
+            if reference_manifest is not None
+            else {"status": "missing", "path": str(reference_manifest_path)}
+        ),
         requested_viewport=[args.width, args.height],
         fixture={"status": "pending"},
         scenarios=manifest_scenarios,
@@ -489,6 +556,11 @@ def capture(args):
             "Every captured scene is checked against the active GPUI route, account, dialog, or owned overlay window.",
             "Three settled captures with bounded pixel changes are required for stable_frames=3.",
             "SPlayer-Next-only surfaces remain explicit unsupported entries and do not produce fabricated screenshots.",
+            *(
+                []
+                if reference_manifest is not None
+                else ["No SPlayer-Next capture manifest was available; this run is implementation-only, not paired visual evidence."]
+            ),
             "The application uses a fresh data directory and local generated media. Provider requests use an unreachable loopback proxy with bypass disabled.",
         ],
     )
@@ -496,7 +568,7 @@ def capture(args):
 
     from embedded import start_embedded
     from capture import sha256 as fixture_sha256
-    from windows import NativeWindow
+    from windows import NativeWindow, VisibleWindowRegion
 
     app = endpoint = window = None
     app_directory = out / "app"
@@ -569,7 +641,16 @@ def capture(args):
                         capture_window = NativeWindow.from_owned_handle(
                             app.process, state["desktop_lyrics_hwnd"]
                         )
+                    elif scenario["operation"] == "taskbar_lyrics":
+                        capture_window = VisibleWindowRegion.from_owned_handle(
+                            app.process, state["taskbar_lyrics"]["hwnd"]
+                        )
                     time.sleep(max(args.settle, 0.6))
+                    if scenario["operation"] == "taskbar_lyrics":
+                        state = wait_for_taskbar_paint(endpoint, window, scenario, account)
+                        capture_window = VisibleWindowRegion.from_owned_handle(
+                            app.process, state["taskbar_lyrics"]["hwnd"]
+                        )
                     image, stable_frames, samples = capture_stable(capture_window)
                     filename = f"{scenario['id']}--{account}.png"
                     path = images / filename
@@ -597,6 +678,7 @@ def capture(args):
                             "cloud_upload_dialog": state.get("cloud_upload_dialog"),
                             "liked_online": state.get("liked_online"),
                             "desktop_lyrics_hwnd": state.get("desktop_lyrics_hwnd"),
+                            "taskbar_lyrics": state.get("taskbar_lyrics"),
                             "lyrics_ready": state.get("lyrics_ready"),
                             "full_player_open": state.get("full_player", state.get("full_player_open")),
                             "queue_open": state.get("queue", state.get("queue_open")),

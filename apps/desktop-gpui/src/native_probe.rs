@@ -321,6 +321,28 @@ enum VisualAction {
     DesktopLyrics {
         open: bool,
     },
+    DynamicIsland {
+        open: bool,
+        #[serde(default)]
+        fixture: bool,
+        #[serde(default)]
+        transition: Option<crate::preferences::DynamicIslandTransition>,
+        #[serde(default)]
+        non_occlusive: Option<bool>,
+        #[serde(default)]
+        double_line: Option<bool>,
+        #[serde(default)]
+        show_translation: Option<bool>,
+    },
+    TaskbarLyrics {
+        open: bool,
+        #[serde(default)]
+        motion_fixture: bool,
+        #[serde(default)]
+        auto_max_width: Option<bool>,
+        #[serde(default)]
+        auto_adjust_occupied_space: Option<bool>,
+    },
     PlaybackSpeed {
         open: bool,
     },
@@ -529,6 +551,9 @@ fn visual(
             state["volume_slider_dragging"] = slider_dragging.into();
             state["volume_position"] = volume_position.into();
             state["desktop_lyrics_hwnd"] = crate::desktop_lyrics::probe::window(cx).into();
+            state["dynamic_island_hwnd"] = crate::external_lyrics::island_hwnd(cx).into();
+            state["dynamic_island"] = crate::external_lyrics::island_probe_state(cx);
+            state["taskbar_lyrics"] = crate::external_lyrics::taskbar_probe_state(cx);
             return Ok(state);
         }
         VisualAction::Navigate { route } => {
@@ -676,8 +701,59 @@ fn visual(
                 .desktop_lyric
                 .enabled;
             if enabled != open {
-                crate::desktop_lyrics::toggle(cx);
+                crate::external_lyrics::toggle_desktop(cx);
             }
+        }
+        VisualAction::DynamicIsland {
+            open,
+            fixture,
+            transition,
+            non_occlusive,
+            double_line,
+            show_translation,
+        } => {
+            let client = cx.global::<crate::actions::Controller>().client.clone();
+            if fixture {
+                crate::service_adapter::probe::dynamic_island_lyrics(&client, open);
+            }
+            crate::preferences::change(cx, |p| {
+                p.dynamic_island.enabled = open;
+                if let Some(transition) = transition {
+                    p.dynamic_island.transition = transition;
+                }
+                if let Some(non_occlusive) = non_occlusive {
+                    p.dynamic_island.non_occlusive = non_occlusive;
+                }
+                if let Some(double_line) = double_line {
+                    p.dynamic_island.double_line = double_line;
+                }
+                if let Some(show_translation) = show_translation {
+                    p.dynamic_island.show_translation = show_translation;
+                }
+            });
+            crate::external_lyrics::sync(cx);
+        }
+        VisualAction::TaskbarLyrics {
+            open,
+            motion_fixture,
+            auto_max_width,
+            auto_adjust_occupied_space,
+        } => {
+            if auto_max_width.is_some() || auto_adjust_occupied_space.is_some() {
+                crate::preferences::change(cx, |p| {
+                    if let Some(value) = auto_max_width {
+                        p.taskbar_lyric.auto_max_width = value;
+                    }
+                    if let Some(value) = auto_adjust_occupied_space {
+                        p.taskbar_lyric.auto_adjust_occupied_space = value;
+                    }
+                });
+            }
+            return Ok(crate::external_lyrics::taskbar_probe_command(
+                open,
+                motion_fixture,
+                cx,
+            ));
         }
     }
     Ok(json!({}))

@@ -12,6 +12,8 @@ pub struct FontPreferences {
     pub korean: String,
     pub latin: String,
     pub desktop_lyric: String,
+    pub dynamic_island: String,
+    pub taskbar_lyric: String,
 }
 
 #[derive(Clone)]
@@ -29,6 +31,8 @@ pub struct ResolvedFonts {
     pub app: Font,
     pub lyrics: LyricFonts,
     pub desktop_lyric: Font,
+    pub dynamic_island: Font,
+    pub taskbar_lyric: Font,
     pub revision: u64,
 }
 impl Global for ResolvedFonts {}
@@ -104,6 +108,8 @@ pub fn apply(preferences: &FontPreferences, cx: &mut App) {
         .map_or(0, |fonts| fonts.revision + 1);
     cx.set_global(ResolvedFonts {
         desktop_lyric: resolve(&preferences.desktop_lyric, &app),
+        dynamic_island: resolve(&preferences.dynamic_island, &app),
+        taskbar_lyric: resolve(&preferences.taskbar_lyric, &app),
         app,
         lyrics,
         revision,

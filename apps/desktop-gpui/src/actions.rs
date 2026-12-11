@@ -130,7 +130,16 @@ pub fn dispatch(action: Action, cx: &mut App) {
     }
     if let Action::Shortcut(shortcut) = &action {
         if *shortcut == shortcuts::Action::DesktopLyrics {
-            crate::desktop_lyrics::toggle(cx);
+            crate::external_lyrics::toggle_desktop(cx);
+            return;
+        }
+        if *shortcut == shortcuts::Action::DynamicIsland {
+            crate::external_lyrics::toggle_island(cx);
+            return;
+        }
+        #[cfg(windows)]
+        if *shortcut == shortcuts::Action::TaskbarLyrics {
+            crate::external_lyrics::toggle_taskbar(cx);
             return;
         }
         let owner = cx.global::<Controller>();
@@ -283,6 +292,7 @@ fn shortcut_command(
 ) -> Option<Command> {
     use shortcuts::Action;
     Some(match action {
+        Action::TaskbarLyrics => return None,
         Action::TogglePlay => Command::TogglePlay,
         Action::Previous => Command::Previous,
         Action::Next => Command::Next,
@@ -306,6 +316,7 @@ fn shortcut_command(
                 },
         )),
         Action::DesktopLyrics
+        | Action::DynamicIsland
         | Action::OpenPlayer
         | Action::ClosePlayer
         | Action::Queue

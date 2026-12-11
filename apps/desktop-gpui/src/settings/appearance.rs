@@ -567,6 +567,13 @@ describe_settings! {
         "settings.font_settings",
         "settings.configure_fonts_for_the_app_lyrics_and_external_lyric_windows",
     );
+    ISLAND_FONT = Setting::text(
+        Category::Appearance,
+        "settings.option_island_font",
+        "settings.dynamic_island_font_help",
+    )
+    .located_at(FONT_SETTINGS)
+    .in_group("settings.fonts");
     SONG_LIST_STYLE = Setting::text(
         Category::Appearance,
         "settings.song_list_style",

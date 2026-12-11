@@ -28,6 +28,8 @@ pub enum Action {
     Repeat,
     Shuffle,
     DesktopLyrics,
+    DynamicIsland,
+    TaskbarLyrics,
     OpenPlayer,
     ClosePlayer,
     Queue,
@@ -36,7 +38,8 @@ pub enum Action {
     FindInPage,
 }
 impl Action {
-    pub const ALL: [Self; 16] = [
+    #[cfg(windows)]
+    pub const ALL: [Self; 18] = [
         Self::TogglePlay,
         Self::Previous,
         Self::Next,
@@ -47,6 +50,28 @@ impl Action {
         Self::Repeat,
         Self::Shuffle,
         Self::DesktopLyrics,
+        Self::DynamicIsland,
+        Self::TaskbarLyrics,
+        Self::OpenPlayer,
+        Self::ClosePlayer,
+        Self::Queue,
+        Self::Search,
+        Self::Settings,
+        Self::FindInPage,
+    ];
+    #[cfg(not(windows))]
+    pub const ALL: [Self; 17] = [
+        Self::TogglePlay,
+        Self::Previous,
+        Self::Next,
+        Self::SeekBack,
+        Self::SeekForward,
+        Self::VolumeUp,
+        Self::VolumeDown,
+        Self::Repeat,
+        Self::Shuffle,
+        Self::DesktopLyrics,
+        Self::DynamicIsland,
         Self::OpenPlayer,
         Self::ClosePlayer,
         Self::Queue,
@@ -65,7 +90,8 @@ impl Action {
             | Self::VolumeDown
             | Self::Repeat
             | Self::Shuffle => ActionGroup::Playback,
-            Self::DesktopLyrics => ActionGroup::Windows,
+            Self::DesktopLyrics | Self::DynamicIsland => ActionGroup::Windows,
+            Self::TaskbarLyrics => ActionGroup::Windows,
             Self::OpenPlayer
             | Self::ClosePlayer
             | Self::Queue
@@ -86,6 +112,8 @@ impl Action {
             Self::Repeat => crate::tr!("shortcuts.cycle_repeat_mode"),
             Self::Shuffle => crate::tr!("shortcuts.toggle_shuffle"),
             Self::DesktopLyrics => crate::tr!("shortcuts.toggle_desktop_lyric"),
+            Self::DynamicIsland => crate::tr!("shortcuts.toggle_dynamic_island"),
+            Self::TaskbarLyrics => crate::tr!("shortcuts.toggle_taskbar_lyric"),
             Self::OpenPlayer => crate::tr!("shortcuts.open_player_view"),
             Self::ClosePlayer => crate::tr!("shortcuts.close_player_view"),
             Self::Queue => crate::tr!("shortcuts.show_hide_playlist"),
@@ -138,6 +166,8 @@ impl Action {
             Self::Repeat => "r",
             Self::Shuffle => "s",
             Self::DesktopLyrics => "l",
+            Self::DynamicIsland => "i",
+            Self::TaskbarLyrics => "b",
             Self::OpenPlayer => "enter",
             Self::ClosePlayer => "escape",
             Self::Queue => "p",
@@ -515,7 +545,12 @@ mod tests {
                 .into_iter()
                 .filter(|action| action.group() == ActionGroup::Windows)
                 .collect::<Vec<_>>(),
-            vec![Action::DesktopLyrics]
+            vec![
+                Action::DesktopLyrics,
+                Action::DynamicIsland,
+                #[cfg(windows)]
+                Action::TaskbarLyrics,
+            ]
         );
         assert_eq!(
             Action::ALL

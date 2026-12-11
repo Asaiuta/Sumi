@@ -376,6 +376,11 @@ invalidates reuse. Effect receipts distinguish output tiles/working bytes from
 atlas padding/driver memory and CPU submission from GPU completion; count uploads,
 allocations/kernel builds independently.
 
+The local-cache settings can explicitly release the current and previous
+player-background scenes through `PlayerView`; a later player state update may
+request a new scene. This is an in-memory scene clear, not a persistent-file
+cache operation.
+
 Thumbnail identity is checked before I/O/decode. Apply DPI then 64 px buckets,
 capped at 320 including hover zoom. One entry per ID upgrades while retaining
 pixels; full admission keeps request identity for retry. Reject stale completions,
@@ -385,6 +390,8 @@ retention and temporaries are separate budgets. Thumbnail reads register the
 key with the rendering view for the lifetime of its frame state. The cache wakes
 those view IDs on changes or available admission and retires atlas images on
 the owning window. Rendered entries stay resident until their readers release them.
+Artist artwork uses a separate cache-key namespace so settings can invalidate
+artist thumbnails without evicting album covers, playlists or account avatars.
 
 ## Lyrics, timing and player tools
 
@@ -436,6 +443,39 @@ new lines: upward translation and fade with cubic-bezier(0.55,0,0.1,1). Do not
 settle first content just because font/layout is uninitialized. Restyling existing
 content settles immediately; disabled/reduced animation also settles. Stage owns
 this transition and frame demand, without a second whole-window timer/state.
+
+`external_lyrics::Controller` owns independent desktop-lyric and Dynamic Island
+window handles. On Windows, `external_lyrics::taskbar::Manager` separately owns
+the Win11 taskbar lyric window and UIA discovery worker. All three surfaces use
+the shared projection and glyph renderer; the Island and taskbar surface subscribe
+to playback, lyrics and artwork and keep only current/next projected rows. Their
+lyric clocks and deadlines stop while paused or hidden. Taskbar HWND setup and
+z-order changes run on the foreground executor after releasing the GPUI App borrow,
+because native move/resize messages synchronously re-enter GPUI. Island placement
+uses the current monitor work area, clamps drags to it, snaps within 8 px of its
+top edge and persists the final position on release/close. On Windows, non-occlusive
+mode alone enables click-through and 150 ms cursor polling; hover fades the content.
+The Island changes native width when projected content changes. Bounce animates its
+content transition; Smooth interpolates native width over 500 ms with spring easing
+and requests frames during the resize. Always-two-lines keeps an empty secondary row
+when the final lyric has no translation/next line or there is no track title. P4
+per-frame resize cost and paired SPlayer visual acceptance remain tracked in
+`reference/coverage.json`; P3 region clipping is only needed if the fixed-width
+fallback is selected (and for taskbar lyric hit regions).
+
+Taskbar lyrics support Windows 11's primary bottom taskbar only. The Explorer-owned
+popup uses UIA free-space discovery and no-activate handling, and refreshes layout
+on a five-second scan plus fast owner/z-order checks. Content regions are applied
+only when automatic width and occupied-space adjustment are both enabled; otherwise
+the full transparent HWND region remains active. The content-shrink control is
+disabled while automatic width is off. A hidden/unavailable taskbar suspends the
+surface and retries without clearing the saved enabled preference. All 15 taskbar controls,
+including the separate taskbar font selection, are connected on Windows and do not
+appear in `settings::unavailable`; non-Windows builds retain the unavailable entries.
+Preview-build runtime evidence and the remaining physical-click, Explorer-restart,
+retail-Win11 and paired-SPlayer gates are recorded in
+[`external lyric surface research`](../../research/11-12-external-lyric-surfaces/design.md)
+and `reference/coverage.json`.
 
 Windows locked overlay retains 150 ms cursor sampling until release: native lock
 bypasses pointer dispatch and hide/show notifications may be missing. Suspension
@@ -553,7 +593,9 @@ required behavior or reference.
 During the current cleanup, retain the settings UI for capabilities that are not
 yet connected, including their entries and localized explanations. The owner
 confirmed this temporary scope on 2026-12-09; removing an unused backend service
-does not authorize deleting its settings placeholder.
+does not authorize deleting its settings placeholder. Connected Windows 11 taskbar
+lyric controls are the exception: they live in the external-lyrics settings section
+and are not listed as unavailable on Windows.
 
 Sliders share hit testing/marks/disabled/preview-release/primitive geometry with
 settings-specific inset/tooltips. Presets update coherent parameters; release

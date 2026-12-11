@@ -1,11 +1,59 @@
 use super::{
+    Pose,
     content::{self, Item},
-    stage::Pose,
-    timing::{Timeline, Wake},
 };
+use crate::lyric_timing::{Timeline, Wake};
 use crate::theme::tokens;
 use crate::{controls::tint, preferences};
 use gpui_kit::*;
+
+#[derive(Clone, Copy)]
+pub(crate) struct LyricTextStyle {
+    pub font_size: f32,
+    pub word_by_word: bool,
+    pub auto_timing: bool,
+    pub played: preferences::Color,
+    pub unplayed: preferences::Color,
+    pub stroke: preferences::Color,
+    pub background_mask: bool,
+    pub mask: preferences::Color,
+    pub vertical_padding: f32,
+}
+impl LyricTextStyle {
+    pub(crate) fn desktop(style: &preferences::DesktopLyric) -> Self {
+        Self {
+            font_size: style.font_size,
+            word_by_word: style.word_by_word,
+            auto_timing: style.auto_timing,
+            played: preferences::Color::new(style.played, 1.),
+            unplayed: preferences::Color::new(style.unplayed, 1.),
+            stroke: style.stroke,
+            background_mask: style.background_mask,
+            mask: style.mask,
+            vertical_padding: 8.,
+        }
+    }
+    pub(crate) fn island(
+        style: &preferences::DynamicIslandSettings,
+        font_size: f32,
+        word_timed: bool,
+    ) -> Self {
+        Self {
+            font_size,
+            word_by_word: style.word_by_word && word_timed,
+            auto_timing: false,
+            played: style.played,
+            unplayed: style.unplayed,
+            stroke: preferences::Color::new(0, 0.),
+            background_mask: false,
+            mask: preferences::Color::new(0, 0.),
+            vertical_padding: 0.,
+        }
+    }
+    fn timed(self, item: &Item) -> bool {
+        item.timed_with(self.word_by_word, self.auto_timing)
+    }
+}
 
 struct Glyph {
     position: Point<Pixels>,
@@ -20,7 +68,7 @@ struct Span {
     start: f32,
     width: f32,
 }
-pub(super) struct Geometry {
+pub(crate) struct Geometry {
     glyphs: Vec<Glyph>,
     spans: Vec<Span>,
     pub width: f32,
@@ -29,12 +77,7 @@ pub(super) struct Geometry {
     timing: Timeline,
 }
 impl Geometry {
-    pub fn new(
-        item: &Item,
-        font: &Font,
-        style: &preferences::DesktopLyric,
-        window: &Window,
-    ) -> Self {
+    pub(crate) fn new(item: &Item, font: &Font, style: &LyricTextStyle, window: &Window) -> Self {
         let size = style.font_size;
         let text = &item.line.text;
         let runs = crate::typography::runs(text, font.clone(), rgb(tokens::WHITE).into());
@@ -71,11 +114,11 @@ impl Geometry {
             size * 1.5
         } else {
             ascent + descent
-        } + 8.;
+        } + style.vertical_padding;
         let baseline = px(if style.background_mask {
-            size * 0.75 + (ascent - descent) / 2.
+            size * 0.75 + (ascent - descent) / 2. + style.vertical_padding / 2.
         } else {
-            ascent
+            ascent + style.vertical_padding / 2.
         });
         let mut spans = Vec::new();
         let mut ranges = Vec::new();
@@ -112,19 +155,19 @@ impl Geometry {
             timing,
         }
     }
-    pub fn wake(&self, item: &Item, style: &preferences::DesktopLyric, position: f64) -> Wake {
-        if item.timed(style) && style.played != style.unplayed {
+    pub(crate) fn wake(&self, item: &Item, style: &LyricTextStyle, position: f64) -> Wake {
+        if style.timed(item) && style.played != style.unplayed {
             self.timing.wake(position)
         } else {
             Wake::Idle
         }
     }
-    pub fn paint(
+    pub(crate) fn paint(
         &self,
         origin: Point<Pixels>,
         pose: Pose,
         item: &Item,
-        style: &preferences::DesktopLyric,
+        style: &LyricTextStyle,
         position: f64,
         window: &mut Window,
     ) {
@@ -150,20 +193,20 @@ impl Geometry {
                 let _ = window.paint_emoji(at, glyph.font, glyph.id, px(self.size * pose.scale));
                 continue;
             }
-            let timed = item.timed(style);
+            let timed = style.timed(item);
             let span = glyph.word.and_then(|i| self.spans.get(i)).filter(|_| timed);
             let solid = if item.next && !item.placeholder {
                 style.unplayed
             } else {
                 style.played
             };
-            let paint = |window: &mut Window, color| {
+            let paint = |window: &mut Window, color: preferences::Color| {
                 let _ = window.paint_glyph(
                     at,
                     glyph.font,
                     glyph.id,
                     px(self.size * pose.scale),
-                    tint(color, pose.opacity),
+                    tint(color.rgb, color.alpha * pose.opacity),
                 );
             };
             // Both desktop lyric shadows use their independent stroke color.
@@ -211,11 +254,14 @@ impl Geometry {
                     return;
                 }
                 let mix = |shift: u32| {
-                    let a = (style.unplayed >> shift & 255u32) as f32;
-                    let b = (style.played >> shift & 255u32) as f32;
+                    let a = (style.unplayed.rgb >> shift & 255u32) as f32;
+                    let b = (style.played.rgb >> shift & 255u32) as f32;
                     (a + (b - a) * progress).round() as u32
                 };
-                let color = mix(16) << 16 | mix(8) << 8 | mix(0);
+                let color = preferences::Color::new(
+                    mix(16) << 16 | mix(8) << 8 | mix(0),
+                    style.unplayed.alpha + (style.played.alpha - style.unplayed.alpha) * progress,
+                );
                 window.with_content_mask(
                     Some(ContentMask {
                         bounds: Bounds::new(

@@ -6,16 +6,22 @@ use serde::{Deserialize, Serialize};
 pub mod backup;
 mod color;
 mod desktop_lyric;
+mod dynamic_island;
 pub mod maintenance;
+mod taskbar_lyric;
 pub use color::Color;
 pub mod fonts;
 mod invalidation;
 mod player_layout;
 pub use desktop_lyric::Placement as DesktopLyricPlacement;
 pub use desktop_lyric::{DesktopAlignment, DesktopLyric};
+pub use dynamic_island::{
+    DynamicIslandMode, DynamicIslandPlacement, DynamicIslandSettings, DynamicIslandTransition,
+};
 pub use invalidation::{Scope, observe, observe_in};
 pub use player_layout::PlayerLayout;
 pub use sumi_application::application::assets::motion::MotionCoverSource;
+pub use taskbar_lyric::{TaskbarLyricColorMode, TaskbarLyricPosition, TaskbarLyricSettings};
 mod fluid;
 mod local_lyrics;
 pub use fluid::{FluidBackground, FluidRenderer};
@@ -97,6 +103,8 @@ preferences! {
     lyric_offsets: LyricOffsets = LyricOffsets::default() => Lyrics;
     fonts: fonts::FontPreferences = fonts::FontPreferences::default() => Fonts;
     desktop_lyric: DesktopLyric = DesktopLyric::default() => DesktopLyrics;
+    dynamic_island: DynamicIslandSettings = DynamicIslandSettings::default() => DynamicIsland;
+    taskbar_lyric: TaskbarLyricSettings = TaskbarLyricSettings::default() => TaskbarLyrics;
     shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
     global_shortcuts: crate::shortcuts::Bindings = crate::shortcuts::Bindings::default() => Shortcuts;
     global_enabled: bool = true => Shortcuts;
@@ -203,6 +211,8 @@ impl Preferences {
         self.lyric_resolution.normalize();
         self.lyric_offsets.normalize();
         self.desktop_lyric.normalize();
+        self.dynamic_island.normalize();
+        self.taskbar_lyric.normalize();
         self.sidebar.normalize();
         self.shortcuts.normalize();
         self.global_shortcuts
@@ -324,6 +334,8 @@ pub fn preview(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
     let mut values = previous.clone();
     edit(&mut values);
     values.sidebar.normalize();
+    values.dynamic_island.normalize();
+    values.taskbar_lyric.normalize();
     if previous == values {
         return;
     }
@@ -363,6 +375,7 @@ mod preference_document_tests {
             "orpheus_protocol_enabled",
             "software_update",
             "sidebar_nav_groups",
+            "taskbar_lyric",
         ] {
             let mut document = serde_json::to_value(Preferences::default()).unwrap();
             document.as_object_mut().unwrap().remove(field);

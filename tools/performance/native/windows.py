@@ -16,7 +16,7 @@ import win32gui
 import win32process
 import win32service
 import win32ui
-from PIL import Image, ImageStat
+from PIL import Image, ImageGrab, ImageStat
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 psapi = c.WinDLL("psapi", use_last_error=True)
@@ -435,3 +435,30 @@ class NativeWindow:
     def close(self):
         if self.process.poll() is None and win32gui.IsWindow(self.hwnd):
             win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
+
+
+class VisibleWindowRegion:
+    """Capture the visible desktop pixels for a DComp window that PrintWindow cannot render."""
+
+    @classmethod
+    def from_owned_handle(cls, process, hwnd):
+        if (
+            process.poll() is not None
+            or not win32gui.IsWindowVisible(hwnd)
+            or win32process.GetWindowThreadProcessId(hwnd)[1] != process.pid
+        ):
+            raise RuntimeError("requested capture window is not a visible owned window")
+        window = cls.__new__(cls)
+        window.process, window.hwnd = process, hwnd
+        return window
+
+    def capture(self):
+        if self.process.poll() is not None or not win32gui.IsWindowVisible(self.hwnd):
+            raise RuntimeError("requested desktop capture window is no longer visible")
+        bounds = win32gui.GetWindowRect(self.hwnd)
+        start = time.perf_counter_ns()
+        image = ImageGrab.grab(bbox=bounds, all_screens=True)
+        end = time.perf_counter_ns()
+        if image.width == 0 or image.height == 0 or sum(ImageStat.Stat(image).stddev) < 5:
+            raise RuntimeError("desktop region capture failed or returned an empty image")
+        return image, start, end

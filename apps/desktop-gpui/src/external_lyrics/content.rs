@@ -7,15 +7,16 @@ use crate::{
 use std::{rc::Rc, sync::Arc};
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) enum Key {
+pub(crate) enum Key {
     Title,
     Artist,
+    EmptySecondary,
     Line(usize),
     Translation(usize),
 }
 
 #[derive(Clone)]
-pub(super) struct Item {
+pub(crate) struct Item {
     pub key: Key,
     pub line: Rc<LyricLine>,
     pub next: bool,
@@ -24,31 +25,37 @@ pub(super) struct Item {
 }
 
 impl Item {
-    pub fn same_line(&self, other: &Self) -> bool {
+    pub(crate) fn same_line(&self, other: &Self) -> bool {
         self.key == other.key && Rc::ptr_eq(&self.line, &other.line)
     }
-    pub fn same_presentation(&self, other: &Self) -> bool {
+    pub(crate) fn same_presentation(&self, other: &Self) -> bool {
         self.same_line(other) && self.next == other.next && self.alignment == other.alignment
     }
-    pub fn timed(&self, style: &DesktopLyric) -> bool {
-        style.word_by_word && !self.placeholder && (style.auto_timing || self.line.words.len() > 1)
+    pub(crate) fn timed_with(&self, word_by_word: bool, auto_timing: bool) -> bool {
+        word_by_word && !self.placeholder && (auto_timing || self.line.words.len() > 1)
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Layout {
-    translation: bool,
-    double_line: bool,
-    alignment: DesktopAlignment,
-    auto_timing: bool,
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ProjectionOptions {
+    pub translation: bool,
+    pub double_line: bool,
+    pub alignment: DesktopAlignment,
+    pub auto_timing: bool,
+    pub placeholder_title: String,
+    pub fallback_artist: bool,
+    pub keep_empty_secondary: bool,
 }
-impl From<&DesktopLyric> for Layout {
+impl From<&DesktopLyric> for ProjectionOptions {
     fn from(style: &DesktopLyric) -> Self {
         Self {
             translation: style.translation,
             double_line: style.double_line,
             alignment: style.alignment,
             auto_timing: style.auto_timing,
+            placeholder_title: super::DESKTOP_PLACEHOLDER_TITLE.to_owned(),
+            fallback_artist: true,
+            keep_empty_secondary: false,
         }
     }
 }
@@ -56,14 +63,14 @@ impl From<&DesktopLyric> for Layout {
 /// Own only the current/next projection. Ordinary frames borrow it unchanged;
 /// promotion shares the previous next line with its existing shaped geometry.
 #[derive(Default)]
-pub(super) struct Projection {
+pub(crate) struct Projection {
     source: Arc<Vec<LyricLine>>,
     track: Option<String>,
     matched: bool,
     title: String,
     artist: String,
     duration: f64,
-    layout: Option<Layout>,
+    layout: Option<ProjectionOptions>,
     index: Option<usize>,
     items: Vec<Item>,
 }
@@ -75,6 +82,16 @@ impl Projection {
         position: f64,
         style: &DesktopLyric,
     ) -> &[Item] {
+        self.sync_with_options(playback, lyrics, position, ProjectionOptions::from(style))
+    }
+
+    pub(crate) fn sync_with_options(
+        &mut self,
+        playback: &Playback,
+        lyrics: &Lyrics,
+        position: f64,
+        options: ProjectionOptions,
+    ) -> &[Item] {
         let matched = lyrics.track == playback.file_path;
         let lines = if matched {
             lyrics.lines.as_slice()
@@ -82,21 +99,21 @@ impl Projection {
             &[]
         };
         let index = primary_index(lines, position);
-        let layout = Layout::from(style);
+        let layout = options.clone();
         let replaced = !Arc::ptr_eq(&self.source, &lyrics.lines)
             || self.track != playback.file_path
             || self.matched != matched
             || self.title != playback.title
             || self.artist != playback.artist
             || self.duration != playback.duration
-            || self.layout != Some(layout);
+            || self.layout.as_ref() != Some(&layout);
         if replaced || self.index != index {
             let previous = if replaced {
                 &[][..]
             } else {
                 self.items.as_slice()
             };
-            self.items = items(playback, lines, index, style, previous);
+            self.items = items(playback, lines, index, options, previous);
             self.index = index;
             if replaced {
                 self.source = lyrics.lines.clone();
@@ -110,7 +127,7 @@ impl Projection {
         }
         &self.items
     }
-    pub fn next_change(&self, position: f64) -> Option<f64> {
+    pub(crate) fn next_change(&self, position: f64) -> Option<f64> {
         let index = self.index?;
         let next = self.source.get(index + 1)?;
         [self.source[index].end_time, Some(next.time)]
@@ -144,27 +161,29 @@ fn items(
     playback: &Playback,
     lines: &[LyricLine],
     index: Option<usize>,
-    style: &DesktopLyric,
+    options: ProjectionOptions,
     previous: &[Item],
 ) -> Vec<Item> {
     let Some(index) = index else {
         // Untimed song information has no lyric row to alternate against.
         // Retain the explicit alignment, including the previous right fallback.
-        let alignment = match style.alignment {
+        let alignment = match options.alignment {
             DesktopAlignment::Left => LyricAlignment::Left,
             DesktopAlignment::Center => LyricAlignment::Center,
             DesktopAlignment::Right | DesktopAlignment::Alternating => LyricAlignment::Right,
         };
         let title = if playback.title.is_empty() {
-            super::WINDOW_TITLE
+            options.placeholder_title.as_str()
         } else {
             &playback.title
         };
         let mut items = vec![placeholder(Key::Title, title, false, alignment)];
-        if style.double_line && !playback.title.is_empty() {
+        if options.double_line && (!playback.title.is_empty() || options.keep_empty_secondary) {
             items.push(placeholder(
                 Key::Artist,
-                if playback.artist.is_empty() {
+                if !options.fallback_artist {
+                    ""
+                } else if playback.artist.is_empty() {
                     crate::tr!("desktop_lyrics.unknown_artist")
                 } else {
                     &playback.artist
@@ -175,11 +194,11 @@ fn items(
         }
         return items;
     };
-    let align = |i: usize| match style.alignment {
+    let align = |i: usize| match options.alignment {
         DesktopAlignment::Alternating => match lines[i].speaker {
             Some(0) => LyricAlignment::Left,
             Some(1) => LyricAlignment::Right,
-            _ => style.alignment.for_line(i),
+            _ => options.alignment.for_line(i),
         },
         explicit => explicit.for_line(i),
     };
@@ -198,7 +217,7 @@ fn items(
                 .unwrap_or(playback.duration)
                 .max(line.time),
         );
-        if style.auto_timing
+        if options.auto_timing
             && let Some(word) = crate::lyric_content::estimated_word(&line, playback.duration)
         {
             line.words.push(word);
@@ -212,7 +231,7 @@ fn items(
         }
     };
     let mut result = vec![item(index, false)];
-    if style.translation
+    if options.translation
         && let Some(text) = lines[index].translated.as_deref().filter(|t| !t.is_empty())
     {
         result.push(placeholder(
@@ -221,8 +240,12 @@ fn items(
             true,
             align(index),
         ));
-    } else if style.double_line && index + 1 < lines.len() {
-        result.push(item(index + 1, true));
+    } else if options.double_line {
+        if index + 1 < lines.len() {
+            result.push(item(index + 1, true));
+        } else if options.keep_empty_secondary {
+            result.push(placeholder(Key::EmptySecondary, "", true, align(index)));
+        }
     }
     result
 }
@@ -253,12 +276,12 @@ pub(super) fn sweep_range(word: &Word, line_start: f64) -> std::ops::Range<f64> 
     start..start + (word.end_time - start).max(0.001)
 }
 
-pub(super) fn scroll_progress(position: f64, activated: f64, start: f64, end: f64) -> f32 {
+pub(crate) fn scroll_progress(position: f64, activated: f64, start: f64, end: f64) -> f32 {
     let range = scroll_range(activated, start, end);
     ((position - range.start) / (range.end - range.start)).clamp(0., 1.) as f32
 }
 
-pub(super) fn scroll_range(activated: f64, start: f64, end: f64) -> std::ops::Range<f64> {
+pub(crate) fn scroll_range(activated: f64, start: f64, end: f64) -> std::ops::Range<f64> {
     let start = activated.max(start);
     let duration = (end - start).max(1.2);
     let motion = (duration - 2_f64.min(duration * 0.2)).max(0.001);
@@ -330,7 +353,13 @@ mod tests {
             alignment: DesktopAlignment::Alternating,
             ..DesktopLyric::default()
         };
-        let rows = items(&playback, &lines, Some(0), &style, &[]);
+        let rows = items(
+            &playback,
+            &lines,
+            Some(0),
+            ProjectionOptions::from(&style),
+            &[],
+        );
         assert_eq!(rows[0].alignment, LyricAlignment::Left);
         assert_eq!(rows[1].alignment, LyricAlignment::Right);
     }
@@ -376,6 +405,49 @@ mod tests {
         assert!(shown[1].next);
         assert!(lyrics.lines[0].words.is_empty());
     }
+
+    #[test]
+    fn island_double_line_keeps_blank_secondary_for_last_line_and_missing_title() {
+        let options = ProjectionOptions {
+            translation: true,
+            double_line: true,
+            alignment: DesktopAlignment::Center,
+            auto_timing: false,
+            placeholder_title: "SPlayer Next".into(),
+            fallback_artist: false,
+            keep_empty_secondary: true,
+        };
+        let playback = Playback {
+            file_path: Some("one-line.wav".into()),
+            title: "One line".into(),
+            duration: 10.,
+            ..Playback::default()
+        };
+        let lyrics = Lyrics {
+            track: Some("one-line.wav".into()),
+            lines: Arc::new(vec![line(0., "last lyric", None)]),
+            ..Lyrics::default()
+        };
+        let mut projection = Projection::default();
+        let shown = projection.sync_with_options(&playback, &lyrics, 1., options.clone());
+        assert_eq!(shown.len(), 2);
+        assert!(matches!(shown[1].key, Key::EmptySecondary));
+        assert!(shown[1].placeholder);
+        assert!(shown[1].line.text.is_empty());
+
+        let playback = Playback::default();
+        let shown =
+            projection.sync_with_options(&playback, &Lyrics::default(), 0., options.clone());
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].line.text, "SPlayer Next");
+        assert!(shown[1].line.text.is_empty());
+
+        let mut single_line = options;
+        single_line.double_line = false;
+        let shown = projection.sync_with_options(&playback, &Lyrics::default(), 0., single_line);
+        assert_eq!(shown.len(), 1);
+    }
+
     #[test]
     fn projection_reuses_rows_and_promotes_next_without_copying_words() {
         let playback = Playback {

@@ -142,7 +142,7 @@ impl DesktopLyric {
                 }
                 Action::Close => {
                     preferences::change(cx, |p| p.desktop_lyric.enabled = false);
-                    cx.defer(sync);
+                    cx.defer(crate::external_lyrics::sync);
                 }
             }))
     }

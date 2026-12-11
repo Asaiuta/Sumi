@@ -10,6 +10,8 @@ pub struct TrayState {
     pub repeat: RepeatMode,
     pub shuffle: ShuffleMode,
     pub desktop_lyrics: bool,
+    pub dynamic_island: bool,
+    pub taskbar_lyrics: bool,
     pub fm: bool,
     pub heartbeat: bool,
 }
@@ -24,6 +26,8 @@ pub enum MenuAction {
     SetShuffle(ShuffleMode),
     ToggleLike,
     DesktopLyrics,
+    DynamicIsland,
+    TaskbarLyrics,
     Quit,
 }
 
@@ -236,6 +240,24 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
             Icon::Lyric,
             MenuAction::DesktopLyrics,
         )),
+        Item(item(
+            if state.dynamic_island {
+                crate::tm!("platform.close_dynamic_island")
+            } else {
+                crate::tm!("platform.enable_dynamic_island")
+            },
+            Icon::Lyric,
+            MenuAction::DynamicIsland,
+        )),
+        Item(item(
+            if state.taskbar_lyrics {
+                crate::tm!("platform.close_taskbar_lyrics")
+            } else {
+                crate::tm!("platform.enable_taskbar_lyrics")
+            },
+            Icon::Lyric,
+            MenuAction::TaskbarLyrics,
+        )),
         Separator,
         Item(item(
             crate::tm!("batch_toolbar.exit"),
@@ -284,6 +306,8 @@ mod tests {
             repeat: RepeatMode::Off,
             shuffle: ShuffleMode::Off,
             desktop_lyrics: false,
+            dynamic_island: false,
+            taskbar_lyrics: false,
             fm: false,
             heartbeat: false,
         }
@@ -320,6 +344,8 @@ mod tests {
                 "不循环",
                 "---",
                 "开启桌面歌词",
+                "开启灵动岛",
+                "开启任务栏歌词",
                 "---",
                 "退出"
             ]
@@ -328,7 +354,7 @@ mod tests {
         assert!(!as_item(&menu[1]).enabled);
         assert_eq!(as_item(&menu[4]).icon, Icon::Play);
         assert!(as_item(&menu[4]).enabled);
-        assert_eq!(as_item(&menu[12]).action, Some(MenuAction::Quit));
+        assert_eq!(as_item(&menu[14]).action, Some(MenuAction::Quit));
     }
 
     #[test]
@@ -340,6 +366,8 @@ mod tests {
             repeat: RepeatMode::One,
             shuffle: ShuffleMode::On,
             desktop_lyrics: true,
+            dynamic_island: true,
+            taskbar_lyrics: true,
             fm: false,
             heartbeat: false,
         });
@@ -348,6 +376,8 @@ mod tests {
             (1, "从我喜欢中移除", Icon::Like, MenuAction::ToggleLike),
             (4, "暂停", Icon::Pause, MenuAction::TogglePlay),
             (10, "关闭桌面歌词", Icon::Lyric, MenuAction::DesktopLyrics),
+            (11, "关闭灵动岛", Icon::Lyric, MenuAction::DynamicIsland),
+            (12, "关闭任务栏歌词", Icon::Lyric, MenuAction::TaskbarLyrics),
         ] {
             let item = as_item(&menu[index]);
             assert_eq!(

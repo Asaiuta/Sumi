@@ -43,7 +43,7 @@
     {"id":"cloud-upload-dialog","reference_id":"cloud-upload-dialog","accounts":["signed-in"],"operation":"navigate_and_upload"},
     {"id":"desktop-lyrics","reference_id":"desktop-lyrics","accounts":["signed-out","signed-in"],"operation":"desktop_lyrics","requires_track":true},
     {"id":"dynamic-island","reference_id":"dynamic-island","accounts":["signed-out","signed-in"],"support":"unsupported","reason":"GPUI has no dynamic-island surface"},
-    {"id":"taskbar-lyrics","reference_id":"taskbar-lyrics","accounts":["signed-out","signed-in"],"support":"unsupported","reason":"GPUI has no embedded taskbar-lyrics surface"}
+    {"id":"taskbar-lyrics","reference_id":"taskbar-lyrics","accounts":["signed-out","signed-in"],"operation":"taskbar_lyrics","motion_fixture":false,"requires_track":true}
   ],
   "native_only": [
     {"id":"local-artist-detail","operation":"navigate","route":"fixture_artist"},

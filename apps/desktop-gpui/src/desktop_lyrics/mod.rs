@@ -1,10 +1,8 @@
 //! One owned overlay window, subscribed to the same playback clock and lyrics.
 use crate::theme::tokens;
-mod content;
-mod native;
 mod placement;
 mod stage;
-mod text;
+use crate::external_lyrics::{content, native};
 use crate::lyric_timing as timing;
 mod toolbar;
 
@@ -23,112 +21,6 @@ use std::{
 
 const WINDOW_TITLE: &str = "Sumi Desktop Lyric";
 const TOOLBAR_HEIGHT: f32 = 56.;
-
-pub struct Controller {
-    overlay: Option<WindowHandle<DesktopLyric>>,
-    released: bool,
-}
-impl Global for Controller {}
-
-pub fn init(cx: &mut App) {
-    cx.set_global(Controller {
-        overlay: None,
-        released: false,
-    });
-    cx.on_window_closed(move |cx, id| {
-        if cx
-            .try_global::<Controller>()
-            .is_some_and(|owner| owner.overlay.is_some_and(|handle| handle.window_id() == id))
-        {
-            cx.global_mut::<Controller>().overlay = None;
-            preferences::change(cx, |p| p.desktop_lyric.enabled = false);
-        }
-    })
-    .detach();
-    cx.defer(sync);
-}
-
-pub fn sync(cx: &mut App) {
-    let style = cx.global::<Preferences>().desktop_lyric.clone();
-    let owner = cx.global::<Controller>();
-    if owner.released || style.enabled == owner.overlay.is_some() {
-        return;
-    }
-    let overlay = cx.global_mut::<Controller>().overlay.take();
-    if let Some(overlay) = overlay {
-        close_overlay(overlay, cx);
-        return;
-    }
-    let client = cx.global::<crate::actions::Controller>().client.clone();
-    let mut bounds = Bounds::centered(None, size(px(800.), px(style.height())), cx);
-    if let Some(display) = cx.primary_display() {
-        bounds.origin.y = display.bounds().bottom() - px(style.height() + 80.);
-    }
-    if let Some(saved) = style.placement {
-        bounds.origin = point(px(saved.x), px(saved.y));
-        bounds.size.width = px(saved.width);
-    }
-    let opened = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            focus: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            window_min_size: Some(size(
-                px(preferences::DesktopLyricPlacement::MIN_WIDTH),
-                px(style.height()),
-            )),
-            inactive_frame_interval: None,
-            ..Default::default()
-        },
-        move |window, cx| cx.new(|cx| DesktopLyric::new(client, window, cx)),
-    );
-    match opened {
-        Ok(handle) => cx.global_mut::<Controller>().overlay = Some(handle),
-        Err(error) => {
-            crate::feedback::show(
-                crate::i18n::error(&error)
-                    .context("desktop_lyrics.could_not_open_desktop_lyrics", "error"),
-                true,
-                cx,
-            );
-            preferences::change(cx, |p| p.desktop_lyric.enabled = false);
-        }
-    }
-}
-
-/// Release native/UI ownership before the application runtime shuts down.
-/// Preserve the enabled preference so a normal application restart restores it.
-pub fn release(cx: &mut App) {
-    if cx
-        .try_global::<Controller>()
-        .is_none_or(|owner| owner.released)
-    {
-        return;
-    }
-    let overlay = {
-        let owner = cx.global_mut::<Controller>();
-        owner.released = true;
-        owner.overlay.take()
-    };
-    if let Some(overlay) = overlay {
-        close_overlay(overlay, cx);
-    }
-}
-
-fn close_overlay(overlay: WindowHandle<DesktopLyric>, cx: &mut App) {
-    let _ = overlay.update(cx, |this, window, cx| {
-        this.release(cx);
-        window.remove_window();
-    });
-}
-
-pub fn toggle(cx: &mut App) {
-    preferences::change(cx, |p| p.desktop_lyric.enabled = !p.desktop_lyric.enabled);
-    sync(cx);
-}
 
 pub struct DesktopLyric {
     client: Arc<Client>,
@@ -154,7 +46,7 @@ pub struct DesktopLyric {
     placement_save: Option<Task<()>>,
 }
 impl DesktopLyric {
-    fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(client: Arc<Client>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title(WINDOW_TITLE);
         let style = cx.global::<Preferences>().desktop_lyric.clone();
         let initial = size(window.viewport_size().width, px(style.height()));
@@ -166,7 +58,7 @@ impl DesktopLyric {
             native::configure(window, style.always_on_top, Some((initial, origin)), cx);
         window.on_window_should_close(cx, |_, cx| {
             preferences::change(cx, |p| p.desktop_lyric.enabled = false);
-            cx.defer(sync);
+            cx.defer(crate::external_lyrics::sync);
             false
         });
         let updates = client
@@ -289,7 +181,7 @@ impl DesktopLyric {
         self.drag = None;
     }
 
-    fn release(&mut self, cx: &mut App) {
+    pub(crate) fn release(&mut self, cx: &mut App) {
         if self.released {
             return;
         }

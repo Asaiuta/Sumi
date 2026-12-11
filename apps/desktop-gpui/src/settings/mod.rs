@@ -232,6 +232,8 @@ pub struct SettingsView {
     fluid_sliders: appearance::FluidSliders,
     cache_size: Entity<SliderState>,
     usage: Entity<cache::Usage>,
+    covers: std::sync::Arc<crate::cover_cache::CoverCache>,
+    player: Option<WeakEntity<crate::player::PlayerView>>,
     spectrum_width: slider::PreferenceSlider,
     cache_dragging: bool,
     category: Category,
@@ -412,6 +414,8 @@ impl SettingsView {
             fluid_sliders,
             cache_size,
             usage,
+            covers: client.covers.clone(),
+            player: None,
             spectrum_width,
             cache_dragging: false,
             category: Category::General,
@@ -437,6 +441,14 @@ impl SettingsView {
                 }
             }),
         }
+    }
+    pub(crate) fn attach_player(
+        &mut self,
+        player: WeakEntity<crate::player::PlayerView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.player = Some(player);
+        cx.notify();
     }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai.update(cx, |model, cx| model.refresh(cx));

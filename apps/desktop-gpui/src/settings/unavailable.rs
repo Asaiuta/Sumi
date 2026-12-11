@@ -41,15 +41,6 @@ pub(super) fn section(title: &'static str, view: &SettingsView, cx: &App) -> Sec
     view.section(group.title, rows, cx)
 }
 
-pub(super) fn section_with_keys(
-    title: &'static str,
-    keys: &[&'static str],
-    view: &SettingsView,
-    cx: &App,
-) -> Section {
-    view.section(title, keys.iter().map(|key| row(key)), cx)
-}
-
 const GROUPS: &[Group] = &[
     Group {
         category: Category::Player,
@@ -69,28 +60,7 @@ const GROUPS: &[Group] = &[
         status: Status::Unavailable,
         keys: &["settings.option_prefer_plugin_lyric"],
     },
-    Group {
-        category: Category::ExternalLyrics,
-        title: "settings.group_island",
-        reason: "settings.requires_island",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_dynamic_island_enabled",
-            "settings.option_dynamic_island_scale",
-            "settings.option_dynamic_island_font_weight",
-            "settings.option_dynamic_island_word_by_word",
-            "settings.option_dynamic_island_transition",
-            "settings.option_dynamic_island_double_line",
-            "settings.option_dynamic_island_show_translation",
-            "settings.option_dynamic_island_played_color",
-            "settings.option_dynamic_island_unplayed_color",
-            "settings.option_dynamic_island_background_color",
-            "settings.option_dynamic_island_always_on_top",
-            "settings.option_dynamic_island_snap_centered",
-            "settings.option_dynamic_island_non_occlusive",
-            "settings.option_island_font",
-        ],
-    },
+    #[cfg(not(windows))]
     Group {
         category: Category::ExternalLyrics,
         title: "settings.group_taskbar",
@@ -120,8 +90,12 @@ const GROUPS: &[Group] = &[
         title: "settings.group_extra_shortcuts",
         reason: "settings.requires_extra_shortcuts",
         status: Status::Unavailable,
+        #[cfg(windows)]
+        keys: &["settings.option_toggle_island_key"],
+        #[cfg(not(windows))]
         keys: &[
             "settings.option_toggle_island_key",
+            #[cfg(not(windows))]
             "settings.option_toggle_taskbar_key",
         ],
     },
@@ -197,12 +171,6 @@ const GROUPS: &[Group] = &[
         title: "settings.group_server_cache",
         reason: "settings.requires_server_cache",
         status: Status::Unavailable,
-        keys: &[
-            "settings.option_cache_streaming",
-            "settings.option_clear_artist",
-            "settings.option_clear_background",
-            "settings.option_clear_ttml",
-            "settings.option_clear_match",
-        ],
+        keys: &["settings.option_cache_streaming"],
     },
 ];

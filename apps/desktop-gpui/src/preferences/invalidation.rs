@@ -6,6 +6,8 @@ pub enum Scope {
     Sidebar,
     Player,
     DesktopLyrics,
+    DynamicIsland,
+    TaskbarLyrics,
     Shortcuts,
     LyricLibrary,
     LyricExclusion,
@@ -21,10 +23,12 @@ pub enum Scope {
 }
 
 impl Scope {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 17] = [
         Self::Sidebar,
         Self::Player,
         Self::DesktopLyrics,
+        Self::DynamicIsland,
+        Self::TaskbarLyrics,
         Self::Shortcuts,
         Self::LyricLibrary,
         Self::LyricExclusion,
@@ -63,6 +67,8 @@ pub(super) enum Impact {
     Player,
     Lyrics,
     DesktopLyrics,
+    DynamicIsland,
+    TaskbarLyrics,
     Shortcuts,
     LyricLibrary,
     LyricExclusion,
@@ -92,6 +98,8 @@ impl Changes {
                     Scope::Sidebar,
                     Scope::Player,
                     Scope::DesktopLyrics,
+                    Scope::DynamicIsland,
+                    Scope::TaskbarLyrics,
                     Scope::Shortcuts,
                     Scope::WindowHeader,
                     Scope::TimedText,
@@ -103,6 +111,8 @@ impl Changes {
                 &[
                     Scope::Player,
                     Scope::DesktopLyrics,
+                    Scope::DynamicIsland,
+                    Scope::TaskbarLyrics,
                     Scope::PlayerLyrics,
                     Scope::TimedText,
                 ]
@@ -125,6 +135,8 @@ impl Changes {
                     Scope::Sidebar,
                     Scope::Player,
                     Scope::DesktopLyrics,
+                    Scope::DynamicIsland,
+                    Scope::TaskbarLyrics,
                     Scope::RouteMotion,
                     Scope::WindowHeader,
                     Scope::PlayerLyrics,
@@ -146,6 +158,8 @@ impl Changes {
             Impact::Lyrics => &[
                 Scope::Player,
                 Scope::DesktopLyrics,
+                Scope::DynamicIsland,
+                Scope::TaskbarLyrics,
                 Scope::PlayerLyrics,
                 Scope::TimedText,
             ],
@@ -154,6 +168,18 @@ impl Changes {
                     self.scopes[Scope::Player as usize] = true;
                 }
                 &[Scope::DesktopLyrics]
+            }
+            Impact::DynamicIsland => {
+                if a.dynamic_island.enabled != b.dynamic_island.enabled {
+                    self.scopes[Scope::Player as usize] = true;
+                }
+                &[Scope::DynamicIsland]
+            }
+            Impact::TaskbarLyrics => {
+                if a.taskbar_lyric.enabled != b.taskbar_lyric.enabled {
+                    self.scopes[Scope::Player as usize] = true;
+                }
+                &[Scope::TaskbarLyrics]
             }
             Impact::Shortcuts => &[Scope::Shortcuts],
             Impact::LyricLibrary => &[Scope::LyricLibrary],
@@ -235,6 +261,8 @@ mod tests {
                 Scope::Sidebar,
                 Scope::Player,
                 Scope::DesktopLyrics,
+                Scope::DynamicIsland,
+                Scope::TaskbarLyrics,
                 Scope::Shortcuts,
                 Scope::WindowHeader,
                 Scope::TimedText,
@@ -283,6 +311,20 @@ mod tests {
     }
 
     #[test]
+    fn taskbar_settings_wake_the_surface_and_enabled_state_wakes_the_player() {
+        let before = Preferences::default();
+        let mut after = before.clone();
+        after.taskbar_lyric.font_size = 17.;
+        let changes = Changes::between(&before, &after);
+        assert_scopes(changes.scopes, &[Scope::TaskbarLyrics]);
+
+        after = before.clone();
+        after.taskbar_lyric.enabled = true;
+        let changes = Changes::between(&before, &after);
+        assert_scopes(changes.scopes, &[Scope::Player, Scope::TaskbarLyrics]);
+    }
+
+    #[test]
     fn local_preview_and_track_layout_invalidate_only_their_owners() {
         let original = Preferences::default();
         let mut next = original.clone();
@@ -295,6 +337,11 @@ mod tests {
         let changes = Changes::between(&original, &next);
         assert!(!changes.refresh);
         assert_scopes(changes.scopes, &[Scope::DesktopLyrics]);
+        next = original.clone();
+        next.dynamic_island.weight = 700.;
+        let changes = Changes::between(&original, &next);
+        assert!(!changes.refresh);
+        assert_scopes(changes.scopes, &[Scope::DynamicIsland]);
         next = original.clone();
         next.compact_tracks = !next.compact_tracks;
         assert_scopes(
@@ -388,6 +435,8 @@ mod tests {
             &[
                 Scope::Player,
                 Scope::DesktopLyrics,
+                Scope::DynamicIsland,
+                Scope::TaskbarLyrics,
                 Scope::PlayerLyrics,
                 Scope::TimedText,
             ],
@@ -406,6 +455,8 @@ mod tests {
             &[
                 Scope::Player,
                 Scope::DesktopLyrics,
+                Scope::DynamicIsland,
+                Scope::TaskbarLyrics,
                 Scope::PlayerLyrics,
                 Scope::TimedText,
             ],
@@ -469,6 +520,8 @@ mod tests {
                 Scope::Sidebar,
                 Scope::Player,
                 Scope::DesktopLyrics,
+                Scope::DynamicIsland,
+                Scope::TaskbarLyrics,
                 Scope::RouteMotion,
                 Scope::WindowHeader,
                 Scope::PlayerLyrics,

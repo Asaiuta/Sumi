@@ -18,10 +18,19 @@ pub(super) enum Target {
     DesktopUnplayed,
     DesktopStroke,
     DesktopMask,
+    DynamicIslandPlayed,
+    DynamicIslandUnplayed,
+    DynamicIslandBackground,
 }
 impl Target {
     fn alpha(self) -> bool {
-        matches!(self, Self::DesktopStroke | Self::DesktopMask)
+        matches!(
+            self,
+            Self::DesktopStroke
+                | Self::DesktopMask
+                | Self::DynamicIslandUnplayed
+                | Self::DynamicIslandBackground
+        )
     }
     fn read(self, p: &Preferences) -> Color {
         match self {
@@ -30,6 +39,9 @@ impl Target {
             Self::DesktopUnplayed => Color::new(p.desktop_lyric.unplayed, 1.),
             Self::DesktopStroke => p.desktop_lyric.stroke,
             Self::DesktopMask => p.desktop_lyric.mask,
+            Self::DynamicIslandPlayed => p.dynamic_island.played,
+            Self::DynamicIslandUnplayed => p.dynamic_island.unplayed,
+            Self::DynamicIslandBackground => p.dynamic_island.background,
         }
     }
     fn write(self, p: &mut Preferences, value: Color) {
@@ -39,6 +51,9 @@ impl Target {
             Self::DesktopUnplayed => p.desktop_lyric.unplayed = value.rgb,
             Self::DesktopStroke => p.desktop_lyric.stroke = value,
             Self::DesktopMask => p.desktop_lyric.mask = value,
+            Self::DynamicIslandPlayed => p.dynamic_island.played = value,
+            Self::DynamicIslandUnplayed => p.dynamic_island.unplayed = value,
+            Self::DynamicIslandBackground => p.dynamic_island.background = value,
         }
     }
 }

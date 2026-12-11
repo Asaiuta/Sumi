@@ -116,7 +116,7 @@ impl PlayerView {
                 .item(
                     MenuItem::new(crate::tr!("assets.desktop_lyric"))
                         .icon(Icon::Captions)
-                        .on_click(|_, _, cx| crate::desktop_lyrics::toggle(cx)),
+                        .on_click(|_, _, cx| crate::external_lyrics::toggle_desktop(cx)),
                 );
             if let Some(options) = fm_options.clone() {
                 let owner = owner.clone();
