@@ -22,7 +22,7 @@ impl SharedState {
             prefer_default_output_config: AtomicBool::new(false),
             device_id: std::sync::atomic::AtomicI64::new(-1),
             volume_params: Arc::new(AtomicVolumeParams::new()),
-            cache_writes: parking_lot::RwLock::new(()),
+            cache_writes: Arc::new(parking_lot::RwLock::new(0)),
             output: RwLock::new(None),
             current_queue_entry_id: AtomicI64::new(NO_QUEUE_ENTRY_ID),
             repeat_mode: AtomicU8::new(RepeatMode::Off as u8),

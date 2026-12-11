@@ -12,8 +12,16 @@ pub use super::lyrics::{LyricFormat, OnlineLyricFormat};
 pub use lyrics::{LyricsRequestControl, LyricsUpdate};
 pub(crate) mod remote;
 
-pub(crate) fn clear_cached_lyric_match_id(path: &std::path::Path) -> std::io::Result<bool> {
-    lyrics::clear_cached_match_id(path)
+pub(crate) fn remove_cached_matched_lyrics(path: &std::path::Path) -> std::io::Result<bool> {
+    lyrics::remove_cached_matched_lyrics(path)
+}
+
+pub(crate) fn remove_cached_ttml_lyrics(path: &std::path::Path) -> std::io::Result<bool> {
+    lyrics::remove_cached_ttml_lyrics(path)
+}
+
+pub(crate) fn cached_lyric_flags(path: &std::path::Path) -> std::io::Result<(bool, bool)> {
+    lyrics::cached_lyric_flags(path)
 }
 
 #[derive(Clone, Debug)]

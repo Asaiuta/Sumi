@@ -38,6 +38,7 @@ pub struct CacheUsage {
     pub song_bytes: u64,
     pub lyric_bytes: u64,
     pub ttml_bytes: u64,
+    pub matched_lyric_bytes: u64,
     pub motion_cover_bytes: u64,
 }
 
@@ -76,7 +77,13 @@ impl CacheService {
                 None
             };
             let player = &state.player_shared;
-            let _cache_write = player.cache_writes.write();
+            let mut cache_write = player.cache_writes.write();
+            if matches!(
+                category,
+                ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All
+            ) {
+                *cache_write = cache_write.wrapping_add(1);
+            }
             if matches!(category, ClearCache::MotionCovers | ClearCache::All) {
                 state
                     .online
@@ -172,6 +179,7 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
         song_bytes: 0,
         lyric_bytes: 0,
         ttml_bytes: 0,
+        matched_lyric_bytes: 0,
         motion_cover_bytes: 0,
     };
     for directory in &usage.song_directories {
@@ -179,10 +187,29 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
             .song_bytes
             .saturating_add(directory_bytes(directory, cancel)?);
     }
-    usage.lyric_bytes = directory_bytes(&usage.lyric_directory, cancel)?;
+    let direct_lyric_bytes = directory_bytes(&usage.lyric_directory, cancel)?;
     reject_linked_directory(&usage.lyric_directory)?;
-    usage.ttml_bytes = directory_bytes(&usage.lyric_directory.join("amll-ttml"), cancel)?;
-    usage.lyric_bytes = usage.lyric_bytes.saturating_add(usage.ttml_bytes);
+    let ttml_directory = usage.lyric_directory.join("amll-ttml");
+    let raw_ttml_bytes = directory_bytes(&ttml_directory, cancel)?;
+    let mut selected_ttml_bytes = 0u64;
+    visit_files(&usage.lyric_directory, cancel, |path, size| {
+        let (matched, ttml) = crate::application::assets::cached_lyric_flags(path)?;
+        if matched {
+            usage.matched_lyric_bytes = usage.matched_lyric_bytes.saturating_add(size);
+        }
+        if ttml {
+            selected_ttml_bytes = selected_ttml_bytes.saturating_add(size);
+        }
+        Ok(())
+    })?;
+    visit_files(&ttml_directory, cancel, |path, size| {
+        if is_amll_search_cache(path) {
+            usage.matched_lyric_bytes = usage.matched_lyric_bytes.saturating_add(size);
+        }
+        Ok(())
+    })?;
+    usage.ttml_bytes = raw_ttml_bytes.saturating_add(selected_ttml_bytes);
+    usage.lyric_bytes = direct_lyric_bytes.saturating_add(raw_ttml_bytes);
     visit_motion_covers(&usage.motion_cover_directory, cancel, |_, size| {
         usage.motion_cover_bytes = usage.motion_cover_bytes.saturating_add(size);
         Ok(())
@@ -220,12 +247,35 @@ fn clear_managed_cache(
             visit_files(&directory, cancel, |path, _| remove(path))?;
         }
     }
+    if category == ClearCache::Ttml {
+        clear_ttml_entries(&root.join(LYRIC_DIRECTORY), cancel)?;
+    }
     Ok(())
 }
 
 fn clear_match_entries(directory: &Path, cancel: &Cancellation) -> Result<(), AppError> {
     visit_files(directory, cancel, |path, _| {
-        crate::application::assets::clear_cached_lyric_match_id(path).map(|_| ())
+        crate::application::assets::remove_cached_matched_lyrics(path).map(|_| ())
+    })?;
+    let search_cache = directory.join("amll-ttml");
+    visit_files(&search_cache, cancel, |path, _| {
+        if is_amll_search_cache(path) {
+            fs::remove_file(path)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn is_amll_search_cache(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("search-") && name.ends_with(".json"))
+}
+
+fn clear_ttml_entries(directory: &Path, cancel: &Cancellation) -> Result<(), AppError> {
+    visit_files(directory, cancel, |path, _| {
+        crate::application::assets::remove_cached_ttml_lyrics(path).map(|_| ())
     })
 }
 
@@ -489,12 +539,19 @@ mod tests {
         let lyrics = root.join(LYRIC_DIRECTORY);
         let ttml = lyrics.join("amll-ttml");
         fs::create_dir_all(&ttml).unwrap();
-        fs::write(lyrics.join("ncm-1.json"), b"lyrics").unwrap();
+        let selected_ttml = lyrics.join("ncm-1.json");
+        let selected_lrc = lyrics.join("ncm-2.json");
+        fs::write(&selected_ttml, br#"{"format":"ttml","lines":[]}"#).unwrap();
+        fs::write(&selected_lrc, br#"{"format":"lrc","lines":[]}"#).unwrap();
         fs::write(ttml.join("ncm-1.json"), b"ttml").unwrap();
         fs::write(root.join("unowned.json"), b"keep").unwrap();
 
         let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
-        assert_eq!((usage.lyric_bytes, usage.ttml_bytes), (10, 4));
+        assert!(usage.lyric_bytes > usage.ttml_bytes);
+        assert_eq!(
+            usage.ttml_bytes,
+            4 + fs::metadata(&selected_ttml).unwrap().len()
+        );
 
         clear_managed_cache(
             &root,
@@ -504,8 +561,9 @@ mod tests {
         )
         .unwrap();
         let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
-        assert_eq!((usage.lyric_bytes, usage.ttml_bytes), (6, 0));
-        assert!(lyrics.join("ncm-1.json").is_file());
+        assert_eq!(usage.ttml_bytes, 0);
+        assert!(!selected_ttml.exists());
+        assert!(selected_lrc.is_file());
         assert!(root.join("unowned.json").is_file());
 
         fs::write(ttml.join("search-1.json"), b"again").unwrap();
@@ -525,25 +583,39 @@ mod tests {
     }
 
     #[test]
-    fn match_clear_removes_only_matched_ids_from_direct_lyric_entries() {
+    fn match_clear_removes_stale_matched_results_from_direct_lyric_entries() {
         let root = std::env::temp_dir().join(format!("sumi-match-clear-{}", rand::random::<u64>()));
         let lyrics = root.join(LYRIC_DIRECTORY);
         let ttml = lyrics.join("amll-ttml");
         fs::create_dir_all(&ttml).unwrap();
         let direct = lyrics.join("ncm-1.json");
+        let unmatched = lyrics.join("ncm-2.json");
         let nested = ttml.join("ncm-1.json");
+        let search = ttml.join("search-abc.json");
+        let id_cache = ttml.join("ncm-3-hash.json");
         fs::write(
             &direct,
             br#"{"matched_ncm_id":42,"lines":[{"text":"keep"}]}"#,
         )
         .unwrap();
+        fs::write(&unmatched, br#"{"format":"lrc","lines":[{"text":"keep"}]}"#).unwrap();
         fs::write(&nested, br#"{"matched_ncm_id":84,"content":"keep TTML"}"#).unwrap();
+        fs::write(&search, br#"{"content":"search result"}"#).unwrap();
+        fs::write(&id_cache, br#"{"content":"id result"}"#).unwrap();
+        let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
+        assert_eq!(
+            usage.matched_lyric_bytes,
+            fs::metadata(&direct).unwrap().len() + fs::metadata(&search).unwrap().len()
+        );
 
         clear_match_entries(&lyrics, &Cancellation::default()).unwrap();
 
-        let direct: serde_json::Value = serde_json::from_slice(&fs::read(direct).unwrap()).unwrap();
-        assert!(direct.get("matched_ncm_id").is_none());
-        assert_eq!(direct["lines"][0]["text"], "keep");
+        assert!(!direct.exists());
+        assert!(unmatched.is_file());
+        assert!(!search.exists());
+        assert!(id_cache.is_file());
+        let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
+        assert_eq!(usage.matched_lyric_bytes, 0);
         let nested: serde_json::Value = serde_json::from_slice(&fs::read(nested).unwrap()).unwrap();
         assert_eq!(nested["matched_ncm_id"], 84);
         fs::remove_dir_all(root).unwrap();

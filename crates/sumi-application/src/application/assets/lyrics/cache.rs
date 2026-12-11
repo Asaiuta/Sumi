@@ -52,25 +52,27 @@ impl OnlineLyricKey {
                 format!("{}-{}.json", id.provider(), id.local())
             }
             Self::Metadata { title, artist, .. } => {
-                use std::{
-                    collections::hash_map::DefaultHasher,
-                    hash::{Hash, Hasher},
-                };
-                let mut hasher = DefaultHasher::new();
-                title.trim().to_lowercase().hash(&mut hasher);
-                artist
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase()
-                    .hash(&mut hasher);
-                format!("{:016x}.json", hasher.finish())
+                format!(
+                    "{}.json",
+                    metadata_cache_hash(title, artist.as_deref().unwrap_or(""))
+                )
             }
         };
         cache_dir
             .join(crate::application::cache::LYRIC_DIRECTORY)
             .join(name)
     }
+}
+
+pub(super) fn metadata_cache_hash(title: &str, artist: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    for field in [title.trim().to_lowercase(), artist.trim().to_lowercase()] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hex::encode(hasher.finalize())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -161,33 +163,80 @@ pub(super) fn write(
     }
 }
 
-pub(super) fn clear_matched_id(path: &Path) -> std::io::Result<bool> {
+pub(super) fn with_cache_epoch<R>(
+    cache_writes: &parking_lot::RwLock<u64>,
+    expected_epoch: u64,
+    write: impl FnOnce() -> R,
+) -> Option<R> {
+    let current = cache_writes.try_read()?;
+    (*current == expected_epoch).then(write)
+}
+
+pub(super) fn remove_matched_lyrics(path: &Path) -> std::io::Result<bool> {
+    remove_matching_entry(path, |entry| {
+        entry
+            .get("matched_ncm_id")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|id| id != 0)
+    })
+}
+
+pub(super) fn remove_ttml_lyrics(path: &Path) -> std::io::Result<bool> {
+    remove_matching_entry(path, |entry| {
+        entry.get("format").and_then(serde_json::Value::as_str) == Some("ttml")
+    })
+}
+
+pub(super) fn lyric_cache_flags(path: &Path) -> std::io::Result<(bool, bool)> {
+    let Some(entry) = read_cache_entry(path)? else {
+        return Ok((false, false));
+    };
+    let matched = entry
+        .get("matched_ncm_id")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|id| id != 0);
+    let ttml = entry.get("format").and_then(serde_json::Value::as_str) == Some("ttml");
+    Ok((matched, ttml))
+}
+
+fn remove_matching_entry(
+    path: &Path,
+    matches: impl FnOnce(&serde_json::Value) -> bool,
+) -> std::io::Result<bool> {
+    if !entry_matches(path, matches)? {
+        return Ok(false);
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn entry_matches(
+    path: &Path,
+    matches: impl FnOnce(&serde_json::Value) -> bool,
+) -> std::io::Result<bool> {
+    let Some(entry) = read_cache_entry(path)? else {
+        return Ok(false);
+    };
+    Ok(matches(&entry))
+}
+
+fn read_cache_entry(path: &Path) -> std::io::Result<Option<serde_json::Value>> {
     let mut bytes = Vec::new();
     match std::fs::File::open(path) {
         Ok(file) => file.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut bytes)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     if bytes.len() as u64 > MAX_ENTRY_BYTES {
-        return Ok(false);
+        return Ok(None);
     }
-    let Ok(mut entry) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Ok(false);
+    let Ok(entry) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(None);
     };
-    let Some(object) = entry.as_object_mut() else {
-        return Ok(false);
-    };
-    if object
-        .get("matched_ncm_id")
-        .and_then(serde_json::Value::as_u64)
-        .is_none()
-    {
-        return Ok(false);
-    }
-    object.remove("matched_ncm_id");
-    let bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
-    crate::atomic_file::write(path, &bytes).map_err(std::io::Error::other)?;
-    Ok(true)
+    Ok(Some(entry))
 }
 
 #[cfg(test)]
@@ -228,7 +277,20 @@ mod tests {
     }
 
     #[test]
-    fn clearing_matched_id_preserves_cached_lyrics_and_unknown_fields() {
+    fn metadata_cache_hash_is_stable_and_length_delimited() {
+        assert_eq!(
+            metadata_cache_hash(" Title ", " ARTIST "),
+            metadata_cache_hash("title", "artist")
+        );
+        assert_ne!(
+            metadata_cache_hash("ab", "c"),
+            metadata_cache_hash("a", "bc")
+        );
+        assert_eq!(metadata_cache_hash("title", "artist").len(), 64);
+    }
+
+    #[test]
+    fn clearing_matched_lyrics_removes_the_stale_selected_result() {
         let directory =
             std::env::temp_dir().join(format!("sumi-lyric-match-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -240,13 +302,40 @@ mod tests {
         });
         std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
 
-        assert!(clear_matched_id(&path).unwrap());
-        let cleared: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert!(cleared.get("matched_ncm_id").is_none());
-        assert_eq!(cleared["lines"][0]["text"], "keep this lyric");
-        assert_eq!(cleared["future_field"]["value"], "keep this too");
-        assert!(!clear_matched_id(&path).unwrap());
+        assert!(remove_matched_lyrics(&path).unwrap());
+        assert!(!path.exists());
+        assert!(!remove_matched_lyrics(&path).unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cache_writer_rejects_a_result_from_before_clear() {
+        let cache_writes = parking_lot::RwLock::new(0);
+        let wrote = std::sync::atomic::AtomicBool::new(false);
+
+        *cache_writes.write() += 1;
+        let accepted = with_cache_epoch(&cache_writes, 0, || {
+            wrote.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        assert!(accepted.is_none());
+        assert!(!wrote.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn ttml_clear_removes_ttml_but_preserves_other_lyric_formats() {
+        let directory =
+            std::env::temp_dir().join(format!("sumi-lyric-format-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let ttml = directory.join("ttml.json");
+        let lrc = directory.join("lrc.json");
+        std::fs::write(&ttml, br#"{"format":"ttml","lines":[]}"#).unwrap();
+        std::fs::write(&lrc, br#"{"format":"lrc","lines":[]}"#).unwrap();
+
+        assert!(remove_ttml_lyrics(&ttml).unwrap());
+        assert!(!ttml.exists());
+        assert!(!remove_ttml_lyrics(&lrc).unwrap());
+        assert!(lrc.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
 

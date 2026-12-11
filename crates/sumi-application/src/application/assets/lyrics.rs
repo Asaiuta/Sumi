@@ -17,8 +17,16 @@ use std::{
 };
 
 mod cache;
-pub(crate) fn clear_cached_match_id(path: &std::path::Path) -> std::io::Result<bool> {
-    cache::clear_matched_id(path)
+pub(crate) fn remove_cached_matched_lyrics(path: &std::path::Path) -> std::io::Result<bool> {
+    cache::remove_matched_lyrics(path)
+}
+
+pub(crate) fn remove_cached_ttml_lyrics(path: &std::path::Path) -> std::io::Result<bool> {
+    cache::remove_ttml_lyrics(path)
+}
+
+pub(crate) fn cached_lyric_flags(path: &std::path::Path) -> std::io::Result<(bool, bool)> {
+    cache::lyric_cache_flags(path)
 }
 use cache::OnlineLyricKey;
 mod matching;
@@ -633,6 +641,7 @@ where
                         _ => "ncm",
                     };
                     let fetch_cancel = control.fetch_cancellation();
+                    let cache_epoch = *owned.player_shared.cache_writes.read();
                     let fetched = tokio::select! {
                         biased;
                         _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
@@ -674,7 +683,7 @@ where
                         lyrics: fetched.lines,
                         source: Some(fetched.source.unwrap_or_else(|| source.into())),
                     };
-                    cache_entry = Some((key, cache_value.clone(), matched_ncm_id));
+                    cache_entry = Some((key, cache_value.clone(), matched_ncm_id, cache_epoch));
                     let mut value = cache_value;
                     if let Some(baseline) = fallback.as_ref() {
                         let is_upgrade = baseline_format.zip(fetched.format).is_some_and(
@@ -729,21 +738,25 @@ where
             .await?
             .result()
             .await?;
-        if let Some((key, value, matched_ncm_id)) = cache_entry {
+        if let Some((key, value, matched_ncm_id, cache_epoch)) = cache_entry {
             let cache_state = owned.clone();
             let cached = match owned.db_jobs.spawn_blocking(move |closing| {
                 closing.check()?;
                 control.check()?;
                 track.check(&cache_state)?;
-                if let Some(_writer) = cache_state.player_shared.cache_writes.try_read() {
-                    cache::write(
-                        &cache_state.runtime_paths.cache_dir,
-                        &key,
-                        &selection,
-                        &value,
-                        matched_ncm_id,
-                    );
-                }
+                cache::with_cache_epoch(
+                    &cache_state.player_shared.cache_writes,
+                    cache_epoch,
+                    || {
+                        cache::write(
+                            &cache_state.runtime_paths.cache_dir,
+                            &key,
+                            &selection,
+                            &value,
+                            matched_ncm_id,
+                        )
+                    },
+                );
                 Ok(())
             }) {
                 Ok(ticket) => tokio::select! {
