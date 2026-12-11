@@ -216,7 +216,15 @@ impl Render for FavoritesView {
                                                 .join(" / ")
                                         },
                                         image: collection.artwork_url.as_ref().and_then(|cover| {
-                                            this.client.covers.get(cover, edge * 1.1, window)
+                                            if artist {
+                                                this.client.covers.get_artist(
+                                                    cover,
+                                                    edge * 1.1,
+                                                    window,
+                                                )
+                                            } else {
+                                                this.client.covers.get(cover, edge * 1.1, window)
+                                            }
                                         }),
                                         artist,
                                         edge,

@@ -12,6 +12,10 @@ pub use super::lyrics::{LyricFormat, OnlineLyricFormat};
 pub use lyrics::{LyricsRequestControl, LyricsUpdate};
 pub(crate) mod remote;
 
+pub(crate) fn clear_cached_lyric_match_id(path: &std::path::Path) -> std::io::Result<bool> {
+    lyrics::clear_cached_match_id(path)
+}
+
 #[derive(Clone, Debug)]
 pub struct CoverArt {
     pub id: String,

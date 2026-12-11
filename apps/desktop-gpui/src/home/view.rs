@@ -594,7 +594,11 @@ impl HomeView {
                                 title: item.title.clone(),
                                 subtitle: item.subtitle.clone().unwrap_or_default(),
                                 image: item.cover_url.as_deref().and_then(|key| {
-                                    self.client.covers.get(key, edge * 1.1, window)
+                                    if kind == CollectionKind::Artist {
+                                        self.client.covers.get_artist(key, edge * 1.1, window)
+                                    } else {
+                                        self.client.covers.get(key, edge * 1.1, window)
+                                    }
                                 }),
                                 artist: kind == CollectionKind::Artist,
                                 edge,

@@ -15,6 +15,8 @@ const CAPACITY: usize = 128;
 const PENDING: usize = 24;
 const MAX_EDGE: u32 = 320; // Preserve the existing maximum thumbnail resolution.
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+const COVER_NAMESPACE: &str = "cover:";
+const ARTIST_NAMESPACE: &str = "artist:";
 
 fn pixel_edge(logical_edge: f32, scale: f32) -> u32 {
     // Small size changes share a slot; a larger consumer upgrades the same entry.
@@ -64,6 +66,28 @@ struct State {
 }
 
 impl State {
+    fn invalidate_artists(&mut self) {
+        let artist_ids = self
+            .entries
+            .keys()
+            .filter(|id| id.starts_with(ARTIST_NAMESPACE))
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in &artist_ids {
+            if let Some(mut entry) = self.entries.remove(id) {
+                self.retired.extend(entry.image.take());
+            }
+            self.changed.insert(id.clone());
+        }
+        self.waiting_for_worker
+            .retain(|id| !id.starts_with(ARTIST_NAMESPACE));
+        self.waiting_for_cache
+            .retain(|id| !id.starts_with(ARTIST_NAMESPACE));
+        if !artist_ids.is_empty() {
+            self.revision += 1;
+        }
+    }
+
     fn expire_failures(&mut self, now: Instant) {
         let mut expired = false;
         self.entries.retain(|id, entry| {
@@ -150,7 +174,7 @@ impl State {
 
 pub struct CoverCache {
     state: Arc<Mutex<State>>,
-    sender: async_channel::Sender<(String, u64, u32)>,
+    sender: async_channel::Sender<(String, String, u64, u32)>,
     stop: Arc<AtomicBool>,
     cancellation: Cancellation,
     wake: async_channel::Sender<()>,
@@ -164,7 +188,7 @@ impl CoverCache {
     {
         let state = Arc::new(Mutex::new(State::default()));
         let worker_state = state.clone();
-        let (sender, receiver) = async_channel::bounded::<(String, u64, u32)>(PENDING);
+        let (sender, receiver) = async_channel::bounded::<(String, String, u64, u32)>(PENDING);
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         let cancellation = Cancellation::default();
@@ -208,7 +232,7 @@ impl CoverCache {
                     } => None,
                     job = receiver.recv() => job.ok(),
                 };
-                let Some((id, request, edge)) = next else {
+                let Some((cache_id, source_id, request, edge)) = next else {
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
@@ -229,7 +253,7 @@ impl CoverCache {
                 if cancelled.load(Ordering::Acquire)
                     || !worker_state.lock().is_ok_and(|s| {
                         s.entries
-                            .get(&id)
+                            .get(&cache_id)
                             .is_some_and(|entry| entry.request == request)
                     })
                 {
@@ -238,12 +262,12 @@ impl CoverCache {
                 let result = tokio::select! {
                     biased;
                     _ = worker_cancellation.cancelled() => break,
-                    result = load(id.clone()) => result,
+                    result = load(source_id) => result,
                 };
                 if cancelled.load(Ordering::Acquire)
                     || !worker_state.lock().is_ok_and(|s| {
                         s.entries
-                            .get(&id)
+                            .get(&cache_id)
                             .is_some_and(|entry| entry.request == request)
                     })
                 {
@@ -259,7 +283,7 @@ impl CoverCache {
                     Err(error) => Err(error),
                 };
                 if let Ok(mut state) = worker_state.lock() {
-                    state.complete(&id, request, thumbnail, Instant::now());
+                    state.complete(&cache_id, request, thumbnail, Instant::now());
                 }
                 let _ = worker_wake.try_send(());
             }
@@ -285,10 +309,12 @@ impl CoverCache {
     }
     #[cfg(all(windows, feature = "native-probe"))]
     pub(crate) fn is_ready(&self, id: &str) -> bool {
+        let cover_id = format!("{COVER_NAMESPACE}{id}");
         self.state.lock().is_ok_and(|state| {
             state
                 .entries
-                .get(id)
+                .get(&cover_id)
+                .or_else(|| state.entries.get(id))
                 .is_some_and(|entry| entry.image.is_some())
         })
     }
@@ -300,6 +326,13 @@ impl CoverCache {
                 state.retired.extend(entry.image);
             }
             state.revision += 1;
+        }
+        let _ = self.wake.try_send(());
+    }
+
+    pub fn invalidate_artists(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.invalidate_artists();
         }
         let _ = self.wake.try_send(());
     }
@@ -344,9 +377,29 @@ impl CoverCache {
         logical_edge: f32,
         window: &mut Window,
     ) -> Option<Arc<RenderImage>> {
+        self.get_namespaced(COVER_NAMESPACE, id, logical_edge, window)
+    }
+
+    pub fn get_artist(
+        &self,
+        id: &str,
+        logical_edge: f32,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        self.get_namespaced(ARTIST_NAMESPACE, id, logical_edge, window)
+    }
+
+    fn get_namespaced(
+        &self,
+        namespace: &str,
+        source_id: &str,
+        logical_edge: f32,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
         let view = window.current_view();
         let edge = pixel_edge(logical_edge, window.scale_factor());
-        let key = ElementId::from((ElementId::from(("thumbnail", view)), id.to_owned()));
+        let cache_id = format!("{namespace}{source_id}");
+        let key = ElementId::from((ElementId::from(("thumbnail", view)), cache_id.clone()));
         // Cached paint reuses this element state. A removed subtree releases its
         // interests with the frame, even when its route entity is retained.
         window.with_global_id(key, |key, window| {
@@ -359,37 +412,51 @@ impl CoverCache {
                     if let Ok(mut state) = self.state.lock() {
                         state
                             .readers
-                            .entry(id.to_owned())
+                            .entry(cache_id.clone())
                             .or_default()
                             .push(Arc::downgrade(&reader));
                     }
                     reader
                 });
-                (self.get_pixels(id, edge), reader)
+                (self.get_pixels_scoped(&cache_id, source_id, edge), reader)
             })
         })
     }
 
+    #[cfg(any(test, feature = "native-probe"))]
     pub(crate) fn get_pixels(&self, id: &str, edge: u32) -> Option<Arc<RenderImage>> {
+        self.get_pixels_scoped(id, id, edge)
+    }
+
+    fn get_pixels_scoped(
+        &self,
+        cache_id: &str,
+        source_id: &str,
+        edge: u32,
+    ) -> Option<Arc<RenderImage>> {
         let mut state = self.state.lock().ok()?;
         state.clock += 1;
         let touched = state.clock;
-        if let Some(entry) = state.entries.get_mut(id) {
+        if let Some(entry) = state.entries.get_mut(cache_id) {
             entry.touched = touched;
             if edge > entry.edge && matches!(entry.load, Load::Pending | Load::Ready) {
-                if self.sender.try_send((id.to_owned(), touched, edge)).is_ok() {
+                if self
+                    .sender
+                    .try_send((cache_id.to_owned(), source_id.to_owned(), touched, edge))
+                    .is_ok()
+                {
                     entry.edge = edge;
                     entry.request = touched;
                     entry.load = Load::Pending;
                 } else {
-                    state.waiting_for_worker.insert(id.to_owned());
+                    state.waiting_for_worker.insert(cache_id.to_owned());
                 }
             }
-            return state.entries[id].image.clone();
+            return state.entries[cache_id].image.clone();
         }
         let evict = if state.entries.len() >= CAPACITY {
             let Some(oldest) = state.eviction_candidate() else {
-                state.waiting_for_cache.insert(id.to_owned());
+                state.waiting_for_cache.insert(cache_id.to_owned());
                 return None;
             };
             Some(oldest.to_owned())
@@ -398,7 +465,11 @@ impl CoverCache {
         };
         // Keep displayed entries resident. Waiting readers retry when either
         // the worker accepts another job or a rendered entry becomes unused.
-        if self.sender.try_send((id.to_owned(), touched, edge)).is_ok() {
+        if self
+            .sender
+            .try_send((cache_id.to_owned(), source_id.to_owned(), touched, edge))
+            .is_ok()
+        {
             if let Some(oldest) = evict
                 && let Some(image) = state.entries.remove(&oldest).and_then(|entry| entry.image)
             {
@@ -406,7 +477,7 @@ impl CoverCache {
                 let _ = self.wake.try_send(());
             }
             state.entries.insert(
-                id.to_owned(),
+                cache_id.to_owned(),
                 Entry {
                     image: None,
                     touched,
@@ -416,7 +487,7 @@ impl CoverCache {
                 },
             );
         } else {
-            state.waiting_for_worker.insert(id.to_owned());
+            state.waiting_for_worker.insert(cache_id.to_owned());
         }
         None
     }
@@ -477,6 +548,63 @@ mod tests {
         drop(first);
         assert_eq!(state.eviction_candidate(), Some("cover"));
     }
+
+    #[test]
+    fn artist_invalidation_keeps_general_thumbnails_and_original_load_keys() {
+        let (sender, jobs) = async_channel::bounded(1);
+        let (wake, notifications) = async_channel::bounded(1);
+        let cache = CoverCache {
+            state: Arc::new(Mutex::new(State::default())),
+            sender,
+            stop: Arc::new(AtomicBool::new(false)),
+            cancellation: Cancellation::default(),
+            wake,
+            notifications,
+        };
+        assert!(
+            cache
+                .get_pixels_scoped(
+                    "artist:https://images.example/artist.jpg",
+                    "https://images.example/artist.jpg",
+                    64,
+                )
+                .is_none()
+        );
+        let (cache_id, source_id, _, _) = jobs.try_recv().unwrap();
+        assert_eq!(cache_id, "artist:https://images.example/artist.jpg");
+        assert_eq!(source_id, "https://images.example/artist.jpg");
+        cache.get_pixels_scoped(
+            "cover:https://images.example/album.jpg",
+            "https://images.example/album.jpg",
+            64,
+        );
+        let (cache_id, _, _, _) = jobs.try_recv().unwrap();
+        assert_eq!(cache_id, "cover:https://images.example/album.jpg");
+
+        cache.invalidate_artists();
+
+        let state = cache.state.lock().unwrap();
+        assert!(
+            !state
+                .entries
+                .contains_key("artist:https://images.example/artist.jpg")
+        );
+        assert!(
+            state
+                .entries
+                .contains_key("cover:https://images.example/album.jpg")
+        );
+        assert!(
+            state
+                .changed
+                .contains("artist:https://images.example/artist.jpg")
+        );
+        assert!(
+            !state
+                .changed
+                .contains("cover:https://images.example/album.jpg")
+        );
+    }
     #[test]
     fn missing_images_do_not_retry_or_upgrade_until_invalidated() {
         let (sender, jobs) = async_channel::bounded(1);
@@ -490,7 +618,7 @@ mod tests {
             notifications,
         };
         cache.get_pixels("missing", 64);
-        let (_, request, _) = jobs.try_recv().unwrap();
+        let (_, _, request, _) = jobs.try_recv().unwrap();
         let now = Instant::now();
         {
             let mut state = cache.state.lock().unwrap();
@@ -502,7 +630,7 @@ mod tests {
         assert!(jobs.try_recv().is_err());
         cache.invalidate();
         cache.get_pixels("missing", 320);
-        assert_eq!(jobs.try_recv().unwrap().2, 320);
+        assert_eq!(jobs.try_recv().unwrap().3, 320);
     }
     #[test]
     fn pixel_budget_tracks_dpi_and_keeps_existing_resolution_ceiling() {
@@ -526,7 +654,7 @@ mod tests {
             notifications,
         };
         assert!(cache.get_pixels("cover", 64).is_none());
-        let (_, first, edge) = jobs.try_recv().unwrap();
+        let (_, _, first, edge) = jobs.try_recv().unwrap();
         assert_eq!(edge, 64);
         let small = crate::image_decode::render_image(image::RgbaImage::new(64, 64));
         cache.state.lock().unwrap().complete(
@@ -541,10 +669,10 @@ mod tests {
         ));
         // A saturated queue must not change the accepted request's identity.
         cache.get_pixels("cover", 320);
-        let (_, middle, edge) = jobs.try_recv().unwrap();
+        let (_, _, middle, edge) = jobs.try_recv().unwrap();
         assert_eq!(edge, 192);
         cache.get_pixels("cover", 320);
-        let (_, latest, edge) = jobs.try_recv().unwrap();
+        let (_, _, latest, edge) = jobs.try_recv().unwrap();
         assert_eq!(edge, 320);
         let large = crate::image_decode::render_image(image::RgbaImage::new(320, 320));
         {

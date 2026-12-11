@@ -260,11 +260,13 @@ impl OnlineView {
         crate::detail_header::DetailHeader {
             title: detail.collection.title.clone(),
             artist,
-            image: detail
-                .collection
-                .artwork_url
-                .as_ref()
-                .and_then(|url| self.client.covers.get(url, 160., window)),
+            image: detail.collection.artwork_url.as_ref().and_then(|url| {
+                if artist {
+                    self.client.covers.get_artist(url, 160., window)
+                } else {
+                    self.client.covers.get(url, 160., window)
+                }
+            }),
             collapsed: self.collapsed,
             description,
             metadata: crate::detail_header::metadata(fields, cx).into_any_element(),

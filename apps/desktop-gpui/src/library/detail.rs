@@ -38,7 +38,13 @@ impl LibraryView {
         let header = crate::detail_header::DetailHeader {
             title,
             artist,
-            image: collection.and_then(|item| self.client.covers.get(&item.cover_id, 160., window)),
+            image: collection.and_then(|item| {
+                if artist {
+                    self.client.covers.get_artist(&item.cover_id, 160., window)
+                } else {
+                    self.client.covers.get(&item.cover_id, 160., window)
+                }
+            }),
             collapsed: self.detail_collapsed,
             description: (!artist).then(|| {
                 div()

@@ -101,6 +101,8 @@ impl Usage {
                 (match category {
                     ClearCache::Songs => usage.song_bytes,
                     ClearCache::Lyrics => usage.lyric_bytes,
+                    ClearCache::Ttml => usage.ttml_bytes,
+                    ClearCache::Matches => usage.lyric_bytes,
                     ClearCache::MotionCovers => usage.motion_cover_bytes,
                     ClearCache::All => usage.total_bytes(),
                 }) == 0
@@ -209,6 +211,18 @@ impl Usage {
                             usage.lyric_directory.display().to_string(),
                             usage.lyric_bytes,
                         ),
+                        ClearCache::Ttml => (
+                            usage
+                                .lyric_directory
+                                .join("amll-ttml")
+                                .display()
+                                .to_string(),
+                            usage.ttml_bytes,
+                        ),
+                        ClearCache::Matches => (
+                            usage.lyric_directory.display().to_string(),
+                            usage.lyric_bytes,
+                        ),
                         ClearCache::MotionCovers => (
                             usage.motion_cover_directory.display().to_string(),
                             usage.motion_cover_bytes,
@@ -299,6 +313,8 @@ impl Render for Usage {
         let name = match selected {
             Some(ClearCache::Songs) => crate::tr!("settings.song_files"),
             Some(ClearCache::Lyrics) => crate::tr!("settings.lyric_cache"),
+            Some(ClearCache::Ttml) => crate::tr!("settings.option_clear_ttml"),
+            Some(ClearCache::Matches) => crate::tr!("settings.option_clear_match"),
             Some(ClearCache::MotionCovers) => crate::tr!("settings.motion_cover_cache"),
             _ => "",
         };
@@ -506,6 +522,73 @@ impl SettingsView {
         let clear_motion_disabled = clear_motion
             .read(cx)
             .clear_disabled(ClearCache::MotionCovers);
+        let covers = self.covers.clone();
+        let clear_artists = self.row(
+            settings::CLEAR_ARTIST,
+            move |_, _| {
+                ActionButton::labeled("cache-clear-artist-images", crate::tr!("assets.clear"), 32.)
+                    .scaled(scale)
+                    .on_click(move |_, _, _| covers.invalidate_artists())
+            },
+            cx,
+            window,
+        );
+        let player = self.player.clone();
+        let clear_background = self.row(
+            settings::CLEAR_BACKGROUND,
+            move |_, _| {
+                ActionButton::labeled(
+                    "cache-clear-background-images",
+                    crate::tr!("assets.clear"),
+                    32.,
+                )
+                .scaled(scale)
+                .disabled(player.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(player) = &player {
+                        let _ = player.update(cx, |player, cx| {
+                            player.clear_background_cache(cx);
+                        });
+                    }
+                })
+            },
+            cx,
+            window,
+        );
+        let clear_ttml = self.usage.clone();
+        let clear_ttml_disabled = clear_ttml.read(cx).clear_disabled(ClearCache::Ttml);
+        let ttml_row = self.row(
+            settings::CLEAR_TTML,
+            move |_, _| {
+                ActionButton::labeled("cache-clear-ttml", crate::tr!("assets.clear"), 32.)
+                    .scaled(scale)
+                    .disabled(clear_ttml_disabled)
+                    .on_click(move |_, window, cx| {
+                        clear_ttml.update(cx, |usage, cx| {
+                            usage.confirm(ClearCache::Ttml, window, cx);
+                        })
+                    })
+            },
+            cx,
+            window,
+        );
+        let clear_matches = self.usage.clone();
+        let clear_matches_disabled = clear_matches.read(cx).clear_disabled(ClearCache::Matches);
+        let match_row = self.row(
+            settings::CLEAR_MATCH,
+            move |_, _| {
+                ActionButton::labeled("cache-clear-match", crate::tr!("assets.clear"), 32.)
+                    .scaled(scale)
+                    .disabled(clear_matches_disabled)
+                    .on_click(move |_, window, cx| {
+                        clear_matches.update(cx, |usage, cx| {
+                            usage.confirm(ClearCache::Matches, window, cx);
+                        })
+                    })
+            },
+            cx,
+            window,
+        );
         let mut management = vec![
             motion_limit,
             directory,
@@ -534,8 +617,8 @@ impl SettingsView {
                 cx,
                 window,
             ),
-            unavailable::row("settings.option_clear_artist"),
-            unavailable::row("settings.option_clear_background"),
+            clear_artists,
+            clear_background,
             self.row(
                 settings::CLEAR_FILE_CACHES,
                 move |_window, _cx| {
@@ -573,12 +656,7 @@ impl SettingsView {
         vec![
             songs,
             self.section("settings.cache_management", management, cx),
-            unavailable::section_with_keys(
-                "settings.database_management",
-                &["settings.option_clear_ttml", "settings.option_clear_match"],
-                self,
-                cx,
-            ),
+            self.section("settings.lyric_cache_management", [ttml_row, match_row], cx),
         ]
     }
 }
@@ -586,6 +664,26 @@ impl SettingsView {
 describe_settings! {
     MOTION_LIMIT = Setting::text(Category::LocalCache, "settings.option_motion_cover_size_limit", "settings.motion_cover_cache_help");
     CLEAR_MOTION = Setting::text(Category::LocalCache, "settings.option_clear_motion_cover", "settings.motion_cover_cache_help");
+    CLEAR_TTML = Setting::text(
+        Category::LocalCache,
+        "settings.option_clear_ttml",
+        "settings.ttml_cache_help",
+    );
+    CLEAR_MATCH = Setting::text(
+        Category::LocalCache,
+        "settings.option_clear_match",
+        "settings.lyric_match_cache_help",
+    );
+    CLEAR_ARTIST = Setting::text(
+        Category::LocalCache,
+        "settings.option_clear_artist",
+        "settings.artist_image_cache_help",
+    );
+    CLEAR_BACKGROUND = Setting::text(
+        Category::LocalCache,
+        "settings.option_clear_background",
+        "settings.background_image_cache_help",
+    );
     SONG_CACHE = Setting::text(
         Category::LocalCache,
         "settings.song_cache",

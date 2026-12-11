@@ -540,8 +540,7 @@
       "remaining": [
         "glyph-shadow rendering fidelity",
         "full paired hover/line/word/overflow motion matrix",
-        "multi-monitor DPI placement and drag matrix",
-        "dynamic-island and taskbar lyric surfaces"
+        "multi-monitor DPI placement and drag matrix"
       ],
       "implemented_behaviors": [
         "persisted RGBA stroke and mask with shared color editor",
@@ -551,6 +550,47 @@
         "coalesced window placement, no-drift close/reopen and screen confinement",
         "font-dependent fixed height and normal auxiliary-window lifecycle",
         "2026-12-04 correction: installed Next 1.2.0 desktop lyric child lines enter on open/reopen with 400ms transform/opacity cubic-bezier(0.55,0,0.1,1), despite an untransformed root; loaded configuration defaults are played FE7971 and unplayed FFFFFF; first/reopened Sumi content now uses its existing Stage line transition, honoring reduced/disabled animation and saved colors; physical DWM and whole-window exit remain unverified: .trellis/research/11-12-splayer-next-parity-closure/research/shortcut-lyrics-20261204/README.md"
+      ]
+    },
+    {
+      "surface": "dynamic-island-lyrics",
+      "implementation": "partial",
+      "visual": "pending",
+      "behavior": "partial",
+      "evidence": ".trellis/research/11-12-external-lyric-surfaces/design.md",
+      "implemented_behaviors": [
+        "persisted Dynamic Island preferences and 13 live controls plus separate font-dialog selection, with colors, weight and transition",
+        "shared playback/lyric projection with current-track matching, timed word coloring, optional translation/next line and artwork",
+        "always-two-lines keeps an empty secondary row at the final lyric or when track metadata is absent",
+        "Smooth interpolates native window width over 500 ms with spring easing and frame demand",
+        "independent topmost window with drag, 8 px top snap, centered placement, saved position and non-occlusive click-through hover fade",
+        "Win11 26300 native probe kept the island HWND visible and stable while the main window was hidden/restored",
+        "tray toggle and Ctrl+I shortcut"
+      ],
+      "remaining": [
+        "paired installed SPlayer and AudioPlayer windows with matching real content/state for layout, typography, color, artwork, line transitions and hover behavior",
+        "repeatable P4 frame/presentation cost and smoothness acceptance under real playback; one synthetic 96-DPI native-width/CPU probe is preliminary only",
+        "runtime pause/resume, lyric synchronization while main window is hidden, DPI and multi-monitor acceptance"
+      ]
+    },
+    {
+      "surface": "taskbar-lyrics",
+      "implementation": "complete",
+      "visual": "partial",
+      "behavior": "partial",
+      "evidence": ".trellis/research/11-12-external-lyric-surfaces/research/taskbar-poc-20261211.md; .tmp/taskbar-lyrics-runtime-20261212-final3; .tmp/taskbar-content-shrink-runtime-20261212-final3",
+      "implemented_behaviors": [
+        "Win11 primary-taskbar UIA free-space discovery and Explorer-owned no-activate product popup; worker cancellation, shutdown join and taskbar-loss retry",
+        "shared lyric projection and glyph geometry with live playback/lyric/artwork subscriptions, translation/next-line projection, timed word highlighting and 400ms line transition",
+        "content overflow scrolling, hover song information and previous/play/next controls",
+        "all 15 persisted taskbar settings and separate taskbar font selection; Windows settings are available and removed from unavailable, while non-Windows retains the unavailable entries",
+        "tray toggle and Ctrl+B; native setup/z-order/region updates run after releasing the GPUI App borrow",
+        "Win11 26300 / 96 DPI real desktop screen capture confirms normal two-line lyric/cover rendering and enabled content-shaped rendering"
+      ],
+      "remaining": [
+        "paired installed SPlayer Electron-window comparison and full hover/line/karaoke/overflow motion matrix",
+        "physical no-focus click and taskbar/control click acceptance, Explorer restart and auto-hidden-taskbar recovery, and retail Win11 23H2/24H2 UIA acceptance",
+        "taskbar layout changes use a five-second UIA rescan plus 250ms owner/z-order checks; validate whether this refresh interval is sufficient"
       ]
     },
     {
@@ -613,7 +653,7 @@
         "separate persisted normal/maximized window geometry",
         "real cache enable/capacity with failure retention",
         "Apple Music animated-cover cache budget, byte accounting and confirmed clear, coordinated with cache publication",
-        "on-demand cache usage for provider audio, online lyrics and resampled audio, with confirmed per-category and full clear (tmp/cache-maintenance)",
+        "on-demand cache usage for provider audio, online lyric files and motion covers, with confirmed per-category/full clear, selective AMLL TTML clear, lyric-match ID clear that preserves lyric content, artist-only thumbnail invalidation and player background scene release",
         "cache directory selection, open and restore default, with ownership validation and a real resample write after restart",
         "media source settings and native About page, with shared settings card styling and a responsive link grid",
         "manual and startup Windows x64 update checks, persisted channel and startup options, and a release details dialog that reopens from the window header or About",

@@ -232,7 +232,15 @@ impl SearchView {
                                             .collect::<Vec<_>>()
                                             .join(" / "),
                                         image: collection.artwork_url.as_ref().and_then(|url| {
-                                            self.client.covers.get(url, edge * 1.1, window)
+                                            if self.kind == Kind::Artist {
+                                                self.client.covers.get_artist(
+                                                    url,
+                                                    edge * 1.1,
+                                                    window,
+                                                )
+                                            } else {
+                                                self.client.covers.get(url, edge * 1.1, window)
+                                            }
                                         }),
                                         artist: self.kind == Kind::Artist,
                                         edge,

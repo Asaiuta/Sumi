@@ -843,6 +843,11 @@ impl PlayerView {
         });
     }
 
+    pub(crate) fn clear_background_cache(&mut self, cx: &mut Context<Self>) {
+        self.images
+            .update(cx, |images, cx| images.clear_background(cx));
+    }
+
     fn sync_fluid_background(&self, cx: &mut Context<Self>) {
         let prefs = cx.global::<crate::preferences::Preferences>();
         let options = prefs.fluid_background;
@@ -1026,7 +1031,7 @@ impl PlayerView {
                             0.
                         },
                     )
-                    .on_click(|_, _, cx| crate::desktop_lyrics::toggle(cx)),
+                    .on_click(|_, _, cx| crate::external_lyrics::toggle_desktop(cx)),
             )
             .child(self.queue_button(
                 button("queue", "account.play_queue", Icon::ListMusic).fill(if self.queue {

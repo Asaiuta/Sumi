@@ -77,7 +77,9 @@ pub(super) async fn fetch(
     cancel: Cancellation,
 ) -> Result<FetchedLyrics, AppError> {
     let context = TrackContext::from(key);
-    let cache_dir = services.state()?.runtime_paths.cache_dir.clone();
+    let state = services.state()?;
+    let cache_dir = state.runtime_paths.cache_dir.clone();
+    let player_shared = state.player_shared.clone();
 
     let source_order = selection.ordered_sources(context.id.map(LyricProvider::for_track));
     if selection.prefer_online && selection.source_preference == super::LyricSourcePreference::Auto
@@ -92,8 +94,18 @@ pub(super) async fn fetch(
                 let context = &context;
                 let selection = &selection;
                 let cache_dir = &cache_dir;
+                let player_shared = player_shared.clone();
                 Box::pin(async move {
-                    fetch_source(&services, source, context, selection, cache_dir, cancel).await
+                    fetch_source(
+                        &services,
+                        source,
+                        context,
+                        selection,
+                        cache_dir,
+                        &player_shared.cache_writes,
+                        cancel,
+                    )
+                    .await
                 })
             },
         )
@@ -105,8 +117,18 @@ pub(super) async fn fetch(
         let context = &context;
         let selection = &selection;
         let cache_dir = &cache_dir;
+        let player_shared = player_shared.clone();
         Box::pin(async move {
-            fetch_source(&services, source, context, selection, cache_dir, cancel).await
+            fetch_source(
+                &services,
+                source,
+                context,
+                selection,
+                cache_dir,
+                &player_shared.cache_writes,
+                cancel,
+            )
+            .await
         })
     })
     .await
@@ -220,6 +242,7 @@ async fn fetch_source(
     context: &TrackContext,
     selection: &OnlineSelection,
     cache_dir: &Path,
+    cache_writes: &parking_lot::RwLock<()>,
     cancel: Cancellation,
 ) -> Result<Option<FetchedLyrics>, AppError> {
     let provider = match source {
@@ -242,6 +265,7 @@ async fn fetch_source(
             provider.track.id,
             &provider.track.title,
             provider.track.artist.as_deref(),
+            cache_writes,
             cancel,
         )
         .await;
@@ -409,11 +433,12 @@ async fn lookup_amll(
     id: Option<TrackId>,
     title: &str,
     artist: Option<&str>,
+    cache_writes: &parking_lot::RwLock<()>,
     cancel: Cancellation,
 ) -> Result<Option<FetchedLyrics>, AppError> {
     let mut last_error = None;
     if let Some(id) = id.filter(|id| id.ncm().is_some() || matches!(id, TrackId::Qq(_))) {
-        match fetch_amll(cache_dir, mirror, id, cancel.clone()).await {
+        match fetch_amll(cache_dir, mirror, id, cache_writes, cancel.clone()).await {
             Ok(Some(candidate)) => return Ok(Some(candidate)),
             Ok(None) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
@@ -421,7 +446,7 @@ async fn lookup_amll(
         }
     }
     if !title.trim().is_empty() {
-        match search_amll_ttml(cache_dir, title, artist, cancel).await {
+        match search_amll_ttml(cache_dir, title, artist, cache_writes, cancel).await {
             Ok(Some(candidate)) => return Ok(Some(candidate)),
             Ok(None) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
@@ -483,9 +508,10 @@ async fn fetch_amll(
     cache_dir: &Path,
     mirror: &str,
     id: TrackId,
+    cache_writes: &parking_lot::RwLock<()>,
     cancel: Cancellation,
 ) -> Result<Option<FetchedLyrics>, AppError> {
-    fetch_amll_at(cache_dir, mirror, id, cancel, &amll_api_url()).await
+    fetch_amll_at(cache_dir, mirror, id, cancel, &amll_api_url(), cache_writes).await
 }
 
 async fn fetch_amll_at(
@@ -494,6 +520,7 @@ async fn fetch_amll_at(
     id: TrackId,
     cancel: Cancellation,
     api_base: &Url,
+    cache_writes: &parking_lot::RwLock<()>,
 ) -> Result<Option<FetchedLyrics>, AppError> {
     let platform = match id {
         TrackId::Ncm(_) => "ncm",
@@ -536,7 +563,7 @@ async fn fetch_amll_at(
     };
     cancel.check()?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     }
     if !response.status().is_success() {
@@ -564,7 +591,7 @@ async fn fetch_amll_at(
     }
     .filter(|content| !content.trim().is_empty());
     let Some(raw) = raw else {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     };
     if raw.len() as u64 > AMLL_MAX_ENTRY_BYTES {
@@ -575,10 +602,10 @@ async fn fetch_amll_at(
     let lines = lyrics::read_lyric_lines_from_source(&raw, "ttml").map_err(AppError::Failed)?;
     lyrics::validate_lyric_lines(&lines).map_err(AppError::Failed)?;
     if lines.is_empty() {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     }
-    write_ttml_cache(&cache_path, Some(raw));
+    write_ttml_cache(&cache_path, Some(raw), cache_writes);
     Ok(Some(FetchedLyrics {
         lines,
         format: Some(OnlineLyricFormat::Ttml),
@@ -601,9 +628,18 @@ async fn search_amll_ttml(
     cache_dir: &Path,
     title: &str,
     artist: Option<&str>,
+    cache_writes: &parking_lot::RwLock<()>,
     cancel: Cancellation,
 ) -> Result<Option<FetchedLyrics>, AppError> {
-    search_amll_ttml_at(cache_dir, title, artist, cancel, &amll_api_url()).await
+    search_amll_ttml_at(
+        cache_dir,
+        title,
+        artist,
+        cancel,
+        &amll_api_url(),
+        cache_writes,
+    )
+    .await
 }
 
 async fn search_amll_ttml_at(
@@ -612,6 +648,7 @@ async fn search_amll_ttml_at(
     artist: Option<&str>,
     cancel: Cancellation,
     api_base: &Url,
+    cache_writes: &parking_lot::RwLock<()>,
 ) -> Result<Option<FetchedLyrics>, AppError> {
     if title.trim().is_empty() {
         return Ok(None);
@@ -658,7 +695,7 @@ async fn search_amll_ttml_at(
     };
     cancel.check()?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     }
     let payload: serde_json::Value =
@@ -691,7 +728,7 @@ async fn search_amll_ttml_at(
         }
     }
     let Some((_, id)) = best else {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     };
     cancel.check()?;
@@ -714,7 +751,7 @@ async fn search_amll_ttml_at(
     };
     cancel.check()?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     }
     let payload: serde_json::Value =
@@ -733,7 +770,7 @@ async fn search_amll_ttml_at(
         .and_then(serde_json::Value::as_str)
         .filter(|text| !text.trim().is_empty())
     else {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     };
     if content.len() as u64 > AMLL_MAX_ENTRY_BYTES {
@@ -744,10 +781,10 @@ async fn search_amll_ttml_at(
     let lines = lyrics::read_lyric_lines_from_source(content, "ttml").map_err(AppError::Failed)?;
     lyrics::validate_lyric_lines(&lines).map_err(AppError::Failed)?;
     if lines.is_empty() {
-        write_ttml_cache(&cache_path, None);
+        write_ttml_cache(&cache_path, None, cache_writes);
         return Ok(None);
     }
-    write_ttml_cache(&cache_path, Some(content.to_owned()));
+    write_ttml_cache(&cache_path, Some(content.to_owned()), cache_writes);
     Ok(Some(FetchedLyrics {
         lines,
         format: Some(OnlineLyricFormat::Ttml),
@@ -872,7 +909,10 @@ fn read_ttml_cache_with_ttl(
     Some((entry, fresh))
 }
 
-fn write_ttml_cache(path: &Path, content: Option<String>) {
+fn write_ttml_cache(path: &Path, content: Option<String>, cache_writes: &parking_lot::RwLock<()>) {
+    let Some(_writer) = cache_writes.try_read() else {
+        return;
+    };
     let Some(parent) = path.parent() else { return };
     let Ok(fetched_at) = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1189,24 +1229,39 @@ mod tests {
     #[tokio::test]
     async fn amll_id_lookup_parses_background_and_reuses_bounded_cache() {
         let cache_dir = test_cache_dir();
+        let cache_writes = parking_lot::RwLock::new(());
         let body = serde_json::json!({ "data": { "lyrics": FIXTURE_TTML } }).to_string();
         let (api_base, server) = mock_amll_api(vec![body]).await;
         let id = TrackId::Ncm(12345);
 
-        let first = fetch_amll_at(&cache_dir, "", id, Cancellation::default(), &api_base)
-            .await
-            .unwrap()
-            .unwrap();
+        let first = fetch_amll_at(
+            &cache_dir,
+            "",
+            id,
+            Cancellation::default(),
+            &api_base,
+            &cache_writes,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(first.source.as_deref(), Some("amll:ncm:ttml"));
         assert_eq!(first.format, Some(OnlineLyricFormat::Ttml));
         assert_eq!(first.matched_ncm_id, Some(12345));
         assert_eq!(first.lines[0].text, "AMLL fixture");
         assert_eq!(first.lines[0].background[0].text, "echo");
 
-        let cached = fetch_amll_at(&cache_dir, "", id, Cancellation::default(), &api_base)
-            .await
-            .unwrap()
-            .unwrap();
+        let cached = fetch_amll_at(
+            &cache_dir,
+            "",
+            id,
+            Cancellation::default(),
+            &api_base,
+            &cache_writes,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(cached.lines, first.lines);
         assert_eq!(cached.source, first.source);
         assert_eq!(cached.matched_ncm_id, first.matched_ncm_id);
@@ -1216,10 +1271,17 @@ mod tests {
         })
         .to_string();
         let (alternate_api, alternate_server) = mock_amll_api(vec![alternate_body]).await;
-        let alternate = fetch_amll_at(&cache_dir, "", id, Cancellation::default(), &alternate_api)
-            .await
-            .unwrap()
-            .unwrap();
+        let alternate = fetch_amll_at(
+            &cache_dir,
+            "",
+            id,
+            Cancellation::default(),
+            &alternate_api,
+            &cache_writes,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(alternate.lines[0].text, "Alternate source");
         assert_eq!(alternate_server.await.unwrap().len(), 1);
 
@@ -1237,6 +1299,7 @@ mod tests {
     #[tokio::test]
     async fn amll_metadata_search_requires_title_and_artist_then_fetches_best_ttml() {
         let cache_dir = test_cache_dir();
+        let cache_writes = parking_lot::RwLock::new(());
         let search = serde_json::json!({
             "data": { "items": [
                 { "id": 100, "musicNames": ["Midnight Walk"], "artistNames": ["Wrong Artist"] },
@@ -1253,6 +1316,7 @@ mod tests {
             Some("Visual Study / Tide Echo"),
             Cancellation::default(),
             &api_base,
+            &cache_writes,
         )
         .await
         .unwrap()
@@ -1266,6 +1330,7 @@ mod tests {
             Some("Visual Study / Tide Echo"),
             Cancellation::default(),
             &api_base,
+            &cache_writes,
         )
         .await
         .unwrap()
@@ -1326,6 +1391,21 @@ mod tests {
 
     fn test_cache_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("sumi-amll-{}", rand::random::<u64>()))
+    }
+
+    #[test]
+    fn ttml_cache_writer_skips_writes_while_cache_clear_holds_exclusive_lock() {
+        let cache_dir = test_cache_dir();
+        let path = cache_dir.join("online-lyrics/amll-ttml/fixture.json");
+        let cache_writes = parking_lot::RwLock::new(());
+        let clear = cache_writes.write();
+        write_ttml_cache(&path, Some(FIXTURE_TTML.to_owned()), &cache_writes);
+        assert!(!path.exists());
+        drop(clear);
+
+        write_ttml_cache(&path, Some(FIXTURE_TTML.to_owned()), &cache_writes);
+        assert!(path.is_file());
+        std::fs::remove_dir_all(cache_dir).unwrap();
     }
 
     #[test]

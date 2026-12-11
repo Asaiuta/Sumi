@@ -161,6 +161,35 @@ pub(super) fn write(
     }
 }
 
+pub(super) fn clear_matched_id(path: &Path) -> std::io::Result<bool> {
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(file) => file.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return Ok(false);
+    }
+    let Ok(mut entry) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(false);
+    };
+    let Some(object) = entry.as_object_mut() else {
+        return Ok(false);
+    };
+    if object
+        .get("matched_ncm_id")
+        .and_then(serde_json::Value::as_u64)
+        .is_none()
+    {
+        return Ok(false);
+    }
+    object.remove("matched_ncm_id");
+    let bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
+    crate::atomic_file::write(path, &bytes).map_err(std::io::Error::other)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +225,29 @@ mod tests {
             directory.join("online-lyrics").join("ncm-42.json")
         );
         assert!(OnlineLyricKey::from_metadata(Some(" "), None).is_none());
+    }
+
+    #[test]
+    fn clearing_matched_id_preserves_cached_lyrics_and_unknown_fields() {
+        let directory =
+            std::env::temp_dir().join(format!("sumi-lyric-match-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("entry.json");
+        let entry = serde_json::json!({
+            "matched_ncm_id": 42,
+            "lines": [{"text": "keep this lyric"}],
+            "future_field": {"value": "keep this too"}
+        });
+        std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+
+        assert!(clear_matched_id(&path).unwrap());
+        let cleared: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(cleared.get("matched_ncm_id").is_none());
+        assert_eq!(cleared["lines"][0]["text"], "keep this lyric");
+        assert_eq!(cleared["future_field"]["value"], "keep this too");
+        assert!(!clear_matched_id(&path).unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

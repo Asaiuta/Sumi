@@ -23,6 +23,8 @@ pub(crate) fn song_directory(root: &Path, provider: &str) -> PathBuf {
 pub enum ClearCache {
     Songs,
     Lyrics,
+    Ttml,
+    Matches,
     MotionCovers,
     All,
 }
@@ -35,6 +37,7 @@ pub struct CacheUsage {
     pub cache_directory: PathBuf,
     pub song_bytes: u64,
     pub lyric_bytes: u64,
+    pub ttml_bytes: u64,
     pub motion_cover_bytes: u64,
 }
 
@@ -80,11 +83,16 @@ impl CacheService {
                     .motion_cache_epoch
                     .fetch_add(1, Ordering::Release);
             }
-            clear_managed_cache(&state.runtime_paths.cache_dir, category, &cancel, |path| {
-                player
-                    .with_unused_source(path, || remove_file(path))
-                    .unwrap_or(Ok(()))
-            })?;
+            let root = &state.runtime_paths.cache_dir;
+            if category == ClearCache::Matches {
+                clear_match_entries(&root.join(LYRIC_DIRECTORY), &cancel)?;
+            } else {
+                clear_managed_cache(root, category, &cancel, |path| {
+                    player
+                        .with_unused_source(path, || remove_file(path))
+                        .unwrap_or(Ok(()))
+                })?;
+            }
             measure_usage(state.runtime_paths.cache_dir.clone(), &cancel)
         })
     }
@@ -126,7 +134,9 @@ impl CacheService {
 /// Used only before the runtime starts, when no playback or cache writer exists.
 pub fn clear_offline(root: &Path) -> Result<(), AppError> {
     clear_managed_cache(root, ClearCache::All, &Cancellation::default(), remove_file)?;
-    for (directory, _) in managed_directories(root) {
+    let mut directories = managed_directories(root).collect::<Vec<_>>();
+    directories.reverse();
+    for (directory, _) in directories {
         if let Err(error) = fs::remove_dir(&directory)
             && !matches!(
                 error.kind(),
@@ -145,6 +155,10 @@ fn managed_directories(root: &Path) -> impl Iterator<Item = (PathBuf, ClearCache
         .map(|provider| (song_directory(root, provider), ClearCache::Songs))
         .chain([
             (root.join(LYRIC_DIRECTORY), ClearCache::Lyrics),
+            (
+                root.join(LYRIC_DIRECTORY).join("amll-ttml"),
+                ClearCache::Ttml,
+            ),
             (root.join(MOTION_COVER_DIRECTORY), ClearCache::MotionCovers),
         ])
 }
@@ -157,6 +171,7 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
         cache_directory: root.clone(),
         song_bytes: 0,
         lyric_bytes: 0,
+        ttml_bytes: 0,
         motion_cover_bytes: 0,
     };
     for directory in &usage.song_directories {
@@ -165,6 +180,9 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
             .saturating_add(directory_bytes(directory, cancel)?);
     }
     usage.lyric_bytes = directory_bytes(&usage.lyric_directory, cancel)?;
+    reject_linked_directory(&usage.lyric_directory)?;
+    usage.ttml_bytes = directory_bytes(&usage.lyric_directory.join("amll-ttml"), cancel)?;
+    usage.lyric_bytes = usage.lyric_bytes.saturating_add(usage.ttml_bytes);
     visit_motion_covers(&usage.motion_cover_directory, cancel, |_, size| {
         usage.motion_cover_bytes = usage.motion_cover_bytes.saturating_add(size);
         Ok(())
@@ -187,14 +205,28 @@ fn clear_managed_cache(
     cancel: &Cancellation,
     remove: impl Fn(&Path) -> io::Result<()>,
 ) -> Result<(), AppError> {
+    if category == ClearCache::Ttml {
+        reject_linked_directory(&root.join(LYRIC_DIRECTORY))?;
+    }
     for (directory, kind) in managed_directories(root) {
-        if (category == ClearCache::All || category == kind) && kind == ClearCache::MotionCovers {
+        let selected = match category {
+            ClearCache::All => true,
+            ClearCache::Lyrics => matches!(kind, ClearCache::Lyrics | ClearCache::Ttml),
+            category => category == kind,
+        };
+        if selected && kind == ClearCache::MotionCovers {
             visit_motion_covers(&directory, cancel, |path, _| remove(path))?;
-        } else if category == ClearCache::All || category == kind {
+        } else if selected {
             visit_files(&directory, cancel, |path, _| remove(path))?;
         }
     }
     Ok(())
+}
+
+fn clear_match_entries(directory: &Path, cancel: &Cancellation) -> Result<(), AppError> {
+    visit_files(directory, cancel, |path, _| {
+        crate::application::assets::clear_cached_lyric_match_id(path).map(|_| ())
+    })
 }
 
 fn visit_motion_covers(
@@ -261,6 +293,18 @@ pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(not(windows))]
     {
         metadata.is_symlink()
+    }
+}
+
+fn reject_linked_directory(directory: &Path) -> Result<(), AppError> {
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if is_link(&metadata) => Err(AppError::Failed(format!(
+            "Cache directory is a link: {}",
+            directory.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(failed(directory, error)),
     }
 }
 
@@ -436,6 +480,72 @@ mod tests {
         for index in [0, 1, 4, 5] {
             assert!(root.join(fixtures[index]).is_file());
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ttml_clear_is_selective_and_lyric_clear_includes_ttml() {
+        let root = std::env::temp_dir().join(format!("sumi-ttml-clear-{}", rand::random::<u64>()));
+        let lyrics = root.join(LYRIC_DIRECTORY);
+        let ttml = lyrics.join("amll-ttml");
+        fs::create_dir_all(&ttml).unwrap();
+        fs::write(lyrics.join("ncm-1.json"), b"lyrics").unwrap();
+        fs::write(ttml.join("ncm-1.json"), b"ttml").unwrap();
+        fs::write(root.join("unowned.json"), b"keep").unwrap();
+
+        let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
+        assert_eq!((usage.lyric_bytes, usage.ttml_bytes), (10, 4));
+
+        clear_managed_cache(
+            &root,
+            ClearCache::Ttml,
+            &Cancellation::default(),
+            remove_file,
+        )
+        .unwrap();
+        let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
+        assert_eq!((usage.lyric_bytes, usage.ttml_bytes), (6, 0));
+        assert!(lyrics.join("ncm-1.json").is_file());
+        assert!(root.join("unowned.json").is_file());
+
+        fs::write(ttml.join("search-1.json"), b"again").unwrap();
+        clear_managed_cache(
+            &root,
+            ClearCache::Lyrics,
+            &Cancellation::default(),
+            remove_file,
+        )
+        .unwrap();
+        let usage = measure_usage(root.clone(), &Cancellation::default()).unwrap();
+        assert_eq!((usage.lyric_bytes, usage.ttml_bytes), (0, 0));
+        assert!(root.join("unowned.json").is_file());
+        clear_offline(&root).unwrap();
+        assert!(!lyrics.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn match_clear_removes_only_matched_ids_from_direct_lyric_entries() {
+        let root = std::env::temp_dir().join(format!("sumi-match-clear-{}", rand::random::<u64>()));
+        let lyrics = root.join(LYRIC_DIRECTORY);
+        let ttml = lyrics.join("amll-ttml");
+        fs::create_dir_all(&ttml).unwrap();
+        let direct = lyrics.join("ncm-1.json");
+        let nested = ttml.join("ncm-1.json");
+        fs::write(
+            &direct,
+            br#"{"matched_ncm_id":42,"lines":[{"text":"keep"}]}"#,
+        )
+        .unwrap();
+        fs::write(&nested, br#"{"matched_ncm_id":84,"content":"keep TTML"}"#).unwrap();
+
+        clear_match_entries(&lyrics, &Cancellation::default()).unwrap();
+
+        let direct: serde_json::Value = serde_json::from_slice(&fs::read(direct).unwrap()).unwrap();
+        assert!(direct.get("matched_ncm_id").is_none());
+        assert_eq!(direct["lines"][0]["text"], "keep");
+        let nested: serde_json::Value = serde_json::from_slice(&fs::read(nested).unwrap()).unwrap();
+        assert_eq!(nested["matched_ncm_id"], 84);
         fs::remove_dir_all(root).unwrap();
     }
 }

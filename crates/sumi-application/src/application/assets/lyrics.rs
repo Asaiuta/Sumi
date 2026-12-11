@@ -17,6 +17,9 @@ use std::{
 };
 
 mod cache;
+pub(crate) fn clear_cached_match_id(path: &std::path::Path) -> std::io::Result<bool> {
+    cache::clear_matched_id(path)
+}
 use cache::OnlineLyricKey;
 mod matching;
 mod multi;
