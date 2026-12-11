@@ -846,6 +846,11 @@ impl PlayerView {
     pub(crate) fn clear_background_cache(&mut self, cx: &mut Context<Self>) {
         self.images
             .update(cx, |images, cx| images.clear_background(cx));
+        self.sync_background(cx);
+        self.fluid_background.update(cx, |background, cx| {
+            background.invalidate_rendered_image(&self.spectrum, cx)
+        });
+        cx.notify();
     }
 
     fn sync_fluid_background(&self, cx: &mut Context<Self>) {

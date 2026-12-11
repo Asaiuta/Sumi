@@ -65,6 +65,20 @@ impl Fluid {
         }
     }
 
+    pub(super) fn invalidate_rendered_image(
+        &mut self,
+        spectrum: &Entity<spectrum::Spectrum>,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation = self.generation.wrapping_add(1);
+        self.displayed_generation = None;
+        self.replace(None, cx);
+        if self.worker.is_none() && self.scene.is_some() {
+            self.animate(spectrum.downgrade(), cx);
+        }
+        cx.notify();
+    }
+
     fn animate(&mut self, spectrum: WeakEntity<spectrum::Spectrum>, cx: &mut Context<Self>) {
         self.worker = Some(cx.spawn(async move |this, cx| {
             let mut texture = raster::Texture::default();

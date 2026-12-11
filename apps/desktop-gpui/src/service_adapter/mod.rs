@@ -172,6 +172,14 @@ pub struct Client {
     workers: crate::workers::Workers,
 }
 impl Client {
+    pub fn spawn_joined_worker(
+        &self,
+        name: &str,
+        operation: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<()> {
+        self.workers.spawn(name, operation)
+    }
+
     pub fn next_seek_request(&self) -> u64 {
         self.seek_requests
             .fetch_add(1, Ordering::AcqRel)

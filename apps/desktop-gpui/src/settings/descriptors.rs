@@ -186,11 +186,11 @@ impl Setting {
 
 // Each category declares its descriptors once; this also exposes them to search.
 macro_rules! describe_settings {
-    ($($name:ident = $setting:expr;)*) => {
+    ($($(#[$attribute:meta])* $name:ident = $setting:expr;)*) => {
         pub(super) mod settings {
             use super::*;
-            $(pub(in crate::settings) const $name: Setting = $setting;)*
-            pub(in crate::settings) const ALL: &[Setting] = &[$($name),*];
+            $($(#[$attribute])* pub(in crate::settings) const $name: Setting = $setting;)*
+            pub(in crate::settings) const ALL: &[Setting] = &[$($(#[$attribute])* $name),*];
         }
     };
 }

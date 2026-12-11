@@ -54,7 +54,7 @@ impl From<&DesktopLyric> for ProjectionOptions {
             alignment: style.alignment,
             auto_timing: style.auto_timing,
             placeholder_title: super::DESKTOP_PLACEHOLDER_TITLE.to_owned(),
-            fallback_artist: true,
+            fallback_artist: false,
             keep_empty_secondary: false,
         }
     }
@@ -413,7 +413,7 @@ mod tests {
             double_line: true,
             alignment: DesktopAlignment::Center,
             auto_timing: false,
-            placeholder_title: "SPlayer Next".into(),
+            placeholder_title: "Sumi".into(),
             fallback_artist: false,
             keep_empty_secondary: true,
         };
@@ -439,8 +439,21 @@ mod tests {
         let shown =
             projection.sync_with_options(&playback, &Lyrics::default(), 0., options.clone());
         assert_eq!(shown.len(), 2);
-        assert_eq!(shown[0].line.text, "SPlayer Next");
+        assert_eq!(shown[0].line.text, "Sumi");
         assert!(shown[1].line.text.is_empty());
+
+        let playback = Playback {
+            title: "No lyrics".into(),
+            artist: "Singer".into(),
+            ..Playback::default()
+        };
+        let artist_options = ProjectionOptions {
+            fallback_artist: true,
+            ..options.clone()
+        };
+        let shown = projection.sync_with_options(&playback, &Lyrics::default(), 0., artist_options);
+        assert_eq!(shown[0].line.text, "No lyrics");
+        assert_eq!(shown[1].line.text, "Singer");
 
         let mut single_line = options;
         single_line.double_line = false;

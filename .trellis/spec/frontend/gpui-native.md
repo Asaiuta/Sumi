@@ -453,7 +453,8 @@ lyric clocks and deadlines stop while paused or hidden. Taskbar HWND setup and
 z-order changes run on the foreground executor after releasing the GPUI App borrow,
 because native move/resize messages synchronously re-enter GPUI. Island placement
 uses the current monitor work area, clamps drags to it, snaps within 8 px of its
-top edge and persists the final position on release/close. On Windows, non-occlusive
+top edge and persists the final position when a user drag ends. Bounds changes caused
+by its own content resize do not write placement preferences. On Windows, non-occlusive
 mode alone enables click-through and 150 ms cursor polling; hover fades the content.
 The Island changes native width when projected content changes. Bounce animates its
 content transition; Smooth interpolates native width over 500 ms with spring easing

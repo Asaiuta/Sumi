@@ -4,7 +4,7 @@ pub(super) mod native;
 pub(super) mod view;
 
 use self::{
-    layout::{Layout, Rect},
+    layout::{Layout, Rect, ScanFailure},
     view::TaskbarLyric,
 };
 use crate::preferences::{self, Preferences, TaskbarLyricPosition};
@@ -18,11 +18,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread::{self, JoinHandle},
     time::Duration,
 };
 
-type ScanResult = std::result::Result<Layout, String>;
+type ScanResult = std::result::Result<Layout, ScanFailure>;
 
 struct Job {
     cancelled: Arc<AtomicBool>,
@@ -31,24 +30,20 @@ struct Job {
 
 struct Scanner {
     sender: mpsc::Sender<Job>,
-    thread: Option<JoinHandle<()>>,
     current: Option<Arc<AtomicBool>>,
 }
 
 impl Scanner {
-    fn new() -> Result<Self> {
+    fn new(client: &crate::service_adapter::Client) -> Result<Self> {
         let (sender, receiver) = mpsc::channel::<Job>();
-        let thread = thread::Builder::new()
-            .name("sumi-taskbar-uia".into())
-            .spawn(move || {
-                while let Ok(job) = receiver.recv() {
-                    let result = layout::scan(&job.cancelled).map_err(|error| format!("{error:#}"));
-                    let _ = job.reply.try_send(result);
-                }
-            })?;
+        client.spawn_joined_worker("sumi-taskbar-uia", move || {
+            while let Ok(job) = receiver.recv() {
+                let result = layout::scan(&job.cancelled);
+                let _ = job.reply.try_send(result);
+            }
+        })?;
         Ok(Self {
             sender,
-            thread: Some(thread),
             current: None,
         })
     }
@@ -77,11 +72,6 @@ impl Drop for Scanner {
         self.cancel();
         let (replacement, _) = mpsc::channel();
         drop(std::mem::replace(&mut self.sender, replacement));
-        if let Some(worker) = self.thread.take()
-            && worker.join().is_err()
-        {
-            log::error!("Taskbar lyric UIA worker panicked");
-        }
     }
 }
 
@@ -95,6 +85,7 @@ struct Manager {
     poll: Option<Task<()>>,
     refresh: Option<Task<()>>,
     retry: Option<Task<()>>,
+    retries: u32,
     layout: Option<Layout>,
     bounds: Option<Rect>,
     settings: Option<preferences::TaskbarLyricSettings>,
@@ -134,7 +125,7 @@ pub(super) fn probe_state(cx: &mut App) -> Value {
             } else if manager.scan.is_some() {
                 "scanning"
             } else if manager.retry.is_some() {
-                "waiting_for_space"
+                "waiting_to_retry"
             } else {
                 "closed"
             },
@@ -175,6 +166,7 @@ pub(super) fn sync(cx: &mut App) {
     manager.requested = enabled;
     if !enabled {
         manager.generation = manager.generation.wrapping_add(1);
+        manager.retries = 0;
         manager.scan = None;
         manager.poll = None;
         manager.refresh = None;
@@ -182,7 +174,6 @@ pub(super) fn sync(cx: &mut App) {
         if let Some(scanner) = &mut manager.scanner {
             scanner.cancel();
         }
-        let scanner = manager.scanner.take();
         if let Some(handle) = manager.handle.take() {
             close_window(handle, cx);
         }
@@ -190,7 +181,6 @@ pub(super) fn sync(cx: &mut App) {
         manager.bounds = None;
         manager.settings = None;
         cx.set_global(manager);
-        drop(scanner);
         return;
     }
     if manager.handle.is_some() {
@@ -212,6 +202,7 @@ pub(super) fn sync(cx: &mut App) {
                 manager.bounds = None;
                 manager.settings = None;
                 manager.poll = None;
+                retry_after_error(&mut manager, cx, &error);
             } else {
                 manager.settings = Some(settings);
             }
@@ -231,7 +222,8 @@ fn begin_scan(manager: &mut Manager, cx: &mut App) {
     let generation = manager.generation;
     let receiver = (|| -> Result<_> {
         if manager.scanner.is_none() {
-            manager.scanner = Some(Scanner::new()?);
+            let client = cx.global::<crate::actions::Controller>().client.clone();
+            manager.scanner = Some(Scanner::new(&client)?);
         }
         manager
             .scanner
@@ -243,7 +235,8 @@ fn begin_scan(manager: &mut Manager, cx: &mut App) {
         Ok(receiver) => receiver,
         Err(error) => {
             log::warn!("Cannot start taskbar lyric discovery: {error:#}");
-            preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
+            manager.scanner.take();
+            schedule_retry(manager, cx);
             return;
         }
     };
@@ -251,40 +244,68 @@ fn begin_scan(manager: &mut Manager, cx: &mut App) {
         let result = receiver
             .recv()
             .await
-            .unwrap_or_else(|_| Err("UIA scanner stopped".into()));
-        cx.update(|cx| {
+            .unwrap_or_else(|_| Err(ScanFailure::Failed(anyhow::anyhow!("UIA scanner stopped"))));
+        let disable_unsupported = cx.update(|cx| {
             let mut manager = std::mem::take(cx.global_mut::<Manager>());
             manager.scan = None;
+            let mut disable_unsupported = false;
             if manager.requested && !manager.released && manager.generation == generation {
                 match result {
                     Ok(layout) => {
                         if let Err(error) = open_window(layout, &mut manager, cx) {
                             log::warn!("Cannot open taskbar lyric window: {error:#}");
-                            schedule_retry(&mut manager, cx);
+                            retry_after_error(&mut manager, cx, &error);
+                        } else {
+                            manager.retries = 0;
                         }
                     }
-                    Err(error) => {
-                        log::warn!("Taskbar lyric is unavailable: {error}");
-                        if error.contains("requires Windows 11") {
-                            preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
-                        } else {
+                    Err(ScanFailure::UnsupportedWindowsBuild(build)) => {
+                        log::warn!(
+                            "Taskbar lyrics require Windows 11 build 22000 or newer; found {build}"
+                        );
+                        disable_unsupported = true;
+                    }
+                    Err(ScanFailure::Failed(error)) => {
+                        log::warn!("Taskbar lyric discovery failed: {error:#}");
+                        if manager.requested && !manager.released {
                             schedule_retry(&mut manager, cx);
                         }
                     }
                 }
             }
             cx.set_global(manager);
+            disable_unsupported
         });
+        if disable_unsupported {
+            // Publish the preference only after restoring Manager; observers
+            // may synchronously re-enter taskbar::sync.
+            cx.update(|cx| preferences::change(cx, |p| p.taskbar_lyric.enabled = false));
+        }
     }));
 }
 
 fn schedule_retry(manager: &mut Manager, cx: &mut App) {
+    schedule_retry_after(manager, cx, Duration::ZERO);
+}
+
+fn retry_after_error(manager: &mut Manager, cx: &mut App, error: &anyhow::Error) {
+    let minimum_delay = if error.is::<TaskbarSpaceUnavailable>() {
+        Duration::from_secs(5)
+    } else {
+        Duration::ZERO
+    };
+    schedule_retry_after(manager, cx, minimum_delay);
+}
+
+fn schedule_retry_after(manager: &mut Manager, cx: &mut App, minimum_delay: Duration) {
     if manager.retry.is_some() || !manager.requested || manager.released {
         return;
     }
+    manager.retries = manager.retries.saturating_add(1);
     let generation = manager.generation;
+    let delay = retry_delay(manager.retries).max(minimum_delay);
     manager.retry = Some(cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_secs(5)).await;
+        cx.background_executor().timer(delay).await;
         cx.update(|cx| {
             let mut manager = std::mem::take(cx.global_mut::<Manager>());
             manager.retry = None;
@@ -295,6 +316,22 @@ fn schedule_retry(manager: &mut Manager, cx: &mut App) {
         });
     }));
 }
+
+fn retry_delay(retries: u32) -> Duration {
+    let exponent = retries.saturating_sub(1).min(4);
+    Duration::from_secs(1u64 << exponent)
+}
+
+#[derive(Debug)]
+struct TaskbarSpaceUnavailable;
+
+impl std::fmt::Display for TaskbarSpaceUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("taskbar lyric has no usable taskbar space")
+    }
+}
+
+impl std::error::Error for TaskbarSpaceUnavailable {}
 
 fn choose_space(layout: &Layout, preference: TaskbarLyricPosition) -> Option<(Rect, bool)> {
     let left = layout.left;
@@ -327,8 +364,8 @@ fn placement(
     layout: &Layout,
     preferences: &preferences::TaskbarLyricSettings,
 ) -> Result<(Rect, bool)> {
-    let (area, right) =
-        choose_space(layout, preferences.position).context("no free taskbar area is available")?;
+    let (area, right) = choose_space(layout, preferences.position)
+        .ok_or_else(|| anyhow::anyhow!(TaskbarSpaceUnavailable))?;
     let scale = layout.dpi as f32 / 96.;
     ensure!(scale.is_finite() && scale > 0., "taskbar DPI is invalid");
     let left_margin = (preferences.left_margin * scale).round() as i32;
@@ -338,10 +375,9 @@ fn placement(
         .width
         .saturating_sub(left_margin)
         .saturating_sub(right_margin);
-    ensure!(
-        width as f32 / scale >= 120.,
-        "less than 120 DIP taskbar space remains"
-    );
+    if width as f32 / scale < 120. {
+        return Err(TaskbarSpaceUnavailable.into());
+    }
     let maximum = if preferences.auto_max_width {
         width
     } else {
@@ -367,6 +403,7 @@ mod tests {
         view::shape_width,
     };
     use crate::preferences::{self, TaskbarLyricPosition};
+    use std::time::Duration;
 
     fn layout() -> Layout {
         Layout {
@@ -444,6 +481,14 @@ mod tests {
         assert_eq!(shape_width(400., 600., true), 400.);
         assert_eq!(shape_width(400., 120., false), 400.);
     }
+
+    #[test]
+    fn transient_scan_retry_backoff_is_bounded() {
+        assert_eq!(super::retry_delay(1), Duration::from_secs(1));
+        assert_eq!(super::retry_delay(2), Duration::from_secs(2));
+        assert_eq!(super::retry_delay(5), Duration::from_secs(16));
+        assert_eq!(super::retry_delay(100), Duration::from_secs(16));
+    }
 }
 
 fn open_window(layout: Layout, manager: &mut Manager, cx: &mut App) -> Result<()> {
@@ -489,7 +534,7 @@ fn apply_layout(layout: &Layout, manager: &mut Manager, cx: &mut App) -> Result<
         return Ok(());
     };
     handle.update(cx, |this, window, cx| {
-        if this.update_layout(anchor_right, layout.is_light) {
+        if this.update_layout(anchor_right, layout.is_light, window.scale_factor(), cx) {
             cx.notify();
         }
         crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
@@ -497,6 +542,7 @@ fn apply_layout(layout: &Layout, manager: &mut Manager, cx: &mut App) -> Result<
     manager.bounds = Some(bounds);
     manager.anchor_right = anchor_right;
     manager.settings = Some(preferences);
+    manager.layout = Some(layout.clone());
     schedule_configure(
         handle,
         layout.clone(),
@@ -557,7 +603,7 @@ fn schedule_configure(
                         schedule_retry(&mut manager, cx);
                     }
                 } else if start_watchers {
-                    start_poll(&mut manager, layout.clone(), cx);
+                    start_poll(&mut manager, cx);
                     start_refresh(&mut manager, cx);
                 }
                 cx.set_global(manager);
@@ -573,15 +619,21 @@ fn start_refresh(manager: &mut Manager, cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let receiver = cx.update(|cx| {
                 let mut manager = std::mem::take(cx.global_mut::<Manager>());
-                let receiver =
-                    if manager.requested && !manager.released && manager.generation == generation {
+                let active =
+                    manager.requested && !manager.released && manager.generation == generation;
+                let receiver = active
+                    .then(|| {
                         manager
                             .scanner
                             .as_mut()
                             .and_then(|scanner| scanner.scan().ok())
-                    } else {
-                        None
-                    };
+                    })
+                    .flatten();
+                if active && receiver.is_none() {
+                    log::warn!("Cannot start taskbar lyric refresh; restarting the UIA worker");
+                    manager.scanner.take();
+                    schedule_retry(&mut manager, cx);
+                }
                 cx.set_global(manager);
                 receiver
             });
@@ -593,13 +645,31 @@ fn start_refresh(manager: &mut Manager, cx: &mut App) {
                     && !manager.released
                     && manager.generation == generation
                     && let Ok(Ok(layout)) = result
-                    && manager.layout.as_ref() != Some(&layout)
                 {
-                    match apply_layout(&layout, &mut manager, cx) {
-                        Ok(()) => manager.layout = Some(layout),
-                        Err(error) => {
-                            log::warn!("Cannot refresh taskbar lyric placement: {error:#}")
+                    if manager
+                        .layout
+                        .as_ref()
+                        .is_none_or(|current| !current.same_presentation(&layout))
+                    {
+                        match apply_layout(&layout, &mut manager, cx) {
+                            Ok(()) => {}
+                            Err(error) => {
+                                log::warn!("Cannot refresh taskbar lyric placement: {error:#}");
+                                if let Some(handle) = manager.handle.take() {
+                                    close_window(handle, cx);
+                                }
+                                manager.layout = None;
+                                manager.bounds = None;
+                                manager.settings = None;
+                                manager.poll = None;
+                                manager.refresh = None;
+                                retry_after_error(&mut manager, cx, &error);
+                            }
                         }
+                    } else {
+                        // AutomationIds are probe evidence, not window geometry.
+                        // Retain the fresh scan without forcing a reconfigure.
+                        manager.layout = Some(layout);
                     }
                 }
                 cx.set_global(manager);
@@ -608,7 +678,7 @@ fn start_refresh(manager: &mut Manager, cx: &mut App) {
     }));
 }
 
-fn start_poll(manager: &mut Manager, layout: Layout, cx: &mut App) {
+fn start_poll(manager: &mut Manager, cx: &mut App) {
     let Some(handle) = manager.handle else { return };
     let generation = manager.generation;
     manager.poll = Some(cx.spawn(async move |cx| {
@@ -617,18 +687,20 @@ fn start_poll(manager: &mut Manager, layout: Layout, cx: &mut App) {
                 .timer(Duration::from_millis(250))
                 .await;
             let target = cx.update(|cx| {
-                let (requested, released, current_generation, anchor_right) = {
+                let (requested, released, current_generation, anchor_right, layout) = {
                     let manager = cx.global::<Manager>();
                     (
                         manager.requested,
                         manager.released,
                         manager.generation,
                         manager.anchor_right,
+                        manager.layout.clone(),
                     )
                 };
                 if !requested || released || current_generation != generation {
                     return None;
                 }
+                let layout = layout?;
                 let hwnd = handle
                     .update(cx, |_, window, _| {
                         crate::platform::win32_window_handle(window).map(|handle| handle.hwnd.get())
@@ -638,9 +710,9 @@ fn start_poll(manager: &mut Manager, layout: Layout, cx: &mut App) {
                 if !layout::still_current(&layout) {
                     return None;
                 }
-                Some((hwnd, anchor_right))
+                Some((hwnd, anchor_right, layout))
             });
-            let valid = target.and_then(|(hwnd, anchor_right)| {
+            let valid = target.and_then(|(hwnd, anchor_right, layout)| {
                 if let Err(error) = native::sync_z_order(hwnd, layout.taskbar) {
                     log::warn!("Cannot synchronize taskbar lyric z-order: {error:#}");
                     return None;
@@ -657,8 +729,13 @@ fn start_poll(manager: &mut Manager, layout: Layout, cx: &mut App) {
                     {
                         return None;
                     }
-                    let _ = handle.update(cx, |this, _, cx| {
-                        if this.update_layout(anchor_right, taskbar_light) {
+                    let _ = handle.update(cx, |this, window, cx| {
+                        if this.update_layout(
+                            anchor_right,
+                            taskbar_light,
+                            window.scale_factor(),
+                            cx,
+                        ) {
                             cx.notify();
                         }
                     });
@@ -719,6 +796,7 @@ pub(super) fn closed(id: gpui_kit::WindowId, released: bool, cx: &mut App) {
     let matches = manager
         .handle
         .is_some_and(|handle| handle.window_id() == id);
+    let disable_preference = matches && !released && manager.requested;
     if matches {
         manager.handle = None;
         manager.poll = None;
@@ -728,11 +806,12 @@ pub(super) fn closed(id: gpui_kit::WindowId, released: bool, cx: &mut App) {
         manager.bounds = None;
         manager.settings = None;
         manager.generation = manager.generation.wrapping_add(1);
-        if !released && manager.requested {
-            preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
-        }
+        manager.retries = 0;
     }
     cx.set_global(manager);
+    if disable_preference {
+        preferences::change(cx, |p| p.taskbar_lyric.enabled = false);
+    }
 }
 
 pub(super) fn release(cx: &mut App) {
@@ -741,6 +820,7 @@ pub(super) fn release(cx: &mut App) {
         manager.released = true;
         manager.requested = false;
         manager.generation = manager.generation.wrapping_add(1);
+        manager.retries = 0;
         manager.scan = None;
         manager.poll = None;
         manager.refresh = None;

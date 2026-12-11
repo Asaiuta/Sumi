@@ -20,7 +20,27 @@ use windows::Win32::{
 };
 
 const SUBCLASS_ID: usize = 0x5355_544c;
-const MAX_Z_ORDER_WINDOWS: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZOrderAction {
+    Keep,
+    PlaceAboveTaskbar,
+    Demote,
+}
+
+fn z_order_action(taskbar_topmost: bool, window_topmost: bool, in_place: bool) -> ZOrderAction {
+    if taskbar_topmost {
+        if in_place {
+            ZOrderAction::Keep
+        } else {
+            ZOrderAction::PlaceAboveTaskbar
+        }
+    } else if window_topmost {
+        ZOrderAction::Demote
+    } else {
+        ZOrderAction::Keep
+    }
+}
 
 fn owned_window(hwnd: isize) -> Result<HWND> {
     let hwnd = HWND(hwnd as _);
@@ -133,7 +153,7 @@ pub(super) fn configure(hwnd: isize, layout: &Layout, bounds: Rect) -> Result<()
     Ok(())
 }
 
-/// Follow SPlayer's taskbar z-order behavior, with a bounded predecessor walk.
+/// Keep the overlay directly above the taskbar while leaving shell flyouts in front.
 pub(super) fn sync_z_order(hwnd: isize, taskbar: isize) -> Result<()> {
     let hwnd = owned_window(hwnd)?;
     let taskbar = HWND(taskbar as _);
@@ -151,38 +171,48 @@ pub(super) fn sync_z_order(hwnd: isize, taskbar: isize) -> Result<()> {
         let is_topmost =
             |window| GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
         let taskbar_topmost = is_topmost(taskbar);
-        let mut in_place = !taskbar_topmost && !is_topmost(hwnd);
-        if taskbar_topmost && is_topmost(hwnd) {
-            let mut cursor = taskbar;
-            for _ in 0..MAX_Z_ORDER_WINDOWS {
-                let Ok(previous) = GetWindow(cursor, GW_HWNDPREV) else {
-                    break;
-                };
-                if previous == hwnd {
-                    in_place = true;
-                    break;
+        let window_topmost = is_topmost(hwnd);
+        let mut insert_after = None;
+        let mut in_place = !taskbar_topmost && !window_topmost;
+        if taskbar_topmost {
+            if let Ok(previous) = GetWindow(taskbar, GW_HWNDPREV)
+                && !previous.0.is_null()
+            {
+                in_place = previous == hwnd && window_topmost;
+                if previous != hwnd {
+                    insert_after = Some(previous);
                 }
-                if previous == cursor || previous == taskbar {
-                    break;
-                }
-                cursor = previous;
             }
         }
-        if !in_place {
-            SetWindowPos(
-                hwnd,
-                Some(if taskbar_topmost {
-                    HWND_TOPMOST
-                } else {
-                    taskbar
-                }),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-            .context("Synchronize taskbar lyric z-order")?;
+        match z_order_action(taskbar_topmost, window_topmost, in_place) {
+            ZOrderAction::Keep => {}
+            ZOrderAction::PlaceAboveTaskbar => {
+                // Insert below the window already immediately above Explorer's
+                // taskbar. This keeps shell flyouts above the lyric overlay.
+                let predecessor = insert_after.unwrap_or(HWND_TOPMOST);
+                SetWindowPos(
+                    hwnd,
+                    Some(predecessor),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+                .context("Synchronize taskbar lyric z-order")?;
+            }
+            ZOrderAction::Demote => {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+                .context("Remove taskbar lyric from topmost band")?;
+            }
         }
     }
     Ok(())
@@ -316,5 +346,25 @@ unsafe extern "system" fn subclass_proc(
             let _removed = RemoveWindowSubclass(hwnd, Some(subclass_proc), id);
         }
         DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ZOrderAction, z_order_action};
+
+    #[test]
+    fn z_order_policy_preserves_shell_flyouts_and_demotes_after_fullscreen() {
+        assert_eq!(
+            z_order_action(true, true, true),
+            ZOrderAction::Keep,
+            "an overlay already adjacent to the taskbar needs no SetWindowPos"
+        );
+        assert_eq!(
+            z_order_action(true, false, false),
+            ZOrderAction::PlaceAboveTaskbar
+        );
+        assert_eq!(z_order_action(false, true, false), ZOrderAction::Demote);
+        assert_eq!(z_order_action(false, false, true), ZOrderAction::Keep);
     }
 }

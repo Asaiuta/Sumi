@@ -102,7 +102,7 @@ impl Usage {
                     ClearCache::Songs => usage.song_bytes,
                     ClearCache::Lyrics => usage.lyric_bytes,
                     ClearCache::Ttml => usage.ttml_bytes,
-                    ClearCache::Matches => usage.lyric_bytes,
+                    ClearCache::Matches => usage.matched_lyric_bytes,
                     ClearCache::MotionCovers => usage.motion_cover_bytes,
                     ClearCache::All => usage.total_bytes(),
                 }) == 0
@@ -220,8 +220,12 @@ impl Usage {
                             usage.ttml_bytes,
                         ),
                         ClearCache::Matches => (
-                            usage.lyric_directory.display().to_string(),
-                            usage.lyric_bytes,
+                            format!(
+                                "{}; {}/amll-ttml/search-*.json",
+                                usage.lyric_directory.display(),
+                                usage.lyric_directory.display()
+                            ),
+                            usage.matched_lyric_bytes,
                         ),
                         ClearCache::MotionCovers => (
                             usage.motion_cover_directory.display().to_string(),
@@ -313,8 +317,9 @@ impl Render for Usage {
         let name = match selected {
             Some(ClearCache::Songs) => crate::tr!("settings.song_files"),
             Some(ClearCache::Lyrics) => crate::tr!("settings.lyric_cache"),
-            Some(ClearCache::Ttml) => crate::tr!("settings.option_clear_ttml"),
-            Some(ClearCache::Matches) => crate::tr!("settings.option_clear_match"),
+            Some(ClearCache::Ttml | ClearCache::Matches) => {
+                crate::tr!("settings.lyric_cache")
+            }
             Some(ClearCache::MotionCovers) => crate::tr!("settings.motion_cover_cache"),
             _ => "",
         };

@@ -70,6 +70,45 @@ impl Row {
     fn complete(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.started) >= LINE_MOTION
     }
+
+    fn begin_exit(&mut self, now: Instant) {
+        let sampled = self.sample(now);
+        self.from = sampled;
+        self.target = Pose {
+            y: sampled.y - 8.,
+            scale: 0.96,
+            opacity: 0.,
+        };
+        self.started = now;
+        self.exiting = true;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OldRowAction {
+    BeginExit,
+    KeepExiting,
+    Remove,
+}
+
+fn old_row_action(exiting: bool, complete: bool) -> OldRowAction {
+    match (exiting, complete) {
+        (false, _) => OldRowAction::BeginExit,
+        (true, false) => OldRowAction::KeepExiting,
+        (true, true) => OldRowAction::Remove,
+    }
+}
+
+fn merge_next_change(wake: Wake, advancing: bool, end: f64, next: Option<f64>) -> Wake {
+    if advancing && let Some(next) = next.filter(|time| *time < end) {
+        wake.merge(Wake::At(next))
+    } else {
+        wake
+    }
+}
+
+fn cover_decode_edge(scale_factor: f32) -> u32 {
+    (48. * scale_factor).round().clamp(1., 320.) as u32
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -111,6 +150,8 @@ pub(crate) struct TaskbarLyric {
     artwork_bytes: Arc<[u8]>,
     cover: Option<Arc<RenderImage>>,
     cover_task: Option<Task<()>>,
+    cover_scale: f32,
+    show_cover: bool,
     projection: Projection,
     rows: Vec<Row>,
     geometry_key: Option<GeometryKey>,
@@ -157,6 +198,7 @@ impl TaskbarLyric {
         let subscription = client
             .updates
             .subscribe(crate::updates::PLAYBACK | crate::updates::LYRICS | crate::updates::ARTWORK);
+        let cover_scale = window.scale_factor();
         let updates = crate::updates::observe(subscription, cx, |this, cx| {
             let snapshot = this.client.state.snapshot();
             let old_playback = this.playback.clone();
@@ -172,12 +214,24 @@ impl TaskbarLyric {
             if artwork_changed {
                 this.artwork_revision = snapshot.artwork.revision;
                 this.artwork_bytes = snapshot.artwork.bytes.clone();
-                this.load_cover(64., cx);
+                this.load_cover(cx);
             }
             cx.notify();
         });
         let preferences =
-            preferences::observe(preferences::Scope::TaskbarLyrics, cx, |_, cx| cx.notify());
+            preferences::observe(preferences::Scope::TaskbarLyrics, cx, |this, cx| {
+                let show_cover = cx.global::<Preferences>().taskbar_lyric.show_cover;
+                if this.show_cover != show_cover {
+                    this.show_cover = show_cover;
+                    if show_cover {
+                        this.load_cover(cx);
+                    } else {
+                        this.cover = None;
+                        this.cover_task = None;
+                    }
+                }
+                cx.notify();
+            });
         let mut this = Self {
             client,
             playback: snapshot.playback.clone(),
@@ -186,6 +240,8 @@ impl TaskbarLyric {
             artwork_bytes: snapshot.artwork.bytes.clone(),
             cover: None,
             cover_task: None,
+            cover_scale,
+            show_cover: cx.global::<Preferences>().taskbar_lyric.show_cover,
             projection: Projection::default(),
             rows: Vec::new(),
             geometry_key: None,
@@ -209,15 +265,28 @@ impl TaskbarLyric {
             _updates: updates,
             _preferences: preferences,
         };
-        this.load_cover(64., cx);
+        this.load_cover(cx);
         this
     }
 
-    pub(crate) fn update_layout(&mut self, anchor_right: bool, taskbar_light: bool) -> bool {
-        let changed = self.anchor_right != anchor_right || self.taskbar_light != taskbar_light;
+    pub(crate) fn update_layout(
+        &mut self,
+        anchor_right: bool,
+        taskbar_light: bool,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let scale_changed = self.cover_scale != scale_factor;
+        let changed = self.anchor_right != anchor_right
+            || self.taskbar_light != taskbar_light
+            || scale_changed;
         if changed {
             self.anchor_right = anchor_right;
             self.taskbar_light = taskbar_light;
+        }
+        if scale_changed {
+            self.cover_scale = scale_factor;
+            self.load_cover(cx);
         }
         changed
     }
@@ -268,15 +337,15 @@ impl TaskbarLyric {
         self._updates = Task::ready(());
     }
 
-    fn load_cover(&mut self, scale: f32, cx: &mut Context<Self>) {
-        if self.artwork_bytes.is_empty() {
+    fn load_cover(&mut self, cx: &mut Context<Self>) {
+        if !self.show_cover || self.artwork_bytes.is_empty() {
             self.cover = None;
             self.cover_task = None;
             return;
         }
         let bytes = self.artwork_bytes.clone();
         let revision = self.artwork_revision;
-        let edge = (48. * scale).round().clamp(1., 320.) as u32;
+        let edge = cover_decode_edge(self.cover_scale);
         self.cover_task = Some(cx.spawn(async move |this, cx| {
             let image = cx
                 .background_executor()
@@ -285,7 +354,10 @@ impl TaskbarLyric {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.artwork_revision != revision || this.artwork_bytes.is_empty() {
+                if !this.show_cover
+                    || this.artwork_revision != revision
+                    || this.artwork_bytes.is_empty()
+                {
                     return;
                 }
                 this.cover = image.ok();
@@ -410,19 +482,14 @@ impl TaskbarLyric {
             }
         }
         for mut row in remaining {
-            if row.exiting || row.complete(now) {
-                continue;
+            match old_row_action(row.exiting, row.complete(now)) {
+                OldRowAction::BeginExit => {
+                    row.begin_exit(now);
+                    rows.push(row);
+                }
+                OldRowAction::KeepExiting => rows.push(row),
+                OldRowAction::Remove => {}
             }
-            let sampled = row.sample(now);
-            row.from = sampled;
-            row.target = Pose {
-                y: sampled.y - 8.,
-                scale: 0.96,
-                opacity: 0.,
-            };
-            row.started = now;
-            row.exiting = true;
-            rows.push(row);
         }
         self.geometry_key = Some(key);
         self.rows = rows;
@@ -550,7 +617,7 @@ impl Render for TaskbarLyric {
         let position = playback_end.at(now);
         let playback_end = playback_end.end();
         let placeholder = if self.playback.title.is_empty() {
-            "SPlayer Next".to_owned()
+            "Sumi".to_owned()
         } else {
             self.playback.title.clone()
         };
@@ -669,6 +736,12 @@ impl Render for TaskbarLyric {
         } else {
             Wake::Idle
         };
+        wake = merge_next_change(
+            wake,
+            advancing,
+            playback_end,
+            self.projection.next_change(position),
+        );
         let mut desired_content_width =
             12. + cover_width + cover_gap + controls_width + lyric_margin;
         for row in self.rows.iter() {
@@ -961,7 +1034,7 @@ impl Render for TaskbarLyric {
                 Some(child)
             }));
         let title = if self.playback.title.is_empty() {
-            "SPlayer Next"
+            "Sumi"
         } else {
             self.playback.title.as_str()
         };
@@ -1029,7 +1102,8 @@ impl Render for TaskbarLyric {
 
 #[cfg(test)]
 mod tests {
-    use super::TaskbarLyric;
+    use super::{OldRowAction, TaskbarLyric, cover_decode_edge, merge_next_change, old_row_action};
+    use crate::lyric_timing::Wake;
     use crate::preferences::TaskbarLyricColorMode as Mode;
 
     #[test]
@@ -1040,5 +1114,40 @@ mod tests {
         assert!(!TaskbarLyric::effective_light(Mode::Taskbar, false));
         assert!(!TaskbarLyric::effective_light(Mode::TaskbarInverse, true));
         assert!(TaskbarLyric::effective_light(Mode::TaskbarInverse, false));
+    }
+
+    #[test]
+    fn old_rows_enter_and_finish_the_exit_animation_at_the_right_boundaries() {
+        assert_eq!(old_row_action(false, true), OldRowAction::BeginExit);
+        assert_eq!(old_row_action(false, false), OldRowAction::BeginExit);
+        assert_eq!(old_row_action(true, false), OldRowAction::KeepExiting);
+        assert_eq!(old_row_action(true, true), OldRowAction::Remove);
+    }
+
+    #[test]
+    fn next_lyric_deadline_wakes_only_while_playing_before_track_end() {
+        assert_eq!(
+            merge_next_change(Wake::Idle, true, 60., Some(12.)),
+            Wake::At(12.)
+        );
+        assert_eq!(
+            merge_next_change(Wake::At(20.), true, 60., Some(12.)),
+            Wake::At(12.)
+        );
+        assert_eq!(
+            merge_next_change(Wake::Idle, false, 60., Some(12.)),
+            Wake::Idle
+        );
+        assert_eq!(
+            merge_next_change(Wake::Idle, true, 60., Some(60.)),
+            Wake::Idle
+        );
+    }
+
+    #[test]
+    fn cover_decode_uses_display_scale_with_a_bounded_edge() {
+        assert_eq!(cover_decode_edge(1.), 48);
+        assert_eq!(cover_decode_edge(2.), 96);
+        assert_eq!(cover_decode_edge(64.), 320);
     }
 }

@@ -85,19 +85,13 @@ const GROUPS: &[Group] = &[
             "settings.option_taskbar_font",
         ],
     },
+    #[cfg(not(windows))]
     Group {
         category: Category::Hotkeys,
         title: "settings.group_extra_shortcuts",
         reason: "settings.requires_extra_shortcuts",
         status: Status::Unavailable,
-        #[cfg(windows)]
-        keys: &["settings.option_toggle_island_key"],
-        #[cfg(not(windows))]
-        keys: &[
-            "settings.option_toggle_island_key",
-            #[cfg(not(windows))]
-            "settings.option_toggle_taskbar_key",
-        ],
+        keys: &["settings.option_toggle_taskbar_key"],
     },
     Group {
         category: Category::Services,

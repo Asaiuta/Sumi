@@ -46,6 +46,7 @@ OPERATIONS = {
     "account",
     "navigate_and_upload",
     "desktop_lyrics",
+    "dynamic_island",
     "taskbar_lyrics",
     "queue",
     "full_player",
@@ -278,7 +279,7 @@ def activate_scene(endpoint, window, scenario, tracks=None):
         wait_for_route(endpoint, route)
         if operation == "navigate_and_upload":
             visual_action(endpoint, {"kind": "cloud_upload", "open": True})
-    elif operation in {"settings", "account", "desktop_lyrics", "taskbar_lyrics", "queue", "full_player"}:
+    elif operation in {"settings", "account", "desktop_lyrics", "dynamic_island", "taskbar_lyrics", "queue", "full_player"}:
         visual_action(endpoint, {"kind": "navigate", "route": "home"})
         wait_for_route(endpoint, "home")
         if operation == "settings":
@@ -287,6 +288,8 @@ def activate_scene(endpoint, window, scenario, tracks=None):
             visual_action(endpoint, {"kind": "account", "open": scenario["open"]})
         elif operation == "desktop_lyrics":
             visual_action(endpoint, {"kind": "desktop_lyrics", "open": True})
+        elif operation == "dynamic_island":
+            visual_action(endpoint, {"kind": "dynamic_island", "open": True})
         elif operation == "taskbar_lyrics":
             action = {
                 "kind": "taskbar_lyrics",
@@ -324,7 +327,7 @@ def readiness_state(endpoint, window, scenario, account, timeout=20):
     route = scenario.get("route", "cloud" if operation == "navigate_and_upload" else None)
     if operation == "desktop_lyrics":
         route = "home"
-    if operation in {"settings", "account", "taskbar_lyrics"} or operation in {"queue", "full_player"}:
+    if operation in {"settings", "account", "dynamic_island", "taskbar_lyrics"} or operation in {"queue", "full_player"}:
         route = "home"
     deadline = time.monotonic() + timeout
     last_state = None
@@ -371,6 +374,17 @@ def readiness_state(endpoint, window, scenario, account, timeout=20):
                 and isinstance(state.get("desktop_lyrics_hwnd"), int)
                 and state["lyrics_ready"]
             )
+        elif operation == "dynamic_island":
+            island = state.get("dynamic_island") or {}
+            rows = island.get("projected_rows", [])
+            state["lyrics_ready"] = any("路灯" in row for row in rows)
+            ready = (
+                ready
+                and island.get("enabled") is True
+                and island.get("visible") is True
+                and isinstance(state.get("dynamic_island_hwnd"), int)
+                and state["lyrics_ready"]
+            )
         elif operation == "taskbar_lyrics":
             taskbar = state.get("taskbar_lyrics") or {}
             ready = (
@@ -395,9 +409,16 @@ def wait_for_taskbar_paint(endpoint, window, scenario, account, timeout=5):
         taskbar = state.get("taskbar_lyrics") or {}
         view = taskbar.get("view") or {}
         rows = [row for row in view.get("row_geometry", []) if not row.get("exiting")]
+        row_has_fixture_lyric = any("路灯" in row.get("text", "") for row in rows)
+        lyrics = endpoint.command("lyrics", timeout=10)
+        lyrics_ready = any(
+            "路灯" in line.get("text", "") for line in lyrics.get("lyrics", [])
+        )
         if (
             taskbar.get("status") == "visible"
             and isinstance(taskbar.get("hwnd"), int)
+            and lyrics_ready
+            and row_has_fixture_lyric
             and view.get("painted_rows", 0) > 0
             and rows
             and all(float(row.get("opacity", 0)) >= 0.99 for row in rows)
@@ -445,6 +466,8 @@ def close_scene(endpoint, window, scenario):
         visual_action(endpoint, {"kind": "full_player", "open": False})
     elif operation == "desktop_lyrics":
         visual_action(endpoint, {"kind": "desktop_lyrics", "open": False})
+    elif operation == "dynamic_island":
+        visual_action(endpoint, {"kind": "dynamic_island", "open": False})
     elif operation == "taskbar_lyrics":
         visual_action(
             endpoint,
@@ -482,6 +505,9 @@ def parser():
 def capture(args):
     if args.width < 960 or args.height < 640 or args.settle < 0:
         raise ValueError("viewport must be at least 960x640 and settle must be nonnegative")
+    from windows import dpi_aware
+
+    dpi_aware()
     catalog = load_catalog(args.catalog)
     reference_manifest_path = (ROOT / catalog["reference_manifest"]).resolve()
     if not reference_manifest_path.is_relative_to(ROOT):
@@ -641,6 +667,10 @@ def capture(args):
                         capture_window = NativeWindow.from_owned_handle(
                             app.process, state["desktop_lyrics_hwnd"]
                         )
+                    elif scenario["operation"] == "dynamic_island":
+                        capture_window = NativeWindow.from_owned_handle(
+                            app.process, state["dynamic_island_hwnd"]
+                        )
                     elif scenario["operation"] == "taskbar_lyrics":
                         capture_window = VisibleWindowRegion.from_owned_handle(
                             app.process, state["taskbar_lyrics"]["hwnd"]
@@ -678,6 +708,8 @@ def capture(args):
                             "cloud_upload_dialog": state.get("cloud_upload_dialog"),
                             "liked_online": state.get("liked_online"),
                             "desktop_lyrics_hwnd": state.get("desktop_lyrics_hwnd"),
+                            "dynamic_island_hwnd": state.get("dynamic_island_hwnd"),
+                            "dynamic_island": state.get("dynamic_island"),
                             "taskbar_lyrics": state.get("taskbar_lyrics"),
                             "lyrics_ready": state.get("lyrics_ready"),
                             "full_player_open": state.get("full_player", state.get("full_player_open")),

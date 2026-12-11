@@ -50,9 +50,28 @@ impl SmoothWidth {
             x2: 0.64,
             y2: 1.,
         }
-        .sample(progress);
+        .sample(progress)
+        .clamp(0., 1.);
         (self.from + (self.to - self.from) * eased, true)
     }
+}
+
+fn smooth_width_content_slot(
+    slot_width: f32,
+    text_width: f32,
+    factor: f32,
+    shrinking: bool,
+) -> f32 {
+    let width = if shrinking {
+        text_width * factor
+    } else {
+        slot_width
+    };
+    width.clamp(0., slot_width)
+}
+
+fn hover_updates_content(non_occlusive: bool, windows: bool) -> bool {
+    !windows && non_occlusive
 }
 
 struct Row {
@@ -94,8 +113,6 @@ pub(crate) struct DynamicIsland {
     desired_width: f32,
     desired_height: f32,
     resize_after_layout: bool,
-    pending_placement: Option<preferences::DynamicIslandPlacement>,
-    placement_save: Option<Task<()>>,
     drag: Option<native::Drag>,
     cursor_poll: Option<Task<()>>,
     wake: Option<(Instant, Task<()>)>,
@@ -212,8 +229,8 @@ impl DynamicIsland {
                 this.mode = mode;
                 cx.notify();
             }
-            this.schedule_placement_save(window.bounds().origin, mode, cx);
         });
+        cx.on_release(|this, cx| this.release(cx)).detach();
         let mut result = Self {
             client,
             playback,
@@ -239,8 +256,6 @@ impl DynamicIsland {
             desired_width: f32::from(initial.width),
             desired_height: f32::from(initial.height),
             resize_after_layout: false,
-            pending_placement: None,
-            placement_save: None,
             drag: None,
             cursor_poll: None,
             wake: None,
@@ -267,7 +282,7 @@ impl DynamicIsland {
         result
     }
 
-    pub(crate) fn release(&mut self, cx: &mut App) {
+    pub(crate) fn release(&mut self, _cx: &mut App) {
         if self.released {
             return;
         }
@@ -277,10 +292,6 @@ impl DynamicIsland {
         self.cover_task = None;
         self.drag = None;
         self._updates = Task::ready(());
-        if let Some(placement) = self.pending_placement.take() {
-            preferences::change(cx, |p| p.dynamic_island.placement = Some(placement));
-        }
-        self.placement_save = None;
     }
 
     #[cfg(all(windows, feature = "native-probe"))]
@@ -302,6 +313,11 @@ impl DynamicIsland {
             "mode": mode,
             "motion": motion,
             "rows": self.displayed.len(),
+            "projected_rows": self
+                .rows
+                .iter()
+                .map(|row| row.item.line.text.clone())
+                .collect::<Vec<_>>(),
             "width": self.desired_width,
             "height": self.desired_height,
             "scale": self.style.scale,
@@ -409,7 +425,7 @@ impl DynamicIsland {
                             || !crate::visibility::window_visible(window)
                         {
                             this.cursor_poll = None;
-                            this.visible = false;
+                            this.hovered = false;
                             return false;
                         }
                         let hovered = native::cursor_inside_passthrough(window, true);
@@ -516,46 +532,16 @@ impl DynamicIsland {
         origin
     }
 
-    fn persist_placement(&self, cx: &mut App, origin: Point<Pixels>, mode: DynamicIslandMode) {
+    fn persist_placement(&mut self, cx: &mut App, origin: Point<Pixels>, mode: DynamicIslandMode) {
         let placement = preferences::DynamicIslandPlacement {
             x: f32::from(origin.x),
             y: f32::from(origin.y),
             mode,
         };
         if self.style.placement != Some(placement) {
+            self.style.placement = Some(placement);
             preferences::change(cx, |p| p.dynamic_island.placement = Some(placement));
         }
-    }
-
-    fn schedule_placement_save(
-        &mut self,
-        origin: Point<Pixels>,
-        mode: DynamicIslandMode,
-        cx: &mut Context<Self>,
-    ) {
-        let placement = preferences::DynamicIslandPlacement {
-            x: f32::from(origin.x),
-            y: f32::from(origin.y),
-            mode,
-        };
-        if self.style.placement == Some(placement) && self.pending_placement.is_none() {
-            return;
-        }
-        self.pending_placement = Some(placement);
-        self.placement_save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.placement_save = None;
-                let Some(placement) = this.pending_placement.take() else {
-                    return;
-                };
-                if this.style.placement != Some(placement) {
-                    preferences::change(cx, |p| p.dynamic_island.placement = Some(placement));
-                }
-            });
-        }));
     }
 
     fn drag_events(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -622,8 +608,6 @@ impl DynamicIsland {
             native::resize_at(window, window.viewport_size(), Some(origin), cx);
         }
         self.mode = mode;
-        self.pending_placement = None;
-        self.placement_save = None;
         self.persist_placement(cx, origin, mode);
     }
 
@@ -708,10 +692,7 @@ impl DynamicIsland {
             .max(padding * 2. + cover + gap + 1.);
         let available_text = (max_width - padding * 2. - cover - gap).max(1.);
         let text_width = text_width.min(available_text);
-        let overshoot = if matches!(
-            self.style.transition,
-            DynamicIslandTransition::Bounce | DynamicIslandTransition::Smooth
-        ) {
+        let overshoot = if self.style.transition == DynamicIslandTransition::Bounce {
             (text_width * 0.15).ceil()
         } else {
             0.
@@ -880,12 +861,10 @@ impl Render for DynamicIsland {
             .global::<preferences::Preferences>()
             .lyric_offsets
             .get(&playback);
-        let fallback_title = if !playback.title.is_empty() && !playback.artist.is_empty() {
-            format!("{} - {}", playback.title, playback.artist)
-        } else if !playback.title.is_empty() {
+        let fallback_title = if !playback.title.is_empty() {
             playback.title.clone()
         } else {
-            "SPlayer Next".to_owned()
+            "Sumi".to_owned()
         };
         let clock = LyricClock::new(&playback, offset);
         let position = clock.at(Instant::now());
@@ -895,7 +874,7 @@ impl Render for DynamicIsland {
             alignment: preferences::DesktopAlignment::Center,
             auto_timing: false,
             placeholder_title: fallback_title,
-            fallback_artist: false,
+            fallback_artist: !playback.artist.is_empty(),
             keep_empty_secondary: true,
         };
         let items = self
@@ -922,9 +901,7 @@ impl Render for DynamicIsland {
         if width_animating {
             window.request_animation_frame();
         }
-        if !self.resize_after_layout {
-            self.resize_to(width, height, window, cx, false);
-        }
+        self.resize_to(width, height, window, cx, false);
         let row_height = (BASE_HEIGHT * self.style.scale).round();
         let cover_radius = (cover_size * 0.35).round().max(6.);
         let slot_width = (width - padding * 2. - cover_size - gap).max(1.);
@@ -934,11 +911,18 @@ impl Render for DynamicIsland {
             .map(|row| row.geometry.width)
             .fold(1., f32::max)
             .min(slot_width);
-        let current_slot = match self.motion {
-            Motion::BounceShrink(_) => old_content_width * width_factor,
-            _ => slot_width * width_factor,
-        }
-        .max(0.);
+        let target_content_width = self
+            .rows
+            .iter()
+            .map(|row| row.geometry.width)
+            .fold(1., f32::max);
+        let current_slot = if matches!(self.motion, Motion::BounceShrink(_)) {
+            smooth_width_content_slot(slot_width, old_content_width, width_factor, true)
+        } else if matches!(self.motion, Motion::BounceExpand(_)) {
+            smooth_width_content_slot(slot_width, target_content_width, width_factor, true)
+        } else {
+            smooth_width_content_slot(slot_width, target_content_width, 1., false)
+        };
         let content_width = padding * 2. + cover_size + gap + current_slot;
         let content_left = ((width - content_width) / 2.).max(0.);
         let text_left = content_left + padding + cover_size + gap;
@@ -1041,7 +1025,7 @@ impl Render for DynamicIsland {
                 }),
             )
             .on_hover(cx.listener(|this, hovered, _, cx| {
-                if !cfg!(target_os = "windows") && !this.style.non_occlusive {
+                if hover_updates_content(this.style.non_occlusive, cfg!(target_os = "windows")) {
                     this.hovered = *hovered;
                     cx.notify();
                 }
@@ -1081,7 +1065,7 @@ impl Render for DynamicIsland {
                 continue;
             }
             let overflow = (row.geometry.width - current_slot).max(0.);
-            let x_offset = if overflow > 0.5 && !row.item.placeholder && advancing {
+            let x_offset = if overflow > 0.5 && !row.item.placeholder {
                 -overflow
                     * content::scroll_progress(
                         position,
@@ -1139,7 +1123,7 @@ impl Render for DynamicIsland {
 
 #[cfg(test)]
 mod tests {
-    use super::SmoothWidth;
+    use super::{SmoothWidth, hover_updates_content, smooth_width_content_slot};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1158,10 +1142,39 @@ mod tests {
         let (middle, active) = transition.sample(started + Duration::from_millis(250));
         assert!(active);
         assert!(middle > 120.);
-        assert!(middle < 360.);
+        assert!(middle <= 320.);
+
+        let shrinking = SmoothWidth {
+            from: 620.,
+            to: 100.,
+            started,
+        };
+        for elapsed in [100, 250, 400] {
+            let (width, active) = shrinking.sample(started + Duration::from_millis(elapsed));
+            assert!((100. ..=620.).contains(&width));
+            assert!(active);
+        }
 
         let (settled, active) = transition.sample(started + Duration::from_millis(500));
         assert!(!active);
         assert_eq!(settled, 320.);
+    }
+
+    #[test]
+    fn content_animation_never_exceeds_available_text_slot() {
+        for (slot, width) in [(400., 620.), (100., 600.), (300., 100.)] {
+            for factor in [0., 0.5, 1., 1.15] {
+                let sampled = smooth_width_content_slot(slot, width, factor, true);
+                assert!((0. ..=slot).contains(&sampled));
+            }
+        }
+        assert_eq!(smooth_width_content_slot(200., 620., 1., false), 200.);
+    }
+
+    #[test]
+    fn non_windows_hover_follows_non_occlusive_mode() {
+        assert!(hover_updates_content(true, false));
+        assert!(!hover_updates_content(false, false));
+        assert!(!hover_updates_content(true, true));
     }
 }

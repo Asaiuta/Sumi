@@ -1,10 +1,8 @@
 use std::sync::Mutex;
-#[cfg(feature = "native-probe")]
 use std::thread::{self, JoinHandle};
 pub struct Workers {
     executor: tokio::runtime::Handle,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    #[cfg(feature = "native-probe")]
     handles: Mutex<Vec<JoinHandle<()>>>,
     shutdown: Mutex<Shutdown>,
 }
@@ -18,7 +16,6 @@ impl Workers {
         Self {
             executor,
             tasks: Mutex::new(Vec::new()),
-            #[cfg(feature = "native-probe")]
             handles: Mutex::new(Vec::new()),
             shutdown: Mutex::new(Shutdown::default()),
         }
@@ -40,17 +37,24 @@ impl Workers {
             shutdown.callbacks.push(Box::new(cancel));
         }
     }
-    #[cfg(feature = "native-probe")]
     pub fn spawn(
         &self,
         name: &str,
         operation: impl FnOnce() + Send + 'static,
     ) -> std::io::Result<()> {
+        let shutdown = self.shutdown.lock().expect("worker registry poisoned");
+        if shutdown.requested {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "desktop workers are shutting down",
+            ));
+        }
         let worker = thread::Builder::new().name(name.into()).spawn(operation)?;
         self.handles
             .lock()
             .expect("worker registry poisoned")
             .push(worker);
+        drop(shutdown);
         Ok(())
     }
     pub fn request_shutdown(&self) {
@@ -77,13 +81,9 @@ impl Workers {
                 failed |= !error.is_cancelled();
             }
         }
-        #[cfg(feature = "native-probe")]
-        {
-            let handles =
-                std::mem::take(&mut *self.handles.lock().expect("worker registry poisoned"));
-            for handle in handles {
-                failed |= handle.join().is_err();
-            }
+        let handles = std::mem::take(&mut *self.handles.lock().expect("worker registry poisoned"));
+        for handle in handles {
+            failed |= handle.join().is_err();
         }
         anyhow::ensure!(
             !failed,
@@ -129,5 +129,24 @@ mod tests {
             late_calls.fetch_add(1, Ordering::SeqCst);
         });
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn registered_threads_are_joined_after_shutdown_and_rejected_afterward() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let workers = Workers::new(runtime.handle().clone());
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_completed = completed.clone();
+        workers
+            .spawn("workers-join-test", move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                thread_completed.store(true, Ordering::Release);
+            })
+            .unwrap();
+
+        workers.join().unwrap();
+
+        assert!(completed.load(Ordering::Acquire));
+        assert!(workers.spawn("workers-late-test", || {}).is_err());
     }
 }

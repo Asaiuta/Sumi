@@ -55,6 +55,10 @@ impl LyricTextStyle {
     }
 }
 
+fn solid_color(next: bool, style: &LyricTextStyle) -> preferences::Color {
+    if next { style.unplayed } else { style.played }
+}
+
 struct Glyph {
     position: Point<Pixels>,
     font: FontId,
@@ -195,11 +199,7 @@ impl Geometry {
             }
             let timed = style.timed(item);
             let span = glyph.word.and_then(|i| self.spans.get(i)).filter(|_| timed);
-            let solid = if item.next && !item.placeholder {
-                style.unplayed
-            } else {
-                style.played
-            };
+            let solid = solid_color(item.next, style);
             let paint = |window: &mut Window, color: preferences::Color| {
                 let _ = window.paint_glyph(
                     at,
@@ -211,27 +211,29 @@ impl Geometry {
             };
             // Both desktop lyric shadows use their independent stroke color.
             // A sampled Gaussian kernel keeps their geometry tied to native glyphs.
-            for (radius, alpha) in [(1., 0.08), (2., 0.035)] {
-                for (x, y) in [
-                    (-1., 0.),
-                    (1., 0.),
-                    (0., -1.),
-                    (0., 1.),
-                    (-0.707, -0.707),
-                    (0.707, -0.707),
-                    (-0.707, 0.707),
-                    (0.707, 0.707),
-                ] {
-                    let _ = window.paint_glyph(
-                        at + point(px(x * radius * pose.scale), px(y * radius * pose.scale)),
-                        glyph.font,
-                        glyph.id,
-                        px(self.size * pose.scale),
-                        tint(
-                            style.stroke.rgb,
-                            alpha * 2. * style.stroke.alpha * pose.opacity,
-                        ),
-                    );
+            if style.stroke.alpha > 0. && pose.opacity > 0. {
+                for (radius, alpha) in [(1., 0.08), (2., 0.035)] {
+                    for (x, y) in [
+                        (-1., 0.),
+                        (1., 0.),
+                        (0., -1.),
+                        (0., 1.),
+                        (-0.707, -0.707),
+                        (0.707, -0.707),
+                        (-0.707, 0.707),
+                        (0.707, 0.707),
+                    ] {
+                        let _ = window.paint_glyph(
+                            at + point(px(x * radius * pose.scale), px(y * radius * pose.scale)),
+                            glyph.font,
+                            glyph.id,
+                            px(self.size * pose.scale),
+                            tint(
+                                style.stroke.rgb,
+                                alpha * 2. * style.stroke.alpha * pose.opacity,
+                            ),
+                        );
+                    }
                 }
             }
             let Some(span) = span else {
@@ -287,5 +289,27 @@ impl Geometry {
             }
             band(left.max(end), right, 0.);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LyricTextStyle, solid_color};
+
+    #[test]
+    fn next_placeholder_uses_unplayed_color() {
+        let style = LyricTextStyle {
+            font_size: 20.,
+            word_by_word: false,
+            auto_timing: false,
+            played: crate::preferences::Color::new(0x112233, 1.),
+            unplayed: crate::preferences::Color::new(0x445566, 0.7),
+            stroke: crate::preferences::Color::new(0, 0.),
+            background_mask: false,
+            mask: crate::preferences::Color::new(0, 0.),
+            vertical_padding: 0.,
+        };
+        assert_eq!(solid_color(true, &style), style.unplayed);
+        assert_eq!(solid_color(false, &style), style.played);
     }
 }

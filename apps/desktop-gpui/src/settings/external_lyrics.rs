@@ -795,76 +795,91 @@ describe_settings! {
         "settings.option_dynamic_island_non_occlusive",
         "settings.dynamic_island_non_occlusive_help",
     );
+    #[cfg(windows)]
     TASKBAR_ENABLED = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_enabled",
         "settings.taskbar_lyric_enabled_help",
     );
+    #[cfg(windows)]
     TASKBAR_POSITION = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_position",
         "settings.taskbar_lyric_position_help",
     );
+    #[cfg(windows)]
     TASKBAR_AUTO_WIDTH = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_auto_max_width",
         "settings.taskbar_lyric_auto_width_help",
     );
+    #[cfg(windows)]
     TASKBAR_CONTENT_WIDTH = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_auto_adjust_occupied_space",
         "settings.taskbar_lyric_content_width_help",
     );
+    #[cfg(windows)]
     TASKBAR_MAX_WIDTH = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_max_width",
         "settings.taskbar_lyric_max_width_help",
     );
+    #[cfg(windows)]
     TASKBAR_LEFT_MARGIN = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_left_margin",
         "settings.taskbar_lyric_margin_help",
     );
+    #[cfg(windows)]
     TASKBAR_RIGHT_MARGIN = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_right_margin",
         "settings.taskbar_lyric_margin_help",
     );
+    #[cfg(windows)]
     TASKBAR_COLOR_MODE = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_color_mode",
         "settings.taskbar_lyric_color_mode_help",
     );
+    #[cfg(windows)]
     TASKBAR_BACKGROUND = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_show_background",
         "settings.taskbar_lyric_background_help",
     );
+    #[cfg(windows)]
     TASKBAR_FONT_SIZE = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_font_size",
         "settings.taskbar_lyric_font_size_help",
     );
+    #[cfg(windows)]
     TASKBAR_FONT_WEIGHT = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_font_weight",
         "settings.taskbar_lyric_font_weight_help",
     );
+    #[cfg(windows)]
     TASKBAR_COVER = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_show_cover",
         "settings.taskbar_lyric_cover_help",
     );
+    #[cfg(windows)]
     TASKBAR_WORD_BY_WORD = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_word_by_word",
         "settings.taskbar_lyric_word_by_word_help",
     );
+    #[cfg(windows)]
     TASKBAR_DOUBLE_LINE = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_double_line",
         "settings.taskbar_lyric_double_line_help",
     );
+    #[cfg(windows)]
     TASKBAR_TRANSLATION = Setting::text(
         Category::ExternalLyrics,
         "settings.option_taskbar_lyric_show_translation",

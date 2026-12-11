@@ -70,9 +70,11 @@ impl State {
         let artist_ids = self
             .entries
             .keys()
+            .chain(self.waiting_for_worker.iter())
+            .chain(self.waiting_for_cache.iter())
             .filter(|id| id.starts_with(ARTIST_NAMESPACE))
             .cloned()
-            .collect::<Vec<_>>();
+            .collect::<HashSet<_>>();
         for id in &artist_ids {
             if let Some(mut entry) = self.entries.remove(id) {
                 self.retired.extend(entry.image.take());
@@ -310,10 +312,12 @@ impl CoverCache {
     #[cfg(all(windows, feature = "native-probe"))]
     pub(crate) fn is_ready(&self, id: &str) -> bool {
         let cover_id = format!("{COVER_NAMESPACE}{id}");
+        let artist_id = format!("{ARTIST_NAMESPACE}{id}");
         self.state.lock().is_ok_and(|state| {
             state
                 .entries
                 .get(&cover_id)
+                .or_else(|| state.entries.get(&artist_id))
                 .or_else(|| state.entries.get(id))
                 .is_some_and(|entry| entry.image.is_some())
         })
@@ -605,6 +609,33 @@ mod tests {
                 .contains("cover:https://images.example/album.jpg")
         );
     }
+
+    #[test]
+    fn artist_invalidation_wakes_readers_waiting_for_worker_or_cache_capacity() {
+        let (wake, _) = async_channel::bounded(1);
+        let reader = Arc::new(Reader {
+            view: 42.into(),
+            wake,
+        });
+        let mut state = State::default();
+        let worker_waiting = "artist:https://images.example/worker.jpg".to_owned();
+        let cache_waiting = "artist:https://images.example/cache.jpg".to_owned();
+        state
+            .readers
+            .insert(worker_waiting.clone(), vec![Arc::downgrade(&reader)]);
+        state
+            .readers
+            .insert(cache_waiting.clone(), vec![Arc::downgrade(&reader)]);
+        state.waiting_for_worker.insert(worker_waiting.clone());
+        state.waiting_for_cache.insert(cache_waiting.clone());
+
+        state.invalidate_artists();
+
+        assert_eq!(state.take_changes().0, HashSet::from([reader.view.clone()]));
+        assert!(state.waiting_for_worker.is_empty());
+        assert!(state.waiting_for_cache.is_empty());
+    }
+
     #[test]
     fn missing_images_do_not_retry_or_upgrade_until_invalidated() {
         let (sender, jobs) = async_channel::bounded(1);

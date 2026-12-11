@@ -564,11 +564,13 @@
         "always-two-lines keeps an empty secondary row at the final lyric or when track metadata is absent",
         "Smooth interpolates native window width over 500 ms with spring easing and frame demand",
         "independent topmost window with drag, 8 px top snap, centered placement, saved position and non-occlusive click-through hover fade",
+        "placement persistence commits at drag end, not from content-driven bounds changes",
+        "clamped text-slot animation and paused marquee offset remain bounded through resize and pause",
         "Win11 26300 native probe kept the island HWND visible and stable while the main window was hidden/restored",
         "tray toggle and Ctrl+I shortcut"
       ],
       "remaining": [
-        "paired installed SPlayer and AudioPlayer windows with matching real content/state for layout, typography, color, artwork, line transitions and hover behavior",
+        "paired installed SPlayer and AudioPlayer windows with matching real content/state for layout, typography, color, artwork, line transitions and hover behavior; the visual probe captures the owned island HWND",
         "repeatable P4 frame/presentation cost and smoothness acceptance under real playback; one synthetic 96-DPI native-width/CPU probe is preliminary only",
         "runtime pause/resume, lyric synchronization while main window is hidden, DPI and multi-monitor acceptance"
       ]
@@ -580,8 +582,9 @@
       "behavior": "partial",
       "evidence": ".trellis/research/11-12-external-lyric-surfaces/research/taskbar-poc-20261211.md; .tmp/taskbar-lyrics-runtime-20261212-final3; .tmp/taskbar-content-shrink-runtime-20261212-final3",
       "implemented_behaviors": [
-        "Win11 primary-taskbar UIA free-space discovery and Explorer-owned no-activate product popup; worker cancellation, shutdown join and taskbar-loss retry",
+        "Win11 primary-taskbar UIA free-space discovery and Explorer-owned no-activate product popup; cancellable UIA worker joined by the runtime owner and delayed taskbar-loss retry",
         "shared lyric projection and glyph geometry with live playback/lyric/artwork subscriptions, translation/next-line projection, timed word highlighting and 400ms line transition",
+        "projection deadlines wake ordinary lines; old rows remain through the completed 400ms exit transition",
         "content overflow scrolling, hover song information and previous/play/next controls",
         "all 15 persisted taskbar settings and separate taskbar font selection; Windows settings are available and removed from unavailable, while non-Windows retains the unavailable entries",
         "tray toggle and Ctrl+B; native setup/z-order/region updates run after releasing the GPUI App borrow",

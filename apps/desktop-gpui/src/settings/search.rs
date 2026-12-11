@@ -548,4 +548,12 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn available_dynamic_island_shortcut_is_not_listed_as_unavailable() {
+        assert!(
+            crate::settings::unavailable::settings()
+                .all(|setting| setting.key != "settings.option_toggle_island_key")
+        );
+    }
 }

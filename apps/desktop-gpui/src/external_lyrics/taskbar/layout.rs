@@ -55,6 +55,20 @@ pub(super) struct Layout {
     pub automation_ids: Vec<String>,
 }
 
+impl Layout {
+    pub(super) fn same_presentation(&self, other: &Self) -> bool {
+        self.taskbar == other.taskbar
+            && self.explorer_pid == other.explorer_pid
+            && self.dpi == other.dpi
+            && self.build == other.build
+            && self.taskbar_rect == other.taskbar_rect
+            && self.left == other.left
+            && self.right == other.right
+            && self.is_centered == other.is_centered
+            && self.is_light == other.is_light
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Rect {
     pub x: i32,
@@ -102,12 +116,39 @@ impl Rect {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum ScanFailure {
+    UnsupportedWindowsBuild(u32),
+    Failed(anyhow::Error),
+}
+
+impl std::fmt::Display for ScanFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedWindowsBuild(build) => {
+                write!(
+                    f,
+                    "taskbar lyrics require Windows 11 (build 22000 or newer; found {build})"
+                )
+            }
+            Self::Failed(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
 /// Must be called on the dedicated scan worker, never the GPUI thread.
-pub(super) fn scan(cancelled: &AtomicBool) -> Result<Layout> {
+pub(super) fn scan(cancelled: &AtomicBool) -> std::result::Result<Layout, ScanFailure> {
     let deadline = Instant::now() + Duration::from_secs(8);
+    check_cancelled(cancelled, deadline).map_err(ScanFailure::Failed)?;
+    let build = windows_build().map_err(ScanFailure::Failed)?;
+    if build < 22000 {
+        return Err(ScanFailure::UnsupportedWindowsBuild(build));
+    }
+    scan_impl(cancelled, deadline, build).map_err(ScanFailure::Failed)
+}
+
+fn scan_impl(cancelled: &AtomicBool, deadline: Instant, build: u32) -> Result<Layout> {
     check_cancelled(cancelled, deadline)?;
-    let build = windows_build()?;
-    ensure!(build >= 22000, "taskbar lyric probe requires Windows 11");
     let (taskbar, explorer_pid) = find_taskbar()?;
     ensure!(
         unsafe { IsWindowVisible(taskbar) }.as_bool(),
@@ -288,15 +329,29 @@ fn check_cancelled(cancelled: &AtomicBool, deadline: Instant) -> Result<()> {
 /// Cheap HWND-only validation for periodic owner checks; never calls COM.
 pub(super) fn still_current(layout: &Layout) -> bool {
     let hwnd = HWND(layout.taskbar as *mut _);
-    if hwnd.0.is_null() || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+    if hwnd.0.is_null()
+        || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+        || window_pid(hwnd) != layout.explorer_pid
+        || unsafe { GetDpiForWindow(hwnd) } != layout.dpi
+        || !window_rect(hwnd).is_ok_and(|rect| rect == layout.taskbar_rect)
+    {
         return false;
     }
-    let Ok(current) = (unsafe { FindWindowExW(None, None, w!("Shell_TrayWnd"), None) }) else {
-        return false;
-    };
-    current == hwnd
-        && window_pid(hwnd) == layout.explorer_pid
-        && window_rect(hwnd).is_ok_and(|rect| rect == layout.taskbar_rect)
+    let mut previous = None;
+    for _ in 0..16 {
+        let Ok(candidate) = (unsafe { FindWindowExW(None, previous, w!("Shell_TrayWnd"), None) })
+        else {
+            return false;
+        };
+        if candidate.0.is_null() {
+            return false;
+        }
+        if candidate == hwnd {
+            return true;
+        }
+        previous = Some(candidate);
+    }
+    false
 }
 
 fn free_space(taskbar: Rect, content: Rect, blockers: &[Rect]) -> (Rect, Rect) {
@@ -442,5 +497,56 @@ impl ComApartment {
 impl Drop for ComApartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Layout, Rect};
+
+    fn layout() -> Layout {
+        Layout {
+            taskbar: 1,
+            explorer_pid: 2,
+            dpi: 144,
+            build: 26100,
+            taskbar_rect: Rect {
+                x: 0,
+                y: 2088,
+                width: 3840,
+                height: 72,
+            },
+            left: Rect {
+                x: 0,
+                y: 2088,
+                width: 900,
+                height: 72,
+            },
+            right: Rect {
+                x: 3000,
+                y: 2088,
+                width: 840,
+                height: 72,
+            },
+            is_centered: true,
+            is_light: true,
+            automation_ids: vec!["old-icon".into()],
+        }
+    }
+
+    #[test]
+    fn probe_only_automation_ids_do_not_change_window_presentation() {
+        let original = layout();
+        let mut refreshed = original.clone();
+        refreshed.automation_ids = vec!["new-icon".into()];
+        assert!(original.same_presentation(&refreshed));
+    }
+
+    #[test]
+    fn dpi_change_invalidates_window_presentation() {
+        let original = layout();
+        let mut refreshed = original.clone();
+        refreshed.dpi = 192;
+        assert!(!original.same_presentation(&refreshed));
     }
 }
