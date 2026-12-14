@@ -47,8 +47,9 @@ hex = { workspace = true }
 crc32fast = "1.4"
 base64 = { workspace = true }
 encoding_rs = "0.8"
+flate2 = "1"
 percent-encoding = "2"
-reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls", "stream"] }
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls", "stream", "socks"] }
 quick-xml = { version = "0.41", features = ["serialize"] }
 html5ever = "0.27"
 m3u8-rs = "6"

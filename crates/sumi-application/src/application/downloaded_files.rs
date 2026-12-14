@@ -6,27 +6,30 @@ use crate::{
     app_database::AppDatabase,
     stream_quality::{QualityPreference, StreamQuality},
 };
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
+
+const FILE_SNAPSHOT_PAGE_SIZE: usize = 256;
 
 #[derive(Debug)]
 pub(crate) struct DownloadedFile {
-    pub track_id: TrackId,
     pub path: PathBuf,
     pub quality: StreamQuality,
 }
 
-fn verify(record: StoredDownloadFile) -> Result<Option<DownloadedFile>, AppError> {
+fn fingerprint_matches(record: &StoredDownloadFile) -> Result<bool, AppError> {
     // Missing/replaced files are absent. Unreadable files and corrupt stored
     // fingerprints are errors, rather than silently becoming a fresh download.
-    if !record
+    record
         .fingerprint
         .matches_path(&record.path)
-        .map_err(|error| AppError::Failed(format!("Read downloaded file identity: {error}")))?
-    {
+        .map_err(|error| AppError::Failed(format!("Read downloaded file identity: {error}")))
+}
+
+fn verify(record: StoredDownloadFile) -> Result<Option<DownloadedFile>, AppError> {
+    if !fingerprint_matches(&record)? {
         return Ok(None);
     }
     Ok(Some(DownloadedFile {
-        track_id: record.track_id,
         path: record.path,
         quality: record.quality,
     }))
@@ -37,6 +40,7 @@ pub(crate) fn available_files(database: &AppDatabase) -> Result<Vec<DownloadedFi
     available_files_checked(database, &|| Ok(()))
 }
 
+#[cfg(test)]
 pub(crate) fn available_files_checked(
     database: &AppDatabase,
     check: &impl Fn() -> Result<(), AppError>,
@@ -47,6 +51,33 @@ pub(crate) fn available_files_checked(
         .into_iter()
         .filter_map(|record| check().and_then(|()| verify(record)).transpose())
         .collect()
+}
+
+pub(crate) fn available_ids_checked(
+    database: &AppDatabase,
+    check: &impl Fn() -> Result<(), AppError>,
+) -> Result<HashSet<TrackId>, AppError> {
+    available_ids_checked_with_page_size(database, check, FILE_SNAPSHOT_PAGE_SIZE)
+}
+
+pub(crate) fn available_ids_checked_with_page_size(
+    database: &AppDatabase,
+    check: &impl Fn() -> Result<(), AppError>,
+    page_size: usize,
+) -> Result<HashSet<TrackId>, AppError> {
+    let page_size = page_size.max(1);
+    let mut ids = HashSet::new();
+    check()?;
+    database.visit_stored_download_file_pages::<AppError>(page_size, |records| {
+        for record in records {
+            check()?;
+            if fingerprint_matches(&record)? {
+                ids.insert(record.track_id);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(ids)
 }
 
 pub(crate) fn find_file(

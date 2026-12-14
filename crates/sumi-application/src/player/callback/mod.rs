@@ -40,11 +40,21 @@ pub struct CallbackContext<'a> {
     pub scratch: &'a mut CallbackScratch,
 }
 impl CallbackScratch {
-    /// Allocate callback storage off the realtime thread.
+    /// Allocate fully provisioned callback storage off the realtime thread.
     pub fn new(channels: usize) -> Self {
+        Self::with_output_buffers(channels, true, true)
+    }
+
+    /// Allocate only output buffers required by this callback's fixed path.
+    /// `needs_final_buffer` must stay true when a live shaper setting may be enabled.
+    pub(crate) fn with_output_buffers(
+        channels: usize,
+        has_resampler: bool,
+        needs_final_buffer: bool,
+    ) -> Self {
         Self {
             source: source::SourceState::new(channels),
-            output: output::OutputState::new(channels),
+            output: output::OutputState::new(channels, has_resampler, needs_final_buffer),
             spectrum: spectrum::SpectrumPublisher::new(),
             transition: transport::TrackTransition::new(channels),
         }

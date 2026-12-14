@@ -397,7 +397,7 @@ fn strip_subtitle_markup(value: &str) -> String {
     decode_xml_entities(&output)
 }
 
-fn parse_ms_pair_line(raw_line: &str) -> Option<(f64, f64, &str)> {
+pub(super) fn parse_ms_pair_line(raw_line: &str) -> Option<(f64, f64, &str)> {
     let close = raw_line.find(']')?;
     if !raw_line.starts_with('[') {
         return None;

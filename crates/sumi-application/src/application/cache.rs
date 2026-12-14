@@ -77,20 +77,23 @@ impl CacheService {
                 None
             };
             let player = &state.player_shared;
-            let mut cache_write = player.cache_writes.write();
-            if matches!(
+            let root = &state.runtime_paths.cache_dir;
+            let _cache_epoch_guard = if matches!(
                 category,
                 ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All
             ) {
-                *cache_write = cache_write.wrapping_add(1);
-            }
+                let mut guard = player.cache_writes.write();
+                *guard = guard.wrapping_add(1);
+                Some(guard)
+            } else {
+                None
+            };
             if matches!(category, ClearCache::MotionCovers | ClearCache::All) {
                 state
                     .online
                     .motion_cache_epoch
                     .fetch_add(1, Ordering::Release);
             }
-            let root = &state.runtime_paths.cache_dir;
             if category == ClearCache::Matches {
                 clear_match_entries(&root.join(LYRIC_DIRECTORY), &cancel)?;
             } else {
@@ -113,7 +116,7 @@ impl CacheService {
         let state = self.0.state()?;
         let jobs = state.db_jobs.clone();
         jobs.spawn_blocking(move |cancel| {
-            let _write = state.player_shared.cache_writes.write();
+            let root = &state.runtime_paths.cache_dir;
             cancel.check()?;
             state
                 .online
@@ -127,7 +130,6 @@ impl CacheService {
                 )
                 .map_err(AppError::Failed)?;
             state.changes.publish(&[super::changes::Domain::Providers]);
-            let root = &state.runtime_paths.cache_dir;
             trim_motion_covers(
                 &root.join(MOTION_COVER_DIRECTORY),
                 mib,
@@ -187,12 +189,10 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
             .song_bytes
             .saturating_add(directory_bytes(directory, cancel)?);
     }
-    let direct_lyric_bytes = directory_bytes(&usage.lyric_directory, cancel)?;
-    reject_linked_directory(&usage.lyric_directory)?;
-    let ttml_directory = usage.lyric_directory.join("amll-ttml");
-    let raw_ttml_bytes = directory_bytes(&ttml_directory, cancel)?;
+    let mut direct_lyric_bytes = 0u64;
     let mut selected_ttml_bytes = 0u64;
     visit_files(&usage.lyric_directory, cancel, |path, size| {
+        direct_lyric_bytes = direct_lyric_bytes.saturating_add(size);
         let (matched, ttml) = crate::application::assets::cached_lyric_flags(path)?;
         if matched {
             usage.matched_lyric_bytes = usage.matched_lyric_bytes.saturating_add(size);
@@ -202,7 +202,11 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
         }
         Ok(())
     })?;
+    reject_linked_directory(&usage.lyric_directory)?;
+    let ttml_directory = usage.lyric_directory.join("amll-ttml");
+    let mut raw_ttml_bytes = 0u64;
     visit_files(&ttml_directory, cancel, |path, size| {
+        raw_ttml_bytes = raw_ttml_bytes.saturating_add(size);
         if is_amll_search_cache(path) {
             usage.matched_lyric_bytes = usage.matched_lyric_bytes.saturating_add(size);
         }
@@ -260,7 +264,7 @@ fn clear_match_entries(directory: &Path, cancel: &Cancellation) -> Result<(), Ap
     let search_cache = directory.join("amll-ttml");
     visit_files(&search_cache, cancel, |path, _| {
         if is_amll_search_cache(path) {
-            fs::remove_file(path)
+            remove_file(path)
         } else {
             Ok(())
         }

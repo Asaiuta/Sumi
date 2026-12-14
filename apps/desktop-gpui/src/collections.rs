@@ -201,13 +201,10 @@ impl CollectionsView {
         let key = crate::shared_cover::key_for_route(&route)
             .expect("collection cards navigate to local collection details");
         let anchor = self.shared_anchor(&key);
-        let image = if artist {
-            self.client
-                .covers
-                .get_artist(&item.cover_id, edge * 1.1, window)
-        } else {
-            self.client.covers.get(&item.cover_id, edge * 1.1, window)
-        };
+        let image = self
+            .client
+            .covers
+            .get_for(&item.cover_id, artist, edge * 1.1, window);
         crate::cover_card::CoverCard {
             id: SharedString::from(format!(
                 "{}:{}",

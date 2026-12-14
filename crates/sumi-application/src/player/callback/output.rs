@@ -89,19 +89,34 @@ pub(super) struct OutputState {
     final_output: Vec<f64>,
 }
 impl OutputState {
-    pub(super) fn new(channels: usize) -> Self {
+    pub(super) fn new(channels: usize, has_resampler: bool, needs_final_buffer: bool) -> Self {
         let capacity = super::AUDIO_RESAMPLE_BUFFER_FRAMES * channels;
         Self {
-            resample_buffer: vec![0.0; capacity],
+            resample_buffer: if has_resampler {
+                vec![0.0; capacity]
+            } else {
+                Vec::new()
+            },
             resample_leftover: 0..0,
             clock: clock::ResampleClock::new(),
-            final_output: Vec::with_capacity(capacity),
+            final_output: if needs_final_buffer {
+                Vec::with_capacity(capacity)
+            } else {
+                Vec::new()
+            },
         }
     }
     pub(super) fn reserve_resample_leftover(&mut self, samples: usize) {
-        if samples > self.resample_buffer.len() {
+        if self.has_resample_buffer() && samples > self.resample_buffer.len() {
             self.resample_buffer.resize(samples, 0.0);
         }
+    }
+    pub(super) fn has_resample_buffer(&self) -> bool {
+        !self.resample_buffer.is_empty()
+    }
+    #[cfg(test)]
+    pub(super) fn has_final_buffer(&self) -> bool {
+        self.final_output.capacity() > 0
     }
     pub(super) fn clear_leftover(&mut self) {
         self.resample_leftover = 0..0;
@@ -224,6 +239,9 @@ impl OutputState {
         channels: usize,
         span: SourceSpan,
     ) -> bool {
+        if self.resample_buffer.is_empty() {
+            return false;
+        }
         if !self.clock.push(rs, input.len() / channels, span) {
             return false;
         }
@@ -248,6 +266,13 @@ impl OutputState {
         shared: &SharedState,
         channels: usize,
     ) -> DrainProgress {
+        if self.resample_buffer.is_empty() {
+            shared.mark_dsp_stage_error();
+            return DrainProgress {
+                samples: 0,
+                finished: true,
+            };
+        }
         if self.clock.finished {
             return DrainProgress {
                 samples: 0,

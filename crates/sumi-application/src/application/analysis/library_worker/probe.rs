@@ -17,10 +17,36 @@ pub(super) struct CoverPolicy {
 }
 
 pub(super) struct ProbeContext {
-    pub(super) snapshot: HashMap<String, crate::app_database::LibraryScanSnapshotRecord>,
-    pub(super) probe_failures: HashMap<String, crate::app_database::LocalMetadataProbeFailure>,
+    pub(super) snapshot: HashMap<String, ProbeSnapshotEntry>,
+    pub(super) has_media_snapshot: bool,
     pub(super) intent: ScanIntent,
     pub(super) covers: CoverPolicy,
+}
+
+#[derive(Default)]
+pub(super) struct ProbeSnapshotEntry {
+    pub(super) media: Option<crate::app_database::LibraryScanSnapshotRecord>,
+    pub(super) failure: Option<PreviousFailureState>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PreviousFailureState {
+    pub(super) mtime: f64,
+    pub(super) size_bytes: u64,
+    pub(super) attempts: u32,
+    pub(super) retry_after_epoch_secs: u64,
+}
+
+impl PreviousFailureState {
+    fn into_failure(self, source_path: String) -> crate::app_database::LocalMetadataProbeFailure {
+        crate::app_database::LocalMetadataProbeFailure {
+            source_path,
+            mtime: self.mtime,
+            size_bytes: self.size_bytes,
+            attempts: self.attempts,
+            retry_after_epoch_secs: self.retry_after_epoch_secs,
+        }
+    }
 }
 
 pub(super) struct ParsedTrack {
@@ -106,25 +132,29 @@ impl ProbeContext {
     ) -> Result<Option<ProbeResult>, AppError> {
         cancel_token.check()?;
         let snapshot = &self.snapshot;
-        let probe_failures = &self.probe_failures;
         let mode = self.intent.mode;
         let force_cover = self.intent.forces_cover(path);
 
-        let source_path = local_scan_source_path(path, snapshot);
-        let previous_failure = probe_failures.get(&source_path);
-        let existing_media_id = || snapshot.get(&source_path).map(|row| row.media_id.clone());
+        let source_path =
+            local_scan_source_path_with_media(path, snapshot, self.has_media_snapshot);
+        let previous_failure = snapshot.get(&source_path).and_then(|entry| entry.failure);
+        let existing_media_id = || {
+            snapshot
+                .get(&source_path)
+                .and_then(|entry| entry.media.as_ref())
+                .map(|row| row.media_id.clone())
+        };
         let resolved_ignored = || ProbeResult::ResolvedIgnored {
             source_path: source_path.clone(),
             existing_media_id: existing_media_id(),
         };
         let keep_failed = |failure| ProbeResult::Failed {
-            existing_media_id: snapshot.get(&source_path).map(|row| row.media_id.clone()),
+            existing_media_id: existing_media_id(),
             failure,
         };
         let keep_existing = || {
             previous_failure
-                .cloned()
-                .map(keep_failed)
+                .map(|failure| keep_failed(failure.into_failure(source_path.clone())))
                 .or_else(|| existing_scan_media(&source_path, snapshot))
         };
 
@@ -156,22 +186,27 @@ impl ProbeContext {
         if let Some(failure) = previous_failure.filter(|failure| {
             mode == LibraryScanMode::Incremental
                 && !force_cover
-                && failure.matches_fingerprint(mtime, size)
+                && (failure.mtime - mtime).abs() < 1.0
+                && failure.size_bytes == size
                 && failure.retry_after_epoch_secs > now
         }) {
-            return Ok(Some(keep_failed(failure.clone())));
+            return Ok(Some(keep_failed(failure.into_failure(source_path.clone()))));
         }
         let new_failure = || {
             crate::app_database::LocalMetadataProbeFailure::next_attempt(
                 source_path.clone(),
                 mtime,
                 size,
-                previous_failure,
+                previous_failure
+                    .map(|failure| (failure.mtime, failure.size_bytes, failure.attempts)),
                 now,
             )
         };
 
-        if let Some(existing) = snapshot.get(&source_path) {
+        if let Some(existing) = snapshot
+            .get(&source_path)
+            .and_then(|entry| entry.media.as_ref())
+        {
             let mtime_unchanged = existing.mtime.is_some_and(|old| (old - mtime).abs() < 1.0);
             let size_unchanged = existing.size_bytes == Some(size);
             if mode == LibraryScanMode::Incremental
@@ -290,26 +325,42 @@ pub(super) fn now_epoch_secs() -> u64 {
 
 fn existing_scan_media(
     source_path: &str,
-    snapshot: &HashMap<String, crate::app_database::LibraryScanSnapshotRecord>,
+    snapshot: &HashMap<String, ProbeSnapshotEntry>,
 ) -> Option<ProbeResult> {
     snapshot
         .get(source_path)
+        .and_then(|entry| entry.media.as_ref())
         .map(|existing| ProbeResult::Seen(existing.media_id.clone()))
 }
 
+#[cfg(test)]
 pub(super) fn local_scan_source_path(
     path: &Path,
-    snapshot: &HashMap<String, crate::app_database::LibraryScanSnapshotRecord>,
+    snapshot: &HashMap<String, ProbeSnapshotEntry>,
+) -> String {
+    let has_media_snapshot = snapshot.values().any(|entry| entry.media.is_some());
+    local_scan_source_path_with_media(path, snapshot, has_media_snapshot)
+}
+
+fn local_scan_source_path_with_media(
+    path: &Path,
+    snapshot: &HashMap<String, ProbeSnapshotEntry>,
+    has_media_snapshot: bool,
 ) -> String {
     let source_path = path.to_string_lossy().to_string();
-    if snapshot.is_empty() || snapshot.contains_key(&source_path) {
+    let has_media = |path: &str| {
+        snapshot
+            .get(path)
+            .is_some_and(|entry| entry.media.is_some())
+    };
+    if !has_media_snapshot || has_media(&source_path) {
         return source_path;
     }
 
     match path.canonicalize() {
         Ok(value) => {
             let canonical_path = value.to_string_lossy().to_string();
-            if snapshot.contains_key(&canonical_path) {
+            if has_media(&canonical_path) {
                 canonical_path
             } else {
                 source_path

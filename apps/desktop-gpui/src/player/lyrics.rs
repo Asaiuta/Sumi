@@ -44,6 +44,7 @@ struct Layout {
     rows: Vec<Row>,
     motion: Vec<LineMotion>,
     moving: Vec<usize>,
+    sample_candidates: Vec<usize>,
     samples: Vec<RowSample>,
     samples_dirty: bool,
     timeline: LineTimeline,
@@ -111,6 +112,8 @@ impl Layout {
         let mut step = if self.scrolled.is_some() { 0. } else { 0.05 };
         let mut previous_group = None;
         let mut group_delay = 0.;
+        self.moving.clear();
+        self.sample_candidates.clear();
         for (i, (motion, y)) in self.motion.iter_mut().zip(targets).enumerate() {
             let group = self.rows[i].group;
             let new_group = previous_group != Some(group);
@@ -118,10 +121,27 @@ impl Layout {
                 group_delay = delay;
             }
             let singing = active.contains(i, &self.timeline);
+            let height = self.rows[i].height;
+            let target_visible = y + height >= -100. && y <= self.height + 100.;
+            let was_visible = self
+                .samples
+                .binary_search_by_key(&i, |sample| sample.0)
+                .is_ok();
             if immediate {
-                *motion = LineMotion::new(y, singing, self.style.inactive_opacity);
+                motion.snap_to(y, singing, self.style.inactive_opacity);
             } else {
                 motion.retarget(y, singing, group_delay);
+            }
+            let (minimum_y, maximum_y) = motion.y_bounds(self.style);
+            let can_enter_viewport = minimum_y <= self.height + 100. && maximum_y + height >= -100.;
+            let candidate = target_visible || was_visible || singing || can_enter_viewport;
+            if !immediate && candidate {
+                self.moving.push(i);
+            } else if !candidate {
+                motion.snap_to(y, singing, self.style.inactive_opacity);
+            }
+            if candidate {
+                self.sample_candidates.push(i);
             }
             if new_group && y + self.rows[i].height >= 0. {
                 delay += step;
@@ -136,10 +156,6 @@ impl Layout {
         }
         self.active = active;
         self.dirty = false;
-        self.moving.clear();
-        if !immediate {
-            self.moving.extend(0..self.motion.len());
-        }
         self.samples_dirty = true;
     }
 
@@ -160,7 +176,8 @@ impl Layout {
     fn sample_visible_rows(&mut self) {
         if self.samples_dirty {
             self.samples.clear();
-            for (i, motion) in self.motion.iter().enumerate() {
+            for &i in &self.sample_candidates {
+                let motion = &self.motion[i];
                 let y = motion.y();
                 let height = self.rows[i].height;
                 if y + height >= -100. && y <= self.height + 100. {
@@ -1064,7 +1081,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn settled_lyrics_reuse_visible_samples_and_cascade_matches_full_integration() {
+    fn settled_lyrics_reuse_samples_and_visible_cascade_matches_full_integration() {
         let count = 1000;
         let lines: Arc<Vec<LyricLine>> = Arc::new(
             (0..count)
@@ -1114,9 +1131,11 @@ mod tests {
             .map(|m| LineMotion::new(m.y(), m.scale() == 1., 0.2))
             .collect();
         layout.retarget(layout.timeline.at(&layout.lines, 6.), false);
+        assert!(layout.moving.len() <= 16);
+        assert!(layout.sample_candidates.len() <= 16);
         let targets = row_positions(&layout.rows, Some(6), layout.height * 0.35, 0.);
         let (mut delay, mut step) = (0., 0.05);
-        for (i, (motion, y)) in expected.iter_mut().zip(targets).enumerate() {
+        for (i, (motion, y)) in expected.iter_mut().zip(targets.iter().copied()).enumerate() {
             motion.retarget(y, i == 6, delay);
             if y + 70. >= 0. {
                 delay += step;
@@ -1128,6 +1147,12 @@ mod tests {
         for frame in 0..600 {
             let moving = layout.advance_frame(1. / 60., layout.active, false, false, layout.height);
             for (i, reference) in expected.iter_mut().enumerate() {
+                if layout.sample_candidates.binary_search(&i).is_err() {
+                    // Invisible rows now snap; candidate rows retain the original
+                    // cascade trajectory and frame-by-frame integration.
+                    assert_eq!(layout.motion[i].y(), targets[i]);
+                    continue;
+                }
                 reference.advance(
                     &super::MotionFrame::new(1. / 60., Default::default()),
                     i == 6,
@@ -1147,6 +1172,62 @@ mod tests {
         assert!(!layout.advance_frame(0., layout.active, false, false, layout.height));
         assert!(layout.samples.iter().any(|s| s.0 == 900));
         assert!(layout.samples.len() <= 14);
+
+        let previously_visible: Vec<_> = layout.samples.iter().map(|sample| sample.0).collect();
+        layout.scroll = 500.;
+        layout.scrolled = Some(std::time::Instant::now());
+        layout.dirty = true;
+        assert!(layout.advance_frame(0., layout.active, false, false, layout.height));
+        assert!(layout.moving.len() < count / 2);
+        assert!(
+            previously_visible
+                .iter()
+                .any(|index| layout.samples.iter().any(|sample| sample.0 == *index))
+        );
+        let targets = row_positions(&layout.rows, Some(900), layout.height * 0.35, 500.);
+        let enters = targets
+            .iter()
+            .enumerate()
+            .find(|(index, y)| {
+                **y + layout.rows[*index].height >= -100.
+                    && **y <= layout.height + 100.
+                    && !previously_visible.contains(index)
+            })
+            .map(|(index, _)| index)
+            .expect("scroll reveals rows beyond the previous viewport");
+        let exits = previously_visible
+            .iter()
+            .copied()
+            .find(|index| {
+                targets[*index] + layout.rows[*index].height < -100.
+                    || targets[*index] > layout.height + 100.
+            })
+            .expect("scroll moves previous rows outside the viewport");
+        for _ in 0..120 {
+            if !layout.advance_frame(1. / 60., layout.active, false, false, layout.height) {
+                break;
+            }
+        }
+        assert!(layout.samples.iter().any(|sample| sample.0 == enters));
+        assert!(!layout.samples.iter().any(|sample| sample.0 == exits));
+
+        layout.dirty = true;
+        assert!(!layout.advance_frame(0., layout.active, false, true, layout.height));
+        assert!(layout.moving.is_empty());
+        let targets = row_positions(&layout.rows, Some(900), layout.height * 0.35, 500.);
+        for (motion, target) in layout.motion.iter().zip(targets) {
+            assert_eq!(motion.y(), target);
+        }
+        assert!(layout.samples.iter().any(|s| s.0 > 900));
+
+        let sought = layout.timeline.at(&layout.lines, 10.);
+        assert!(!layout.advance_frame(0., sought, true, false, layout.height));
+        assert!(layout.moving.is_empty());
+        let targets = row_positions(&layout.rows, Some(10), layout.height * 0.35, 500.);
+        for (motion, target) in layout.motion.iter().zip(targets) {
+            assert_eq!(motion.y(), target);
+        }
+        assert!(layout.samples.iter().all(|s| s.0 < 30));
     }
     #[test]
     fn new_target_does_not_consume_time_spent_idle() {

@@ -1,5 +1,4 @@
 use rusqlite::{Connection, TransactionBehavior, params};
-use std::collections::HashMap;
 
 use super::{AppDatabase, DbError, DbResult};
 
@@ -13,20 +12,18 @@ pub(crate) struct LocalMetadataProbeFailure {
 }
 
 impl LocalMetadataProbeFailure {
-    pub(crate) fn matches_fingerprint(&self, mtime: f64, size_bytes: u64) -> bool {
-        (self.mtime - mtime).abs() < 1.0 && self.size_bytes == size_bytes
-    }
-
     pub(crate) fn next_attempt(
         source_path: String,
         mtime: f64,
         size_bytes: u64,
-        previous: Option<&Self>,
+        previous: Option<(f64, u64, u32)>,
         now_epoch_secs: u64,
     ) -> Self {
         let attempts = previous
-            .filter(|failure| failure.matches_fingerprint(mtime, size_bytes))
-            .map_or(1, |failure| failure.attempts.saturating_add(1));
+            .filter(|(old_mtime, old_size, _)| {
+                (*old_mtime - mtime).abs() < 1.0 && *old_size == size_bytes
+            })
+            .map_or(1, |(_, _, attempts)| attempts.saturating_add(1));
         Self {
             source_path,
             mtime,
@@ -48,36 +45,6 @@ pub(crate) fn local_metadata_probe_retry_delay_secs(attempts: u32) -> u64 {
 }
 
 impl AppDatabase {
-    pub(crate) fn load_local_metadata_probe_failures(
-        &self,
-        root_id: i64,
-    ) -> DbResult<HashMap<String, LocalMetadataProbeFailure>> {
-        let conn = self.read_snapshot("loading local metadata probe failures")?;
-        let mut statement = conn
-            .prepare(
-                "SELECT source_path, mtime, size_bytes, attempts, retry_after_epoch_secs
-                 FROM library_scan_probe_failures
-                 WHERE root_id = ?1",
-            )
-            .map_err(|error| DbError::sqlite("prepare local metadata failure lookup", error))?;
-        let rows = statement
-            .query_map(params![root_id], |row| {
-                Ok(LocalMetadataProbeFailure {
-                    source_path: row.get(0)?,
-                    mtime: row.get(1)?,
-                    size_bytes: row.get(2)?,
-                    attempts: row.get(3)?,
-                    retry_after_epoch_secs: row.get(4)?,
-                })
-            })
-            .map_err(|error| DbError::sqlite("query local metadata failures", error))?;
-        let failures = rows
-            .map(|row| row.map(|failure| (failure.source_path.clone(), failure)))
-            .collect::<Result<HashMap<_, _>, _>>()
-            .map_err(|error| DbError::sqlite("decode local metadata failures", error))?;
-        Ok(failures)
-    }
-
     pub(crate) fn store_local_metadata_probe_failures(
         &self,
         root_id: i64,
@@ -181,6 +148,35 @@ impl AppDatabase {
     }
 }
 
+pub(super) fn visit_local_metadata_probe_failures_on(
+    conn: &Connection,
+    root_id: i64,
+    mut visit: impl FnMut(LocalMetadataProbeFailure),
+) -> DbResult<()> {
+    let mut statement = conn
+        .prepare(
+            "SELECT source_path, mtime, size_bytes, attempts, retry_after_epoch_secs
+             FROM library_scan_probe_failures
+             WHERE root_id = ?1",
+        )
+        .map_err(|error| DbError::sqlite("prepare local metadata failure lookup", error))?;
+    let rows = statement
+        .query_map(params![root_id], |row| {
+            Ok(LocalMetadataProbeFailure {
+                source_path: row.get(0)?,
+                mtime: row.get(1)?,
+                size_bytes: row.get(2)?,
+                attempts: row.get(3)?,
+                retry_after_epoch_secs: row.get(4)?,
+            })
+        })
+        .map_err(|error| DbError::sqlite("query local metadata failures", error))?;
+    for row in rows {
+        visit(row.map_err(|error| DbError::sqlite("decode local metadata failures", error))?);
+    }
+    Ok(())
+}
+
 fn ensure_probe_seen_on(conn: &Connection) -> DbResult<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS library_probe_seen (
@@ -223,6 +219,20 @@ pub(super) fn prune_unseen_probe_failures_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    fn load_failures(
+        database: &AppDatabase,
+        root_id: i64,
+    ) -> DbResult<HashMap<String, LocalMetadataProbeFailure>> {
+        let mut failures = HashMap::new();
+        database.visit_local_library_scan_state(root_id, |record| {
+            if let super::super::LocalLibraryScanState::Failure(failure) = record {
+                failures.insert(failure.source_path.clone(), failure);
+            }
+        })?;
+        Ok(failures)
+    }
 
     #[test]
     fn retry_delay_grows_and_is_capped_without_exhausting_attempts() {
@@ -259,17 +269,13 @@ mod tests {
 
         db.store_local_metadata_probe_failures(root_id, 41, std::slice::from_ref(&failure))
             .unwrap();
-        let loaded = db.load_local_metadata_probe_failures(root_id).unwrap();
+        let loaded = load_failures(&db, root_id).unwrap();
         assert_eq!(loaded.get(&failure.source_path), Some(&failure));
         assert_eq!(db.library_summary_stats().unwrap().revision, before);
 
         db.clear_local_metadata_probe_failures(root_id, std::slice::from_ref(&failure.source_path))
             .unwrap();
-        assert!(
-            db.load_local_metadata_probe_failures(root_id)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(load_failures(&db, root_id).unwrap().is_empty());
         assert_eq!(db.library_summary_stats().unwrap().revision, before);
     }
 
@@ -300,7 +306,7 @@ mod tests {
         db.finalize_library_root_scan(root_id, 41, 100).unwrap();
 
         assert!(
-            db.load_local_metadata_probe_failures(root_id)
+            load_failures(&db, root_id)
                 .unwrap()
                 .contains_key(&failure.source_path)
         );

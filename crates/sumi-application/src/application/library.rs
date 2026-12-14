@@ -22,9 +22,9 @@ use crate::library_catalog::{
 #[derive(Clone)]
 pub struct LibraryCatalogRecord {
     pub stats: LibrarySummaryStatsRecord,
-    pub tracks: Vec<LibraryTrackSummaryRecord>,
-    pub folders: Vec<LibraryFolderSummaryRecord>,
-    pub roots: Vec<LibraryRootRecord>,
+    pub tracks: Arc<[LibraryTrackSummaryRecord]>,
+    pub folders: Arc<[LibraryFolderSummaryRecord]>,
+    pub roots: Arc<[LibraryRootRecord]>,
 }
 
 pub use super::library_watch::LibraryScanSettings;

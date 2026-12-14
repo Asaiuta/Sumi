@@ -38,6 +38,11 @@ pub struct OnlineDomainState {
     pub online_settings: Arc<super::settings_file::SettingsFile<super::online::OnlineSettings>>,
 }
 
+pub(crate) struct NetworkDomainState {
+    pub(crate) settings: Arc<super::settings_file::SettingsFile<super::network::NetworkSettings>>,
+    pub(crate) clients: arc_swap::ArcSwap<super::network::NetworkHttpClients>,
+}
+
 pub struct AppState {
     pub(crate) changes: Arc<super::changes::Changes>,
     pub(crate) event_jobs: super::ordered::OrderedJobs,
@@ -70,6 +75,7 @@ pub struct AppState {
     pub(crate) download_settings:
         super::settings_file::SettingsFile<crate::download::DownloadSettings>,
     pub(crate) downloads: super::downloads::DownloadState,
+    pub(crate) network: NetworkDomainState,
     /// Runtime directories and files, retained for local diagnostics without
     /// exposing their absolute paths.
     pub runtime_paths: RuntimePaths,

@@ -428,7 +428,9 @@ fn build_output_stream_with_callback(
 
     let cb_shared = Arc::clone(context.shared_state);
     let cb_loudness_state = Arc::clone(context.loudness_state);
-    let mut scratch = CallbackScratch::new(channels);
+    // Resampling is fixed for this stream. Dither enablement is live, so keep
+    // final-output storage ready even when the current setting is disabled.
+    let mut scratch = CallbackScratch::with_output_buffers(channels, resampler.is_some(), true);
     scratch.attach_stretch(context.shared_state, source_sample_rate, channels)?;
     if let Some(resampler) = resampler.as_ref() {
         // The render loop feeds at most AUDIO_PROCESS_BUFFER_FRAMES of input per

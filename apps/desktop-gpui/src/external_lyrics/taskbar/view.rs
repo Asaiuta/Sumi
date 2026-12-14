@@ -122,6 +122,7 @@ struct GeometryKey {
 struct RowUpdate<'a> {
     desired: &'a [Item],
     key: GeometryKey,
+    content_height: f32,
     primary_size: f32,
     secondary_size: f32,
     window: &'a Window,
@@ -394,6 +395,7 @@ impl TaskbarLyric {
         let RowUpdate {
             desired,
             key,
+            content_height,
             primary_size,
             secondary_size,
             window,
@@ -406,12 +408,23 @@ impl TaskbarLyric {
         if geometry_changed {
             self.geometry_resets = self.geometry_resets.saturating_add(1);
         }
+        let primary_height = primary_size * 1.4;
+        let secondary_height = secondary_size * 1.4;
+        let top_offset = if key.double_line {
+            ((content_height - (primary_height + secondary_height)) / 2.).max(0.)
+        } else {
+            ((content_height - primary_height) / 2.).max(0.)
+        };
         let old = std::mem::take(&mut self.rows);
         let mut remaining = old;
         let mut rows = Vec::with_capacity(desired.len() + 2);
         for (index, item) in desired.iter().enumerate() {
             let target = Pose {
-                y: if index == 0 { 0. } else { 21. },
+                y: if index == 0 {
+                    top_offset
+                } else {
+                    (top_offset + primary_height).max(0.)
+                },
                 scale: 1.,
                 opacity: 1.,
             };
@@ -657,6 +670,7 @@ impl Render for TaskbarLyric {
         self.update_rows(RowUpdate {
             desired: &projected,
             key: geometry_key,
+            content_height,
             primary_size,
             secondary_size,
             window,
@@ -684,7 +698,8 @@ impl Render for TaskbarLyric {
             window,
             cx,
         );
-        let controls_width_target = (content_height - 8.).max(1.) * 3. + 16.;
+        let button_edge = (content_height - 8.).max(24.);
+        let controls_width_target = button_edge * 3. + 16.;
         let controls_width = motion::transition(
             "taskbar-lyric-controls-width",
             if self.hovered {
@@ -787,27 +802,32 @@ impl Render for TaskbarLyric {
             }
         }
         if matches!(wake, Wake::Frame) {
+            self.wake = None;
             window.request_animation_frame();
-        } else if let Wake::At(position) = wake {
+        } else if let Wake::At(target_position) = wake
+            && target_position < playback_end
+        {
             let clock = LyricClock::new(
                 &self.playback,
                 cx.global::<Preferences>().lyric_offsets.get(&self.playback),
             );
-            if let Some(deadline) = clock.deadline(position)
-                && !self.wake.as_ref().is_some_and(|(old, _)| *old == deadline)
-            {
-                self.wake = Some((
-                    deadline,
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(deadline.saturating_duration_since(Instant::now()))
-                            .await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.wake = None;
-                            cx.notify();
-                        });
-                    }),
-                ));
+            if let Some(deadline) = clock.deadline(target_position) {
+                if !self.wake.as_ref().is_some_and(|(old, _)| *old == deadline) {
+                    self.wake = Some((
+                        deadline,
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(deadline.saturating_duration_since(Instant::now()))
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.wake = None;
+                                cx.notify();
+                            });
+                        }),
+                    ));
+                }
+            } else {
+                self.wake = None;
             }
         } else {
             self.wake = None;
@@ -995,11 +1015,10 @@ impl Render for TaskbarLyric {
                     -overflow
                         * content::scroll_progress(position, row.activated, row.item.line.time, end)
                 } else if self.anchor_right {
-                    (text_width - row.geometry.width).max(0.)
+                    (text_width - width).max(0.)
                 } else {
                     0.
                 };
-                let row_top = 0.;
                 let geometry = row.geometry.clone();
                 let item = row.item.clone();
                 let row_position = position;
@@ -1017,7 +1036,7 @@ impl Render for TaskbarLyric {
                     move |bounds, _, window, _| {
                         #[cfg(feature = "native-probe")]
                         painted_rows.set(painted_rows.get().saturating_add(1));
-                        let origin = bounds.origin + point(px(origin_x * row_pose.scale), px(0.));
+                        let origin = bounds.origin + point(px(origin_x), px(0.));
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             geometry.paint(origin, row_pose, &item, &style, row_position, window);
                         });
@@ -1025,9 +1044,7 @@ impl Render for TaskbarLyric {
                 )
                 .absolute()
                 .left_0()
-                .top(px(pose.y
-                    + row_top
-                    + (row_height - row_height * pose.scale) / 2.))
+                .top(px(pose.y + (row_height - row_height * pose.scale) / 2.))
                 .w(px(text_width))
                 .h(px((row_height * pose.scale).max(1.)));
                 let _ = index;
@@ -1058,6 +1075,7 @@ impl Render for TaskbarLyric {
                 .min_w_0()
                 .whitespace_nowrap()
                 .text_ellipsis()
+                .when(self.anchor_right, |element| element.text_right())
                 .text_size(px(primary_size))
                 .line_height(px(primary_size * 1.4))
                 .text_color(rgb(ink))
@@ -1070,6 +1088,7 @@ impl Render for TaskbarLyric {
                     .min_w_0()
                     .whitespace_nowrap()
                     .text_ellipsis()
+                    .when(self.anchor_right, |element| element.text_right())
                     .text_size(px(secondary_size))
                     .line_height(px(secondary_size * 1.4))
                     .text_color(tint(

@@ -24,6 +24,7 @@ pub use pagination::{CatalogPage, CatalogPageRequest, CatalogPosition, Continuat
 pub use public::PublicCatalogService;
 pub use service::CatalogService;
 pub use stream::ResolvedCatalogStream;
+pub use stream::lyrics::{CatalogLyricsRequest, ResolvedCatalogLyrics};
 pub use types::{
     CatalogCollection, CatalogEntry, CatalogId, CatalogKind, CatalogQuery, CatalogTrack,
     CollectionId, CollectionKind, CollectionReference, NcmTrackDetails, Provider, TrackDisplay,

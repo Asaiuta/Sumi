@@ -44,9 +44,9 @@ pub(crate) fn library(
             total_size_bytes: 0,
             revision: "test".into(),
         },
-        tracks,
-        folders,
-        roots,
+        tracks: tracks.into(),
+        folders: folders.into(),
+        roots: roots.into(),
     }
 }
 

@@ -205,7 +205,7 @@ pub(super) fn all() -> impl Iterator<Item = Setting> {
         super::lyrics::settings::ALL,
         super::external_lyrics::settings::ALL,
         super::hotkeys::settings::ALL,
-        #[cfg(windows)]
+        super::network::settings::ALL,
         super::services::settings::ALL,
         super::ai::settings::ALL,
         super::vcp::settings::ALL,

@@ -101,6 +101,27 @@ impl LineMotion {
         }
     }
 
+    pub fn snap_to(&mut self, y: f32, active: bool, inactive_opacity: f32) {
+        *self = Self::new(y, active, inactive_opacity);
+    }
+
+    /// Bound every future position until this motion is retargeted.
+    pub fn y_bounds(&self, style: crate::preferences::LyricStyle) -> (f32, f32) {
+        let velocity_scale = (style.mass / style.stiffness).sqrt();
+        let radius = ((self.position.position - self.target).powi(2)
+            + (velocity_scale * self.position.velocity).powi(2))
+        .sqrt();
+        let current = (self.target - radius, self.target + radius);
+        let Some((next, _, _)) = self.pending else {
+            return current;
+        };
+        let next_radius = (self.target - next).abs() + 2. * radius;
+        (
+            current.0.min(next - next_radius),
+            current.1.max(next + next_radius),
+        )
+    }
+
     pub fn retarget(&mut self, y: f32, active: bool, delay: f32) {
         let scale = if active { 1. } else { INACTIVE_SCALE };
         if delay > 0. {
@@ -200,6 +221,41 @@ pub(super) fn row_positions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_clears_delayed_target_and_velocity() {
+        let style = crate::preferences::LyricStyle::default();
+        let mut motion = LineMotion::new(0., false, style.inactive_opacity);
+        motion.retarget(200., true, 0.);
+        motion.advance(&MotionFrame::new(0.1, style), true, false);
+        motion.retarget(400., true, 2.);
+        motion.snap_to(-300., false, style.inactive_opacity);
+
+        assert!(!motion.advance(&MotionFrame::new(1., style), false, false));
+        assert_eq!(motion.y(), -300.);
+        assert_eq!(motion.scale(), INACTIVE_SCALE);
+        assert_eq!(motion.alpha, style.inactive_opacity);
+    }
+
+    #[test]
+    fn y_bounds_cover_under_damped_and_delayed_targets() {
+        let style = crate::preferences::LyricStyle {
+            mass: 5.,
+            damping: 1.,
+            stiffness: 300.,
+            ..Default::default()
+        };
+        let mut motion = LineMotion::new(0., false, style.inactive_opacity);
+        motion.retarget(500., true, 0.);
+        motion.advance(&MotionFrame::new(0.2, style), true, false);
+        motion.retarget(-300., false, 0.15);
+        let (minimum, maximum) = motion.y_bounds(style);
+
+        for _ in 0..120 {
+            motion.advance(&MotionFrame::new(1. / 60., style), false, false);
+            assert!(motion.y() >= minimum && motion.y() <= maximum);
+        }
+    }
 
     #[test]
     fn paint_scale_bounds_cache_identities_and_preserves_endpoints() {

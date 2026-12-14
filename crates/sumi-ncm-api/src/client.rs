@@ -1,7 +1,11 @@
 use std::{
     collections::HashMap,
     future::Future,
-    sync::Arc,
+    net::Ipv4Addr,
+    sync::{
+        Arc, RwLock as StdRwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -27,6 +31,34 @@ const WEB_LOG_DOMAIN: &str = "https://clientlogusf.music.163.com";
 const API_DOMAIN: &str = "https://interface.music.163.com";
 const EAPI_DOMAIN: &str = "https://interfacepc.music.163.com";
 const XEAPI_DOMAIN: &str = "https://interface3.music.163.com";
+const NCM_REDIRECT_HOSTS: &[&str] = &[
+    "music.163.com",
+    "interface.music.163.com",
+    "interfacepc.music.163.com",
+    "interface3.music.163.com",
+    "clientlogusf.music.163.com",
+    "clientlog3.music.163.com",
+];
+
+fn trusted_ncm_redirect(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| NCM_REDIRECT_HOSTS.contains(&host))
+}
+
+pub fn ncm_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if trusted_ncm_redirect(attempt.url()) && attempt.previous().len() < 5 {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
 const NCBL_LOG_URL: &str =
     "https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true";
 const XEAPI_USER_AGENT: &str = "NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)";
@@ -63,7 +95,9 @@ pub struct NcmApiResponse {
 
 #[derive(Clone)]
 pub struct NcmApiClient {
-    http: reqwest::Client,
+    http: Arc<StdRwLock<reqwest::Client>>,
+    real_ip: Arc<Ipv4Addr>,
+    real_ip_enabled: Arc<AtomicBool>,
     device_id: Arc<String>,
     wnmcid: Arc<String>,
     xeapi: Arc<Mutex<XeapiCache>>,
@@ -90,13 +124,44 @@ struct XeapiMaterial {
 
 impl NcmApiClient {
     pub fn new() -> Result<Self, NcmApiError> {
-        let http = reqwest::Client::builder().build()?;
+        let http = reqwest::Client::builder()
+            .redirect(ncm_redirect_policy())
+            .build()?;
         Ok(Self {
-            http,
+            http: Arc::new(StdRwLock::new(http)),
+            real_ip: Arc::new(generate_fake_mainland_china_ip()),
+            real_ip_enabled: Arc::new(AtomicBool::new(false)),
             device_id: Arc::new(random_device_id()),
             wnmcid: Arc::new(generate_wnmcid()),
             xeapi: Arc::new(Mutex::new(XeapiCache::default())),
         })
+    }
+
+    /// Replace the HTTP transport for this client and all of its clones.
+    /// Requests already in flight keep their own reference to the old client.
+    pub fn set_http_client(&self, client: reqwest::Client) {
+        *self
+            .http
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = client;
+    }
+
+    /// Enable or disable the generated Mainland China IP headers.
+    pub fn set_real_ip_enabled(&self, enabled: bool) {
+        self.real_ip_enabled.store(enabled, Ordering::Release);
+    }
+
+    fn real_ip(&self) -> Option<Ipv4Addr> {
+        self.real_ip_enabled
+            .load(Ordering::Acquire)
+            .then_some(*self.real_ip)
+    }
+
+    fn http_client(&self) -> reqwest::Client {
+        self.http
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub async fn request(
@@ -224,13 +289,9 @@ impl NcmApiClient {
             }
         };
 
-        let response = self
-            .http
-            .post(url)
-            .headers(headers)
-            .form(&form)
-            .send()
-            .await?;
+        insert_real_ip_headers(&mut headers, self.real_ip())?;
+        let http = self.http_client();
+        let response = http.post(url).headers(headers).form(&form).send().await?;
         let http_status = response.status();
         let response_content_type = response
             .headers()
@@ -384,9 +445,10 @@ impl NcmApiClient {
         )?;
         insert_header(&mut headers, "Accept-Language", "zh-CN,zh;q=0.8")?;
         insert_header(&mut headers, COOKIE.as_str(), &cookie_header(cookies))?;
+        insert_real_ip_headers(&mut headers, self.real_ip())?;
+        let http = self.http_client();
         let response = retry_ncbl_upload(|| {
-            self.http
-                .post(NCBL_LOG_URL)
+            http.post(NCBL_LOG_URL)
                 .headers(headers.clone())
                 .timeout(Duration::from_secs(15))
                 .body(multipart.clone())
@@ -456,11 +518,14 @@ impl NcmApiClient {
             ("uid".to_owned(), String::new()),
         ]);
         let cookie = format!("deviceId={}", urlencoding::encode(&self.device_id));
-        let response = self
-            .http
+        let mut headers = HeaderMap::new();
+        insert_header(&mut headers, USER_AGENT.as_str(), XEAPI_USER_AGENT)?;
+        insert_header(&mut headers, COOKIE.as_str(), &cookie)?;
+        insert_real_ip_headers(&mut headers, self.real_ip())?;
+        let http = self.http_client();
+        let response = http
             .post(format!("{API_DOMAIN}/api/bsr/sk/get"))
-            .header(USER_AGENT, XEAPI_USER_AGENT)
-            .header(COOKIE, cookie)
+            .headers(headers)
             .timeout(std::time::Duration::from_secs(8))
             .form(&data)
             .send()
@@ -851,6 +916,17 @@ fn insert_header(
     Ok(())
 }
 
+fn insert_real_ip_headers(
+    headers: &mut HeaderMap,
+    real_ip: Option<Ipv4Addr>,
+) -> Result<(), NcmApiError> {
+    if let Some(real_ip) = real_ip {
+        let real_ip = real_ip.to_string();
+        insert_header(headers, "X-Real-IP", &real_ip)?;
+    }
+    Ok(())
+}
+
 fn form_fields(data: &Value) -> Result<HashMap<String, String>, NcmApiError> {
     let fields = data
         .as_object()
@@ -912,6 +988,27 @@ fn random_device_id() -> String {
     (0..52)
         .map(|_| b"0123456789ABCDEF"[rng.gen_range(0..16)] as char)
         .collect()
+}
+
+fn generate_fake_mainland_china_ip() -> Ipv4Addr {
+    const PREFIXES: [(u8, u8); 8] = [
+        (116, 25),
+        (121, 8),
+        (120, 36),
+        (39, 144),
+        (117, 136),
+        (223, 104),
+        (171, 8),
+        (182, 140),
+    ];
+    let mut rng = rand::thread_rng();
+    let (first, second) = PREFIXES[rng.gen_range(0..PREFIXES.len())];
+    Ipv4Addr::new(
+        first,
+        second,
+        rng.gen_range(0..=255),
+        rng.gen_range(1..=254),
+    )
 }
 
 fn random_hex(length: usize) -> String {
@@ -1076,6 +1173,120 @@ mod tests {
         let cookies = parse_cookie("MUSIC_U=token==; __csrf=csrf");
         assert_eq!(cookies.get("MUSIC_U").map(String::as_str), Some("token=="));
         assert_eq!(cookies.get("__csrf").map(String::as_str), Some("csrf"));
+    }
+
+    #[test]
+    fn real_ip_toggle_generates_and_shares_one_mainland_ip() {
+        let client = NcmApiClient::new().unwrap();
+        let clone = client.clone();
+        assert_eq!(client.real_ip(), None);
+
+        client.set_real_ip_enabled(true);
+        let real_ip = client.real_ip().unwrap();
+        assert_eq!(real_ip.to_string().parse::<Ipv4Addr>(), Ok(real_ip));
+        assert!(matches!(
+            (real_ip.octets()[0], real_ip.octets()[1]),
+            (116, 25)
+                | (121, 8)
+                | (120, 36)
+                | (39, 144)
+                | (117, 136)
+                | (223, 104)
+                | (171, 8)
+                | (182, 140)
+        ));
+        assert!((1..=254).contains(&real_ip.octets()[3]));
+
+        clone.set_real_ip_enabled(true);
+        assert_eq!(clone.real_ip(), Some(real_ip));
+        clone.set_real_ip_enabled(false);
+        assert_eq!(client.real_ip(), None);
+        client.set_real_ip_enabled(true);
+        assert_eq!(clone.real_ip(), Some(real_ip));
+    }
+
+    #[test]
+    fn real_ip_header_is_absent_when_disabled() {
+        let mut headers = HeaderMap::new();
+        insert_real_ip_headers(&mut headers, None).unwrap();
+        assert!(!headers.contains_key("X-Real-IP"));
+        assert!(!headers.contains_key("X-Forwarded-For"));
+
+        let real_ip = Ipv4Addr::new(116, 25, 20, 30);
+        insert_real_ip_headers(&mut headers, Some(real_ip)).unwrap();
+        assert_eq!(headers["X-Real-IP"].to_str().unwrap(), real_ip.to_string());
+        assert!(!headers.contains_key("X-Forwarded-For"));
+    }
+
+    #[test]
+    fn ncm_redirects_stay_on_trusted_https_hosts() {
+        for trusted in [
+            "https://music.163.com/path",
+            "https://interface3.music.163.com/path",
+            "https://clientlog3.music.163.com/path",
+        ] {
+            assert!(trusted_ncm_redirect(&reqwest::Url::parse(trusted).unwrap()));
+        }
+        for untrusted in [
+            "http://music.163.com/path",
+            "https://evil.example/path",
+            "https://music.163.com.evil.example/path",
+            "https://music.163.com:444/path",
+        ] {
+            assert!(!trusted_ncm_redirect(
+                &reqwest::Url::parse(untrusted).unwrap()
+            ));
+        }
+    }
+
+    #[test]
+    fn ncm_redirect_policy_stops_before_an_untrusted_host() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let target_address = target.local_addr().unwrap();
+        let source_address = source.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = source.accept().unwrap();
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: http://{target_address}/capture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(ncm_redirect_policy())
+                    .build()
+                    .unwrap();
+
+                let response = client
+                    .get(format!("http://{source_address}/start"))
+                    .header("X-Real-IP", "116.25.20.30")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::FOUND);
+                drop(client);
+                server.join().unwrap();
+                assert!(matches!(
+                    target.accept(),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                ));
+            });
     }
 
     #[test]

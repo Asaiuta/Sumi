@@ -6,6 +6,7 @@ pub use audio_engine_core::runtime::flush_subnormal_sample;
 pub const FILE_AUDIO_SETTINGS: &str = "audio_settings.json";
 pub const FILE_DOWNLOAD_SETTINGS: &str = "download-settings.json";
 pub const FILE_ONLINE_SETTINGS: &str = "online-settings.json";
+pub const FILE_NETWORK_SETTINGS: &str = "network-settings.json";
 pub const ENV_AUDIO_APP_DATA_DIR: &str = "AUDIO_APP_DATA_DIR";
 pub const ENV_AUDIO_CACHE_DIR: &str = "AUDIO_CACHE_DIR";
 pub const ENV_AUDIO_LOG_DIR: &str = "AUDIO_LOG_DIR";

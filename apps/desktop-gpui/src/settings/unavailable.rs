@@ -95,19 +95,6 @@ const GROUPS: &[Group] = &[
     },
     Group {
         category: Category::Services,
-        title: "settings.group_proxy",
-        reason: "settings.requires_proxy",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_network_proxy_protocol",
-            "settings.option_network_proxy_host",
-            "settings.option_network_proxy_port",
-            "settings.option_network_proxy_test",
-            "settings.option_netease_real_ip",
-        ],
-    },
-    Group {
-        category: Category::Services,
         title: "settings.group_presence",
         reason: "settings.requires_presence",
         status: Status::Unavailable,

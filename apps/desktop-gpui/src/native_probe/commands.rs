@@ -409,19 +409,27 @@ fn catalog_lyrics(
     artist: Option<String>,
     duration_secs: Option<f64>,
 ) -> Result<Value> {
-    let lyrics = app
+    let payload = app
         .public_catalog()
         .lyrics(
-            track_id,
-            Some(provider_metadata),
-            title,
-            artist,
-            duration_secs,
+            sumi_application::application::catalog::CatalogLyricsRequest {
+                track_id,
+                metadata: Some(provider_metadata),
+                title,
+                artist,
+                duration_secs,
+                format_order:
+                    sumi_application::application::lyrics::OnlineLyricFormat::default_order(),
+            },
             sumi_application::application::jobs::Cancellation::default(),
         )?
         .blocking_result()?;
+    let lyrics = payload.lines;
     Ok(json!({
         "track_id": track_id,
+        "format": payload.format,
+        "translated_lines": lyrics.iter().filter(|line| line.translated.is_some()).count(),
+        "word_timed_lines": lyrics.iter().filter(|line| line.words.as_ref().is_some_and(|words| !words.is_empty())).count(),
         "line_count": lyrics.len(),
         "first_line": lyrics.first().map(|line| &line.text),
         "timed_lines": lyrics.iter().filter(|line| line.time.is_finite()).count(),

@@ -5,11 +5,9 @@ pub(crate) fn validate_url(url: &Url) -> Result<(), String> {
     super::super::transfer_client::validate_stream_cdn_url(url)
 }
 
-pub(crate) fn client() -> Result<reqwest::Client, String> {
-    super::super::transfer_client::builder()
-        .redirect(super::super::transfer_client::cdn_redirects())
-        .build()
-        .map_err(|error| format!("Create download client: {error}"))
+pub(crate) async fn validate_destination(url: &Url) -> Result<(), String> {
+    validate_url(url)?;
+    crate::http_policy::validate_public_destination(url).await
 }
 
 #[cfg(test)]

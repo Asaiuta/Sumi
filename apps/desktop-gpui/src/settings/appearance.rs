@@ -574,6 +574,14 @@ describe_settings! {
     )
     .located_at(FONT_SETTINGS)
     .in_group("settings.fonts");
+    #[cfg(windows)]
+    TASKBAR_FONT = Setting::text(
+        Category::Appearance,
+        "settings.option_taskbar_font",
+        "settings.taskbar_lyric_font_help",
+    )
+    .located_at(FONT_SETTINGS)
+    .in_group("settings.fonts");
     SONG_LIST_STYLE = Setting::text(
         Category::Appearance,
         "settings.song_list_style",

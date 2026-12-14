@@ -256,8 +256,9 @@ impl AssetService {
     pub fn remote_cover(&self, url: String) -> Result<Ticket<Option<CoverArt>>, AppError> {
         let state = self.0.state()?;
         let cancellation = state.online.jobs.cancellation();
+        let client = state.network.clients.load_full().artwork.clone();
         state.online.jobs.spawn(async move {
-            remote::fetch(&url, remote::MAX_ARTWORK_BYTES, &cancellation).await
+            remote::fetch(&client, &url, remote::MAX_ARTWORK_BYTES, &cancellation).await
         })
     }
 

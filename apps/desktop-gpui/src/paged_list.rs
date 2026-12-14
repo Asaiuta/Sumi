@@ -24,6 +24,26 @@ impl Default for PagedList {
     }
 }
 impl PagedList {
+    fn sizes_mut(&mut self, required: usize) -> &mut Vec<Size<Pixels>> {
+        if Rc::get_mut(&mut self.sizes).is_none() {
+            let current_capacity = self.sizes.capacity();
+            let capacity = if required > current_capacity {
+                required.max(current_capacity.max(1).saturating_mul(2))
+            } else {
+                current_capacity
+            };
+            let mut sizes = Vec::with_capacity(capacity);
+            sizes.extend(self.sizes.iter().cloned());
+            self.sizes = Rc::new(sizes);
+        }
+
+        let sizes = Rc::get_mut(&mut self.sizes).expect("sizes are uniquely owned");
+        if sizes.capacity() < required {
+            let capacity = required.max(sizes.capacity().max(1).saturating_mul(2));
+            sizes.reserve(capacity.saturating_sub(sizes.len()));
+        }
+        sizes
+    }
     pub fn scroll_surface(&self, id: &'static str, content: impl IntoElement, cx: &App) -> Div {
         div()
             .flex_1()
@@ -62,10 +82,20 @@ impl PagedList {
     ) {
         let layout = Some((columns, height, top, bottom));
         let spacers = usize::from(top > px(0.)) + usize::from(bottom > px(0.));
-        if self.layout != layout
-            || self.sizes.len() != rows + 1 + spacers
-            || !self.headings.is_empty()
-        {
+        let prefix = usize::from(top > px(0.));
+        let current_rows = self.sizes.len().saturating_sub(1 + spacers);
+        if self.layout == layout && self.headings.is_empty() {
+            if current_rows != rows {
+                let sizes = self.sizes_mut(prefix + rows + 1 + spacers);
+                sizes.truncate(prefix + current_rows);
+                sizes.resize(prefix + rows, size(px(0.), height));
+                sizes.push(size(px(0.), px(44.)));
+                if bottom > px(0.) {
+                    sizes.push(size(px(0.), bottom));
+                }
+                self.invalidate_observation();
+            }
+        } else {
             self.headings.clear();
             let mut sizes = Vec::with_capacity(rows + 1 + spacers);
             if top > px(0.) {
@@ -91,14 +121,20 @@ impl PagedList {
             return;
         }
         let layout = Some((1, height, px(0.), px(0.)));
-        if self.layout == layout
-            && self.sizes.len() == rows + 1
-            && self
-                .headings
-                .iter()
-                .copied()
-                .eq(headers.iter().map(|h| h.0))
-        {
+        let same_headings = self
+            .headings
+            .iter()
+            .copied()
+            .eq(headers.iter().map(|h| h.0));
+        let current_rows = self.sizes.len().saturating_sub(1);
+        if self.layout == layout && same_headings {
+            if current_rows != rows {
+                let sizes = self.sizes_mut(rows + 1);
+                sizes.truncate(current_rows.min(rows));
+                sizes.resize(rows, size(px(0.), height));
+                sizes.push(size(px(0.), px(44.)));
+                self.invalidate_observation();
+            }
             return;
         }
         let mut sizes = vec![size(px(0.), height); rows];
@@ -209,4 +245,54 @@ pub fn footer(text: &'static str, cx: &App) -> Stateful<Div> {
         .text_center()
         .text_color(crate::controls::tint(crate::theme::colors(cx).muted, 0.4))
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PagedList;
+    use gpui_kit::px;
+
+    #[test]
+    fn padded_list_resizes_rows_and_keeps_spacer_and_footer_geometry() {
+        let mut list = PagedList::default();
+        list.sync_padded(2, 3, px(20.), px(8.), px(12.));
+        list.sync_padded(3, 3, px(20.), px(8.), px(12.));
+
+        let pointer = list.sizes.as_ptr();
+        list.sync_padded(4, 3, px(20.), px(8.), px(12.));
+        assert_eq!(list.sizes.as_ptr(), pointer);
+        assert_eq!(list.sizes.len(), 7);
+        assert_eq!(list.sizes[0].height, px(8.));
+        assert!(list.sizes[1..5].iter().all(|row| row.height == px(20.)));
+        assert_eq!(list.sizes[5].height, px(44.));
+        assert_eq!(list.sizes[6].height, px(12.));
+
+        list.sync_padded(1, 3, px(20.), px(8.), px(12.));
+        assert_eq!(list.sizes.len(), 4);
+        assert_eq!(list.sizes[2].height, px(44.));
+        assert_eq!(list.sizes[3].height, px(12.));
+    }
+
+    #[test]
+    fn section_list_resizes_rows_without_losing_existing_headers() {
+        let mut list = PagedList::default();
+        let headers = [(1, 0, 0)];
+        list.sync_sections(2, px(20.), &headers);
+        list.sync_sections(3, px(20.), &headers);
+        list.sync_sections(4, px(20.), &headers);
+
+        let pointer = list.sizes.as_ptr();
+        list.sync_sections(5, px(20.), &headers);
+        assert_eq!(list.sizes.as_ptr(), pointer);
+        assert_eq!(list.sizes.len(), 6);
+        assert_eq!(list.sizes[0].height, px(20.));
+        assert_eq!(list.sizes[1].height, px(60.));
+        assert!(list.sizes[2..5].iter().all(|row| row.height == px(20.)));
+        assert_eq!(list.sizes[5].height, px(44.));
+
+        list.sync_sections(1, px(20.), &[]);
+        assert_eq!(list.sizes.len(), 2);
+        assert_eq!(list.sizes[0].height, px(20.));
+        assert_eq!(list.sizes[1].height, px(44.));
+    }
 }

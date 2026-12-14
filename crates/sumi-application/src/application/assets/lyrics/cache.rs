@@ -172,13 +172,30 @@ pub(super) fn with_cache_epoch<R>(
     (*current == expected_epoch).then(write)
 }
 
+fn is_metadata_cache_path(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()) == Some("json")
+        && path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn entry_has_matched_ncm_id(entry: &serde_json::Value) -> bool {
+    entry
+        .get("matched_ncm_id")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|id| id != 0)
+}
+
 pub(super) fn remove_matched_lyrics(path: &Path) -> std::io::Result<bool> {
-    remove_matching_entry(path, |entry| {
-        entry
-            .get("matched_ncm_id")
-            .and_then(serde_json::Value::as_u64)
-            .is_some_and(|id| id != 0)
-    })
+    if is_metadata_cache_path(path) {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    remove_matching_entry(path, entry_has_matched_ncm_id)
 }
 
 pub(super) fn remove_ttml_lyrics(path: &Path) -> std::io::Result<bool> {
@@ -189,12 +206,9 @@ pub(super) fn remove_ttml_lyrics(path: &Path) -> std::io::Result<bool> {
 
 pub(super) fn lyric_cache_flags(path: &Path) -> std::io::Result<(bool, bool)> {
     let Some(entry) = read_cache_entry(path)? else {
-        return Ok((false, false));
+        return Ok((is_metadata_cache_path(path), false));
     };
-    let matched = entry
-        .get("matched_ncm_id")
-        .and_then(serde_json::Value::as_u64)
-        .is_some_and(|id| id != 0);
+    let matched = is_metadata_cache_path(path) || entry_has_matched_ncm_id(&entry);
     let ttml = entry.get("format").and_then(serde_json::Value::as_str) == Some("ttml");
     Ok((matched, ttml))
 }
@@ -305,6 +319,13 @@ mod tests {
         assert!(remove_matched_lyrics(&path).unwrap());
         assert!(!path.exists());
         assert!(!remove_matched_lyrics(&path).unwrap());
+
+        let metadata_path =
+            directory.join(format!("{}.json", metadata_cache_hash("Song", "Singer")));
+        std::fs::write(&metadata_path, br#"{"format":"lrc","lines":[]}"#).unwrap();
+        assert_eq!(lyric_cache_flags(&metadata_path).unwrap(), (true, false));
+        assert!(remove_matched_lyrics(&metadata_path).unwrap());
+        assert!(!metadata_path.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
 

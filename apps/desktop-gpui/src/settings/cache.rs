@@ -45,11 +45,15 @@ impl Usage {
             return;
         }
         let service = self.services.cache();
+        let invalidate_lyrics = matches!(
+            clear,
+            Some(ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All)
+        );
         let ticket = match clear {
             Some(category) => service.clear(category),
             None => service.usage(),
         };
-        self.receive(ticket, cx);
+        self.receive_with_refresh(ticket, invalidate_lyrics, cx);
     }
 
     fn receive(
@@ -58,6 +62,18 @@ impl Usage {
             sumi_application::application::jobs::Ticket<CacheUsage>,
             sumi_application::application::AppError,
         >,
+        cx: &mut Context<Self>,
+    ) {
+        self.receive_with_refresh(ticket, false, cx);
+    }
+
+    fn receive_with_refresh(
+        &mut self,
+        ticket: Result<
+            sumi_application::application::jobs::Ticket<CacheUsage>,
+            sumi_application::application::AppError,
+        >,
+        invalidate_lyrics: bool,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
@@ -69,7 +85,14 @@ impl Usage {
             let _ = this.update(cx, |this, cx| {
                 this.request = None;
                 match result {
-                    Ok(usage) => this.snapshot = Some(usage),
+                    Ok(usage) => {
+                        this.snapshot = Some(usage);
+                        if invalidate_lyrics
+                            && let Some(controller) = cx.try_global::<crate::actions::Controller>()
+                        {
+                            controller.client.refresh_lyrics();
+                        }
+                    }
                     Err(error) => {
                         this.snapshot = None;
                         this.error = Some(
@@ -211,28 +234,12 @@ impl Usage {
                             usage.lyric_directory.display().to_string(),
                             usage.lyric_bytes,
                         ),
-                        ClearCache::Ttml => (
-                            usage
-                                .lyric_directory
-                                .join("amll-ttml")
-                                .display()
-                                .to_string(),
-                            usage.ttml_bytes,
-                        ),
-                        ClearCache::Matches => (
-                            format!(
-                                "{}; {}/amll-ttml/search-*.json",
-                                usage.lyric_directory.display(),
-                                usage.lyric_directory.display()
-                            ),
-                            usage.matched_lyric_bytes,
-                        ),
                         ClearCache::MotionCovers => (
                             usage.motion_cover_directory.display().to_string(),
                             usage.motion_cover_bytes,
                         ),
-                        ClearCache::All => {
-                            unreachable!("the usage card lists individual categories")
+                        ClearCache::Ttml | ClearCache::Matches | ClearCache::All => {
+                            unreachable!("the usage card lists individual top-level categories")
                         }
                     };
                     (
@@ -317,9 +324,8 @@ impl Render for Usage {
         let name = match selected {
             Some(ClearCache::Songs) => crate::tr!("settings.song_files"),
             Some(ClearCache::Lyrics) => crate::tr!("settings.lyric_cache"),
-            Some(ClearCache::Ttml | ClearCache::Matches) => {
-                crate::tr!("settings.lyric_cache")
-            }
+            Some(ClearCache::Ttml) => crate::tr!("settings.ttml_cache"),
+            Some(ClearCache::Matches) => crate::tr!("settings.lyric_match_cache"),
             Some(ClearCache::MotionCovers) => crate::tr!("settings.motion_cover_cache"),
             _ => "",
         };

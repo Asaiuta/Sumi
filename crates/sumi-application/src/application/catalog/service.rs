@@ -68,12 +68,8 @@ impl CatalogService {
             ));
         }
 
-        self.search_provider_page(
-            request,
-            cancel,
-            Endpoints::production(),
-            http::http_client().clone(),
-        )
+        let client = self.0.state()?.network.clients.load_full().provider.clone();
+        self.search_provider_page(request, cancel, Endpoints::production(), client)
     }
 
     fn search_provider_page(

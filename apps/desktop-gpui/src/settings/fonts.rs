@@ -91,7 +91,6 @@ pub(super) struct FontDialog {
 impl FontDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields = fields()
-            .into_iter()
             .map(|field| {
                 let editor =
                     cx.new(|cx| super::font_field::FontField::new(field.placeholder, window, cx));
@@ -143,7 +142,7 @@ impl FontDialog {
     }
     fn close(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         if save {
-            let mut fonts = FontPreferences::default();
+            let mut fonts = cx.global::<Preferences>().fonts.clone();
             for (binding, field) in &self.fields {
                 *(binding.value)(&mut fonts) = field.read(cx).value(cx);
             }

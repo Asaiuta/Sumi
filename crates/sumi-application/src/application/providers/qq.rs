@@ -78,6 +78,67 @@ pub(crate) async fn lite_request(
     send(request, method).await
 }
 
+/// Only the optional translation is plain LRC in this response. The caller
+/// keeps the primary lyric from the public lyric endpoint.
+pub(crate) async fn lyric_translation(
+    client: &Client,
+    endpoint: &str,
+    mid: &str,
+) -> Result<Option<String>, AppError> {
+    let body = json!({
+        "comm": {
+            "ct": 11, "cv": "1003006", "v": "1003006", "tmeAppID": "qqmusiclight",
+            "nettype": "NETWORK_WIFI", "udid": "0", "uid": "0"
+        },
+        "req_0": {
+            "module": "music.musichallSong.PlayLyricInfo",
+            "method": "GetPlayLyricInfo",
+            "param": {
+                "songMID": mid, "songName": "", "singerName": "", "albumName": "",
+                "interval": 0, "crypt": 0, "ct": 19, "cv": 2111, "lrc_t": 0,
+                "qrc": 0, "qrc_t": 0, "roma": 0, "roma_t": 0, "trans": 1,
+                "trans_t": 0, "type": 0
+            }
+        }
+    });
+    let response = client
+        .post(endpoint)
+        .header("User-Agent", "okhttp/3.14.9")
+        .header("Cookie", "tmeLoginType=-1")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| AppError::Upstream(format!("QQ lyric translation failed: {error}")))?;
+    let payload: Value = http::decode_json(response, "QQ lyric translation").await?;
+    let data = req_0_data(&payload, "lyric translation")?;
+    Ok(data["trans"].as_str().and_then(decode_translation))
+}
+
+pub(crate) fn req_0_data<'a>(payload: &'a Value, operation: &str) -> Result<&'a Value, AppError> {
+    let entry = &payload["req_0"];
+    if payload["code"].as_i64() != Some(0)
+        || entry["code"].as_i64() != Some(0)
+        || entry
+            .get("subcode")
+            .is_some_and(|code| code.as_i64() != Some(0))
+    {
+        return Err(AppError::Upstream(format!(
+            "QQ {operation} returned missing or unsuccessful business codes"
+        )));
+    }
+    entry
+        .get("data")
+        .filter(|data| data.is_object())
+        .ok_or_else(|| AppError::Upstream(format!("QQ {operation} response is missing data")))
+}
+
+pub(crate) fn decode_translation(encoded: &str) -> Option<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// Native comments use a different client identity and no signature or cookie.
 pub(crate) async fn comments_request(
     client: &Client,

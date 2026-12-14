@@ -2,8 +2,11 @@ use super::*;
 
 impl SettingsView {
     pub(super) fn services(&self, window: &mut Window, cx: &mut App) -> Vec<Section> {
+        let network = self.network.clone();
+        let network_section =
+            network.update(cx, |model, cx| model.section(&network, self, window, cx));
         vec![
-            unavailable::section("settings.group_proxy", self, cx),
+            network_section,
             self.section(
                 "settings.media_controls",
                 [self.toggle(

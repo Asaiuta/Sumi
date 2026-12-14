@@ -12,7 +12,7 @@ mod query;
 mod scrobble;
 mod xeapi;
 
-pub use client::{NcmApiClient, NcmApiResponse, NcmCrypto, NcmRequestOptions};
+pub use client::{NcmApiClient, NcmApiResponse, NcmCrypto, NcmRequestOptions, ncm_redirect_policy};
 pub use error::NcmApiError;
 pub use query::NcmQuery;
 pub use scrobble::{NcmScrobbleReport, NcmScrobbleResourceKind, NcmScrobbleSourceKind};

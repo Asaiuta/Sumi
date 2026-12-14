@@ -432,12 +432,10 @@ fn claim(queue: &Queue) -> Option<(Account, Active, PathBuf)> {
 
 async fn run(state: Arc<AppState>) {
     let queue = &state.online.uploads;
-    let client = super::transfer_client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build();
     let mut refresh = None;
     while let Some((account, active, path)) = claim(queue) {
-        let result = run_file(&state, account, &active, path, client.as_ref()).await;
+        let client = state.network.clients.load_full().upload.clone();
+        let result = run_file(&state, account, &active, path, &client).await;
         let mut data = queue.state.lock();
         data.active = None;
         if let Some(entry) = data.rows.iter_mut().find(|entry| entry.row.id == active.id) {
@@ -460,9 +458,8 @@ async fn run_file(
     account: Account,
     active: &Active,
     path: PathBuf,
-    client: Result<&reqwest::Client, &reqwest::Error>,
+    client: &reqwest::Client,
 ) -> Result<bool, AppError> {
-    let client = client.map_err(|error| AppError::Failed(error.to_string()))?;
     active.cancel.check()?;
     let secret = cookie(state, account)?;
     let space = state

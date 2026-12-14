@@ -1,8 +1,8 @@
 use super::{
     cue, discovery,
     probe::{
-        CoverPolicy, ProbeContext, ProbeResult, local_scan_source_path, normalize_metadata,
-        now_epoch_secs,
+        CoverPolicy, ProbeContext, ProbeResult, ProbeSnapshotEntry, local_scan_source_path,
+        normalize_metadata, now_epoch_secs,
     },
     writer,
 };
@@ -56,18 +56,21 @@ fn unchanged_local_scan_marks_seen_when_file_backed_cover_exists() {
     let mut snapshot = HashMap::new();
     snapshot.insert(
         canonical_path.clone(),
-        LibraryScanSnapshotRecord {
-            media_id: stored_media_id.clone(),
-            mtime: Some(mtime),
-            size_bytes: Some(metadata.len()),
-            cover_file_path: Some(cover_path.to_string_lossy().to_string()),
+        ProbeSnapshotEntry {
+            media: Some(LibraryScanSnapshotRecord {
+                media_id: stored_media_id.clone(),
+                mtime: Some(mtime),
+                size_bytes: Some(metadata.len()),
+                cover_file_path: Some(cover_path.to_string_lossy().to_string()),
+            }),
+            failure: None,
         },
     );
 
     let token = AnalysisCancelToken::new();
     let probe = ProbeContext {
         snapshot,
-        probe_failures: HashMap::new(),
+        has_media_snapshot: true,
         intent: LibraryScanMode::Incremental.into(),
         covers: CoverPolicy {
             max_bytes: 1024,
@@ -105,11 +108,14 @@ fn local_scan_source_path_falls_back_to_snapshot_canonical_identity() {
     let mut snapshot = HashMap::new();
     snapshot.insert(
         canonical_path.clone(),
-        LibraryScanSnapshotRecord {
-            media_id: "stored-media-id".to_string(),
-            mtime: Some(0.0),
-            size_bytes: Some(2048),
-            cover_file_path: None,
+        ProbeSnapshotEntry {
+            media: Some(LibraryScanSnapshotRecord {
+                media_id: "stored-media-id".to_string(),
+                mtime: Some(0.0),
+                size_bytes: Some(2048),
+                cover_file_path: None,
+            }),
+            failure: None,
         },
     );
 
@@ -130,7 +136,7 @@ fn queued_parse_cannot_overwrite_a_changed_file() {
     let cancel = AnalysisCancelToken::new();
     let probe = ProbeContext {
         snapshot: HashMap::new(),
-        probe_failures: HashMap::new(),
+        has_media_snapshot: false,
         intent: LibraryScanMode::Full.into(),
         covers: CoverPolicy {
             max_bytes: 1024,
@@ -192,18 +198,21 @@ fn metadata_refresh_failure_preserves_existing_library_membership() {
     let mut snapshot = HashMap::new();
     snapshot.insert(
         canonical_path,
-        LibraryScanSnapshotRecord {
-            media_id: "stored-media-id".to_string(),
-            mtime: Some(mtime),
-            size_bytes: Some(metadata.len()),
-            cover_file_path: Some(temp_dir.join("missing.jpg").to_string_lossy().to_string()),
+        ProbeSnapshotEntry {
+            media: Some(LibraryScanSnapshotRecord {
+                media_id: "stored-media-id".to_string(),
+                mtime: Some(mtime),
+                size_bytes: Some(metadata.len()),
+                cover_file_path: Some(temp_dir.join("missing.jpg").to_string_lossy().to_string()),
+            }),
+            failure: None,
         },
     );
 
     let token = AnalysisCancelToken::new();
     let probe = ProbeContext {
         snapshot,
-        probe_failures: HashMap::new(),
+        has_media_snapshot: true,
         intent: LibraryScanMode::Incremental.into(),
         covers: CoverPolicy {
             max_bytes: 1024,
@@ -281,25 +290,27 @@ fn failed_probe_preserves_only_this_roots_existing_memberships() {
         .finalize_library_root_scan(root_id, 73, now)
         .unwrap();
 
-    let snapshot = database.load_library_scan_snapshot(root_id).unwrap();
-    assert_eq!(snapshot.len(), 1);
-    assert!(
-        snapshot
-            .values()
-            .any(|record| record.media_id == existing_id)
-    );
-    assert!(
-        !snapshot
-            .values()
-            .any(|record| record.media_id == unrelated_id)
-    );
+    let snapshot = super::load_probe_snapshot(&database, root_id).unwrap();
+    assert_eq!(snapshot.len(), 2);
+    let existing = snapshot.get(existing_path).unwrap();
     assert_eq!(
-        database
-            .load_local_metadata_probe_failures(root_id)
-            .unwrap()
-            .len(),
-        2
+        existing
+            .media
+            .as_ref()
+            .map(|record| record.media_id.as_str()),
+        Some(existing_id.as_str())
     );
+    assert!(existing.failure.is_some());
+
+    let unassociated = snapshot.get(unrelated_path).unwrap();
+    assert!(unassociated.media.is_none());
+    assert!(unassociated.failure.is_some());
+    assert!(!snapshot.values().any(|entry| {
+        entry
+            .media
+            .as_ref()
+            .is_some_and(|record| record.media_id == unrelated_id)
+    }));
 }
 
 #[test]
@@ -719,7 +730,7 @@ fn scan_normalization_strips_lyrics_without_changing_persisted_metadata() {
     let cancel = AnalysisCancelToken::new();
     let probe = ProbeContext {
         snapshot: HashMap::new(),
-        probe_failures: HashMap::new(),
+        has_media_snapshot: false,
         intent: LibraryScanMode::Incremental.into(),
         covers: CoverPolicy {
             max_bytes: 1024,

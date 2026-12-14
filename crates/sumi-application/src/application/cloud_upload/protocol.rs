@@ -367,9 +367,23 @@ async fn execute(
     }
 
     set_stage(Step::Uploading)?;
+    #[cfg(test)]
+    let validate_dns = !endpoints.fixture;
+    #[cfg(not(test))]
+    let validate_dns = true;
+    if validate_dns {
+        crate::http_policy::validate_public_destination(&endpoints.lbs)
+            .await
+            .map_err(AppError::Upstream)?;
+    }
     let base = fetch_upload_host(client, cancel, &endpoints.lbs).await?;
     endpoints.validate_body_host(&base)?;
     let upload_url = upload_url(&base, object_key)?;
+    if validate_dns {
+        crate::http_policy::validate_public_destination(&upload_url)
+            .await
+            .map_err(AppError::Upstream)?;
+    }
     send_file(
         client,
         cancel,

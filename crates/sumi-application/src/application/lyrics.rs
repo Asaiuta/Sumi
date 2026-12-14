@@ -5,6 +5,7 @@ pub(crate) const MAX_LYRIC_INPUT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_LYRIC_AGENTS: u8 = 8;
 
 mod budget;
+pub(crate) mod krc;
 mod parsers;
 use budget::Budget;
 pub(crate) mod ttml;
@@ -19,6 +20,7 @@ use parsers::{
 pub enum OnlineLyricFormat {
     Yrc,
     Qrc,
+    Krc,
     Ttml,
     Lys,
     Eslrc,
@@ -26,9 +28,10 @@ pub enum OnlineLyricFormat {
 }
 
 impl OnlineLyricFormat {
-    pub const DEFAULT_ORDER: [Self; 6] = [
+    pub const DEFAULT_ORDER: [Self; 7] = [
         Self::Yrc,
         Self::Qrc,
+        Self::Krc,
         Self::Ttml,
         Self::Lys,
         Self::Eslrc,
@@ -67,6 +70,7 @@ pub enum LyricFormat {
     Unknown,
     Yrc,
     Qrc,
+    Krc,
     Ttml,
     Lys,
     Eslrc,
@@ -81,6 +85,7 @@ impl LyricFormat {
         match extension {
             "yrc" => Self::Yrc,
             "qrc" => Self::Qrc,
+            "krc" => Self::Krc,
             "ttml" => Self::Ttml,
             "lys" => Self::Lys,
             "eslrc" => Self::Eslrc,
@@ -96,6 +101,7 @@ impl LyricFormat {
         Some(match self {
             Self::Yrc => OnlineLyricFormat::Yrc,
             Self::Qrc => OnlineLyricFormat::Qrc,
+            Self::Krc => OnlineLyricFormat::Krc,
             Self::Ttml => OnlineLyricFormat::Ttml,
             Self::Lys => OnlineLyricFormat::Lys,
             Self::Eslrc => OnlineLyricFormat::Eslrc,
@@ -108,6 +114,7 @@ impl LyricFormat {
         match self {
             Self::Yrc => "YRC",
             Self::Qrc => "QRC",
+            Self::Krc => "KRC",
             Self::Ttml => "TTML",
             Self::Lys => "LYS",
             Self::Eslrc => "ESLRC",
@@ -125,6 +132,7 @@ impl From<OnlineLyricFormat> for LyricFormat {
         match format {
             OnlineLyricFormat::Yrc => Self::Yrc,
             OnlineLyricFormat::Qrc => Self::Qrc,
+            OnlineLyricFormat::Krc => Self::Krc,
             OnlineLyricFormat::Ttml => Self::Ttml,
             OnlineLyricFormat::Lys => Self::Lys,
             OnlineLyricFormat::Eslrc => Self::Eslrc,
@@ -243,7 +251,8 @@ pub(crate) fn read_lyric_payload(
     let mut budget = Budget::default();
     // Account all payload tracks together before parsing or copying any text.
     for key in [
-        "tlyric", "romalrc", "ytlrc", "yromalrc", "yrc", "klyric", "ttml", "lys", "eslrc", "lrc",
+        "tlyric", "romalrc", "ytlrc", "yromalrc", "yrc", "klyric", "krc", "ttml", "lys", "eslrc",
+        "lrc",
     ] {
         if let Some(text) = read_payload_lyric(body, key) {
             budget.input(text.len())?;
@@ -267,6 +276,7 @@ pub(crate) fn read_lyric_payload(
         let parsed = match format {
             OnlineLyricFormat::Yrc => parse_yrc_lyric_text(text, &mut budget)?,
             OnlineLyricFormat::Qrc => parse_qrc_lyric_text(text, &mut budget)?,
+            OnlineLyricFormat::Krc => krc::parse(text, &mut budget)?,
             OnlineLyricFormat::Ttml => match ttml::parse(text, &mut budget) {
                 Ok(lines) => lines,
                 Err(ttml::ParseError::Invalid(error)) => {
@@ -287,7 +297,8 @@ pub(crate) fn read_lyric_payload(
             .first()
             .and_then(|line| line.words.as_ref())
             .is_some();
-        let mut merged = merge_translated_lyric_lines(parsed, &translated_lines, &mut budget)?;
+        let mut merged = parsed;
+        merge_translated_lyric_lines(&mut merged, &translated_lines, &mut budget)?;
         if has_words {
             merged = merge_extra_lyric_lines(
                 merged,
@@ -329,6 +340,7 @@ fn payload_text_for_format(body: &JsonValue, format: OnlineLyricFormat) -> Optio
     let key = match format {
         OnlineLyricFormat::Yrc => "yrc",
         OnlineLyricFormat::Qrc => "klyric",
+        OnlineLyricFormat::Krc => "krc",
         OnlineLyricFormat::Ttml => "ttml",
         OnlineLyricFormat::Lys => "lys",
         OnlineLyricFormat::Eslrc => "eslrc",
@@ -347,6 +359,7 @@ fn parse_source(lyric: &str, source: &str, budget: &mut Budget) -> Result<Vec<Ly
         "ttml" => ttml::parse(lyric, budget).map_err(String::from),
         "yrc" => parse_yrc_lyric_text(lyric, budget),
         "qrc" | "klyric" => parse_qrc_lyric_text(lyric, budget),
+        "krc" => krc::parse(lyric, budget),
         "lys" => parse_lys_lyric_text(lyric, budget),
         "eslrc" => parse_eslrc_lyric_text(lyric, budget),
         "srt" => parse_srt_lyric_text(lyric, budget),
@@ -391,25 +404,41 @@ fn read_payload_lyric<'a>(body: &'a JsonValue, key: &str) -> Option<&'a str> {
         .or_else(|| value.get("lyric").and_then(JsonValue::as_str))
 }
 
+/// Keep a valid primary LRC even when the optional provider translation exceeds
+/// the remaining shared parser budget. Never publish a partially merged track.
+pub(crate) fn read_translated_lrc(
+    main: &str,
+    translation: Option<&str>,
+) -> Result<Vec<LyricLine>, String> {
+    let mut budget = Budget::default();
+    let mut lines = parse_source(main, "lrc", &mut budget)?;
+    if let Some(text) = translation.filter(|_| !lines.is_empty()) {
+        let result = parse_source(text, "lrc", &mut budget)
+            .and_then(|extra| merge_translated_lyric_lines(&mut lines, &extra, &mut budget));
+        if result.is_err() {
+            for line in &mut lines {
+                line.translated = None;
+            }
+        }
+    }
+    Ok(lines)
+}
+
 fn merge_translated_lyric_lines(
-    base_lines: Vec<LyricLine>,
+    base_lines: &mut [LyricLine],
     translated_lines: &[LyricLine],
     budget: &mut Budget,
-) -> Result<Vec<LyricLine>, String> {
-    if base_lines.is_empty() || translated_lines.is_empty() {
-        return Ok(base_lines);
+) -> Result<(), String> {
+    if translated_lines.is_empty() {
+        return Ok(());
     }
-
-    base_lines
-        .into_iter()
-        .map(|mut line| {
-            if let Some(nearest) = nearest_line(&line, translated_lines, 1.2) {
-                budget.text(nearest.text.len())?;
-                line.translated = Some(nearest.text.clone());
-            }
-            Ok(line)
-        })
-        .collect()
+    for line in base_lines {
+        if let Some(nearest) = nearest_line(line, translated_lines, 1.2) {
+            budget.text(nearest.text.len())?;
+            line.translated = Some(nearest.text.clone());
+        }
+    }
+    Ok(())
 }
 
 enum ExtraLyricKind {
@@ -485,6 +514,7 @@ mod tests {
                 OnlineLyricFormat::Lrc,
                 OnlineLyricFormat::Yrc,
                 OnlineLyricFormat::Qrc,
+                OnlineLyricFormat::Krc,
                 OnlineLyricFormat::Ttml,
                 OnlineLyricFormat::Lys,
                 OnlineLyricFormat::Eslrc,
@@ -730,6 +760,7 @@ mod budget_tests {
             ),
             ("yrc", "[1000,1000](1000,500,0)one(1500,500,0)two"),
             ("qrc", "[1000,1000]one(1000,500)two(1500,500)"),
+            ("krc", "[1000,1000]<0,500,0>one<500,500,0>two"),
             ("lys", "[0]one(1000,500)two(1500,500)"),
             ("eslrc", "[00:01]one[00:02]two[00:03]"),
             (
@@ -750,6 +781,17 @@ mod budget_tests {
     }
 
     #[test]
+    fn optional_translation_never_leaves_partial_lines_on_budget_failure() {
+        let main = "[00:01][00:01.1][00:01.2][00:01.3][00:01.4]x";
+        let original = read_translated_lrc(main, None).unwrap();
+        assert_eq!(original.len(), 5);
+        let large = format!("[00:01]{}", "x".repeat(1_500_000));
+        for extra in ["[title:missing]", large.as_str()] {
+            assert_eq!(read_translated_lrc(main, Some(extra)).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn provider_translation_fanout_shares_the_same_text_budget() {
         let mut budget = Budget::new(Limits {
             input: 128,
@@ -757,10 +799,10 @@ mod budget_tests {
             text: 12,
             words: 8,
         });
-        let lines =
+        let mut lines =
             parsers::parse_timed_lyric_text("[00:01][00:01.1][00:01.2]x", &mut budget).unwrap();
         let translation = parsers::parse_timed_lyric_text("[00:01]long", &mut budget).unwrap();
-        assert!(merge_translated_lyric_lines(lines, &translation, &mut budget).is_err());
+        assert!(merge_translated_lyric_lines(&mut lines, &translation, &mut budget).is_err());
     }
 
     #[test]

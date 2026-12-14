@@ -11,7 +11,14 @@ mod cleanup;
 mod metadata_probe_failures;
 pub(super) use cleanup::{LibraryCleanupTarget, cleanup_media_targets_tx};
 pub(crate) use metadata_probe_failures::LocalMetadataProbeFailure;
-use metadata_probe_failures::{clear_probe_seen_on, prune_unseen_probe_failures_on};
+use metadata_probe_failures::{
+    clear_probe_seen_on, prune_unseen_probe_failures_on, visit_local_metadata_probe_failures_on,
+};
+pub(crate) enum LocalLibraryScanState {
+    Media(String, LibraryScanSnapshotRecord),
+    Failure(LocalMetadataProbeFailure),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryRootDeleteError {
     #[error("Library root cannot be deleted while a scan is in progress")]
@@ -133,6 +140,75 @@ pub(super) fn reindex_local_playlist_items_in_conn(
     Ok(())
 }
 
+fn visit_library_scan_snapshot_on(
+    conn: &Connection,
+    root_id: i64,
+    mut visit: impl FnMut(String, LibraryScanSnapshotRecord),
+) -> DbResult<()> {
+    let mut stmt = conn
+        .prepare(
+            r#"
+            SELECT media_items.media_id, media_items.source_path, media_items.mtime,
+                   media_items.size_bytes,
+                   (
+                       SELECT file_path FROM cover_art_cache
+                       WHERE cover_art_cache.media_id = media_items.media_id
+                         AND file_path IS NOT NULL
+                       ORDER BY created_at DESC, cover_art_id DESC
+                       LIMIT 1
+                   ) AS cover_file_path
+            FROM library_root_memberships
+            JOIN media_items ON media_items.media_id = library_root_memberships.media_id
+            JOIN library_roots ON library_roots.root_id = library_root_memberships.root_id
+            WHERE library_root_memberships.root_id = ?1
+              AND NOT EXISTS (
+                  SELECT 1 FROM cue_tracks
+                  WHERE cue_tracks.media_id = media_items.media_id
+              )
+              AND (
+                  (library_roots.source_kind = ?2 AND media_items.source_kind = 'local')
+                  OR (
+                      library_roots.source_kind = ?3
+                      AND media_items.source_kind = 'remote'
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM online_track_sources
+                          WHERE online_track_sources.media_id = media_items.media_id
+                      )
+                  )
+              )
+            "#,
+        )
+        .map_err(|error| DbError::sqlite("prepare root scan snapshot query", error))?;
+    let rows = stmt
+        .query_map(
+            params![
+                root_id,
+                LibraryRootSourceKind::Local.as_db_str(),
+                LibraryRootSourceKind::WebDav.as_db_str(),
+            ],
+            |row| {
+                let size = row.get::<_, Option<i64>>(3)?;
+                Ok((
+                    row.get::<_, String>(1)?,
+                    LibraryScanSnapshotRecord {
+                        media_id: row.get(0)?,
+                        mtime: row.get(2)?,
+                        size_bytes: size.map(|value| value as u64),
+                        cover_file_path: row.get(4)?,
+                    },
+                ))
+            },
+        )
+        .map_err(|error| DbError::sqlite("query root scan snapshot", error))?;
+    for row in rows {
+        let (source_path, record) =
+            row.map_err(|error| DbError::sqlite("decode root scan snapshot", error))?;
+        visit(source_path, record);
+    }
+    Ok(())
+}
+
 impl AppDatabase {
     pub fn begin_library_scan_seen_set(&self, scan_task_id: u64) -> DbResult<()> {
         let conn = self.connection("starting a library scan")?;
@@ -192,64 +268,26 @@ impl AppDatabase {
         root_id: i64,
     ) -> DbResult<HashMap<String, LibraryScanSnapshotRecord>> {
         let conn = self.read_snapshot("loading the library scan snapshot")?;
-        let mut stmt = conn
-            .prepare(
-                r#"
-                SELECT media_items.media_id, media_items.source_path, media_items.mtime,
-                       media_items.size_bytes,
-                       (
-                           SELECT file_path FROM cover_art_cache
-                           WHERE cover_art_cache.media_id = media_items.media_id
-                             AND file_path IS NOT NULL
-                           ORDER BY created_at DESC, cover_art_id DESC
-                           LIMIT 1
-                       ) AS cover_file_path
-                FROM library_root_memberships
-                JOIN media_items ON media_items.media_id = library_root_memberships.media_id
-                JOIN library_roots ON library_roots.root_id = library_root_memberships.root_id
-                WHERE library_root_memberships.root_id = ?1
-                  AND NOT EXISTS (
-                      SELECT 1 FROM cue_tracks
-                      WHERE cue_tracks.media_id = media_items.media_id
-                  )
-                  AND (
-                      (library_roots.source_kind = ?2 AND media_items.source_kind = 'local')
-                      OR (
-                          library_roots.source_kind = ?3
-                          AND media_items.source_kind = 'remote'
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM online_track_sources
-                              WHERE online_track_sources.media_id = media_items.media_id
-                          )
-                      )
-                  )
-                "#,
-            )
-            .map_err(|error| DbError::sqlite("prepare root scan snapshot query", error))?;
-        let rows = stmt
-            .query_map(
-                params![
-                    root_id,
-                    LibraryRootSourceKind::Local.as_db_str(),
-                    LibraryRootSourceKind::WebDav.as_db_str(),
-                ],
-                |row| {
-                    let size = row.get::<_, Option<i64>>(3)?;
-                    Ok((
-                        row.get::<_, String>(1)?,
-                        LibraryScanSnapshotRecord {
-                            media_id: row.get(0)?,
-                            mtime: row.get(2)?,
-                            size_bytes: size.map(|value| value as u64),
-                            cover_file_path: row.get(4)?,
-                        },
-                    ))
-                },
-            )
-            .map_err(|error| DbError::sqlite("query root scan snapshot", error))?;
-        rows.collect::<Result<HashMap<_, _>, _>>()
-            .map_err(|error| DbError::sqlite("decode root scan snapshot", error))
+        let mut snapshot = HashMap::new();
+        visit_library_scan_snapshot_on(&conn, root_id, |path, record| {
+            snapshot.insert(path, record);
+        })?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn visit_local_library_scan_state(
+        &self,
+        root_id: i64,
+        mut visit: impl FnMut(LocalLibraryScanState),
+    ) -> DbResult<()> {
+        let conn = self.read_snapshot("loading local library scan state")?;
+        visit_library_scan_snapshot_on(&conn, root_id, |source_path, record| {
+            visit(LocalLibraryScanState::Media(source_path, record));
+        })?;
+        visit_local_metadata_probe_failures_on(&conn, root_id, |failure| {
+            visit(LocalLibraryScanState::Failure(failure));
+        })?;
+        Ok(())
     }
 
     pub fn finalize_library_root_scan(

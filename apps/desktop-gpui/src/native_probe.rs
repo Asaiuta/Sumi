@@ -701,7 +701,7 @@ fn visual(
                 .desktop_lyric
                 .enabled;
             if enabled != open {
-                crate::external_lyrics::toggle_desktop(cx);
+                cx.defer(crate::external_lyrics::toggle_desktop);
             }
         }
         VisualAction::DynamicIsland {
@@ -731,7 +731,7 @@ fn visual(
                     p.dynamic_island.show_translation = show_translation;
                 }
             });
-            crate::external_lyrics::sync(cx);
+            cx.defer(crate::external_lyrics::sync);
         }
         VisualAction::TaskbarLyrics {
             open,

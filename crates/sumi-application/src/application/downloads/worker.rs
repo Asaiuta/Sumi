@@ -1,7 +1,7 @@
 use super::{
     DownloadJob, MAX_FILE_BYTES, StopIntent,
     completion::complete_publication,
-    files, source,
+    files, network, source,
     transfer::{self, Meter, Resume},
 };
 use crate::{
@@ -236,14 +236,26 @@ async fn run(
         meter.update(bytes, bytes);
         extension = ext;
     } else {
-        let client = super::network::client().map_err(AppError::Failed)?;
+        let client = state.network.clients.load_full().download.clone();
+        let provider_client = state.network.clients.load_full().provider.clone();
         let mut resume = Resume {
             validator: job.validator.clone(),
         };
         let mut url_refreshed = false;
         let received = loop {
-            let source =
-                source::resolve(state.online.ncm_client.clone(), job, cookie, cancel).await?;
+            let source = source::resolve(
+                state.online.ncm_client.clone(),
+                &provider_client,
+                job,
+                cookie,
+                cancel,
+            )
+            .await?;
+            let source_url = reqwest::Url::parse(&source.url)
+                .map_err(|_| AppError::Upstream("Invalid download URL".into()))?;
+            network::validate_destination(&source_url)
+                .await
+                .map_err(AppError::Upstream)?;
             if job.actual_quality.is_some_and(|q| q != source.quality) {
                 resume.validator = None;
             }

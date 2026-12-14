@@ -5,6 +5,7 @@ use super::library_scheduler::ScanIntent;
 use crate::application::{AppError, state::AppState};
 use crossbeam::channel::{Receiver, SendTimeoutError, Sender, bounded};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc,
@@ -133,20 +134,9 @@ pub(super) fn scan_local_library(
             ))
         })?;
 
-    let snapshot = data
-        .app_db
-        .load_library_scan_snapshot(root_id)
-        .map_err(|e| {
-            AppError::Failed(format!("Failed to load local library scan snapshot: {}", e))
-        })?;
-    let probe_failures = data
-        .app_db
-        .load_local_metadata_probe_failures(root_id)
-        .map_err(|error| {
-            AppError::Failed(format!(
-                "Failed to load local metadata retry state: {error}"
-            ))
-        })?;
+    let snapshot = load_probe_snapshot(&data.app_db, root_id).map_err(|error| {
+        AppError::Failed(format!("Failed to load local library scan state: {error}"))
+    })?;
     let scanned_count = Arc::new(AtomicU64::new(0));
     let worker_count = data.library_scans.max_workers();
     let cover_max_bytes = data.library_scans.cover_max_bytes().max(1);
@@ -162,9 +152,10 @@ pub(super) fn scan_local_library(
         root_id,
         cancel_token.clone(),
     );
+    let has_media_snapshot = snapshot.values().any(|entry| entry.media.is_some());
     let probe = Arc::new(probe::ProbeContext {
         snapshot,
-        probe_failures,
+        has_media_snapshot,
         intent,
         covers: probe::CoverPolicy {
             max_bytes: cover_max_bytes,
@@ -238,6 +229,28 @@ pub(super) fn scan_local_library(
         final_scanned,
     )?;
     Ok(())
+}
+
+fn load_probe_snapshot(
+    database: &crate::app_database::AppDatabase,
+    root_id: i64,
+) -> Result<HashMap<String, probe::ProbeSnapshotEntry>, crate::app_database::DbError> {
+    let mut snapshot = HashMap::<String, probe::ProbeSnapshotEntry>::new();
+    database.visit_local_library_scan_state(root_id, |record| match record {
+        crate::app_database::LocalLibraryScanState::Media(source_path, media) => {
+            snapshot.entry(source_path).or_default().media = Some(media);
+        }
+        crate::app_database::LocalLibraryScanState::Failure(failure) => {
+            snapshot.entry(failure.source_path).or_default().failure =
+                Some(probe::PreviousFailureState {
+                    mtime: failure.mtime,
+                    size_bytes: failure.size_bytes,
+                    attempts: failure.attempts,
+                    retry_after_epoch_secs: failure.retry_after_epoch_secs,
+                });
+        }
+    })?;
+    Ok(snapshot)
 }
 
 fn scan_local_cue_sheets(

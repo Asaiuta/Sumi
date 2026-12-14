@@ -120,7 +120,7 @@ mod tests {
 
     fn catalog(tracks: Vec<crate::local_catalog::Track>) -> Catalog {
         let mut library = crate::local_catalog::empty_library();
-        library.tracks = tracks;
+        library.tracks = tracks.into();
         Catalog {
             collections: Arc::new(crate::local_catalog::Collections::build(&library)),
             library: Arc::new(library),

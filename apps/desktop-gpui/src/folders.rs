@@ -183,7 +183,7 @@ impl Folders {
             .collect();
         let mut counts = HashMap::<&str, usize>::new();
         let mut folder_order = Vec::new();
-        for track in &library.tracks {
+        for track in library.tracks.iter() {
             let count = counts.entry(&track.folder_key).or_default();
             if *count == 0 {
                 folder_order.push(track.folder_key.as_str());

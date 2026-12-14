@@ -583,6 +583,7 @@ impl SettingsView {
                 )],
                 cx,
             ),
+            #[cfg(not(windows))]
             unavailable::section("settings.group_extra_shortcuts", self, cx),
         ]
     }

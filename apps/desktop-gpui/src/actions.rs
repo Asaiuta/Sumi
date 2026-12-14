@@ -137,8 +137,8 @@ pub fn dispatch(action: Action, cx: &mut App) {
             crate::external_lyrics::toggle_island(cx);
             return;
         }
-        #[cfg(windows)]
         if *shortcut == shortcuts::Action::TaskbarLyrics {
+            #[cfg(windows)]
             crate::external_lyrics::toggle_taskbar(cx);
             return;
         }

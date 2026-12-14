@@ -206,6 +206,7 @@ pub fn prepare_with_options(
                 | sumi_application::application::assets::LyricFormat::Eslrc
                 | sumi_application::application::assets::LyricFormat::Yrc
                 | sumi_application::application::assets::LyricFormat::Qrc
+                | sumi_application::application::assets::LyricFormat::Krc
                 | sumi_application::application::assets::LyricFormat::Lys
         )
     {

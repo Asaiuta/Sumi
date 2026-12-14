@@ -92,18 +92,13 @@ pub(crate) fn release_url(version: &Version) -> String {
     format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")
 }
 
-pub(crate) fn check(channel: Channel) -> Result<Status> {
+pub(crate) fn check(channel: Channel, client: reqwest::blocking::Client) -> Result<Status> {
     let current = if RELEASE_VERSION.is_empty() {
         None
     } else {
         Some(Version::parse(RELEASE_VERSION).context("invalid built-in Sumi version")?)
     };
     let deadline = Instant::now() + Duration::from_secs(12);
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("Sumi/", env!("CARGO_PKG_VERSION")))
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
     let mut releases = Vec::new();
     for page in 1..=MAX_PAGES {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -112,6 +107,10 @@ pub(crate) fn check(channel: Channel) -> Result<Status> {
             .get(format!(
                 "https://api.github.com/repos/{REPOSITORY}/releases?per_page={PAGE_SIZE}&page={page}"
             ))
+            .header(
+                reqwest::header::USER_AGENT,
+                concat!("Sumi/", env!("CARGO_PKG_VERSION")),
+            )
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .timeout(remaining)
             .send()?

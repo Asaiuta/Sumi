@@ -136,6 +136,7 @@ enum PreparedLyrics {
         key: OnlineLyricKey,
         fallback: Option<CurrentLyrics>,
         baseline_format: Option<OnlineLyricFormat>,
+        cache_epoch: u64,
     },
 }
 
@@ -208,6 +209,7 @@ fn lyric_format_name(format: OnlineLyricFormat) -> &'static str {
     match format {
         OnlineLyricFormat::Yrc => "yrc",
         OnlineLyricFormat::Qrc => "qrc",
+        OnlineLyricFormat::Krc => "krc",
         OnlineLyricFormat::Ttml => "ttml",
         OnlineLyricFormat::Lys => "lys",
         OnlineLyricFormat::Eslrc => "eslrc",
@@ -355,21 +357,27 @@ fn prepare(
         return Ok(PreparedLyrics::Ready(baseline.unwrap_or_default()));
     };
     cancel.check()?;
-    if baseline.is_none() {
-        match cache::read(&state.runtime_paths.cache_dir, &key, selection) {
-            Some(cache::CacheHit::Lyrics(value)) => return Ok(PreparedLyrics::Ready(value)),
-            Some(cache::CacheHit::MatchedId(id)) => {
-                if let OnlineLyricKey::Metadata { matched_id, .. } = &mut key {
-                    *matched_id = Some(id);
+    let cache_epoch = {
+        let guard = state.player_shared.cache_writes.read();
+        let epoch = *guard;
+        if baseline.is_none() {
+            match cache::read(&state.runtime_paths.cache_dir, &key, selection) {
+                Some(cache::CacheHit::Lyrics(value)) => return Ok(PreparedLyrics::Ready(value)),
+                Some(cache::CacheHit::MatchedId(id)) => {
+                    if let OnlineLyricKey::Metadata { matched_id, .. } = &mut key {
+                        *matched_id = Some(id);
+                    }
                 }
+                None => {}
             }
-            None => {}
         }
-    }
+        epoch
+    };
     Ok(PreparedLyrics::Online {
         key,
         fallback: baseline,
         baseline_format,
+        cache_epoch,
     })
 }
 
@@ -506,13 +514,13 @@ pub(super) fn current_lyrics(
     control: LyricsRequestControl,
 ) -> Result<Ticket<CurrentLyrics>, AppError> {
     let provider = services.clone();
-    resolve_with(
+    resolve_with_epoch(
         services,
         input,
         control,
         true,
-        move |key, selection, baseline, cancel| {
-            multi::fetch(provider, key, selection, baseline, cancel)
+        move |key, selection, baseline, cache_epoch, cancel| {
+            multi::fetch(provider, key, selection, baseline, cache_epoch, cancel)
         },
     )
 }
@@ -520,7 +528,7 @@ pub(super) fn current_lyrics(
 pub(super) fn current_local_lyrics(
     services: &AppServices,
 ) -> Result<Ticket<CurrentLyrics>, AppError> {
-    resolve_with(
+    resolve_with_epoch(
         services,
         CurrentLyricsRequest {
             song_id: None,
@@ -529,10 +537,11 @@ pub(super) fn current_local_lyrics(
         },
         LyricsRequestControl::default(),
         false,
-        |_, _, _, _| async { Ok(FetchedLyrics::default()) },
+        |_, _, _, _, _| async { Ok(FetchedLyrics::default()) },
     )
 }
 
+#[cfg(test)]
 fn resolve_with<F, Fut, Output>(
     services: &AppServices,
     input: CurrentLyricsRequest,
@@ -542,6 +551,29 @@ fn resolve_with<F, Fut, Output>(
 ) -> Result<Ticket<CurrentLyrics>, AppError>
 where
     F: FnOnce(OnlineLyricKey, OnlineSelection, Option<CurrentLyrics>, Cancellation) -> Fut
+        + Send
+        + 'static,
+    Fut: Future<Output = Result<Output, AppError>> + Send + 'static,
+    Output: Into<FetchedLyrics> + Send + 'static,
+{
+    resolve_with_epoch(
+        services,
+        input,
+        control,
+        allow_online,
+        move |key, selection, baseline, _, cancel| fetch(key, selection, baseline, cancel),
+    )
+}
+
+fn resolve_with_epoch<F, Fut, Output>(
+    services: &AppServices,
+    input: CurrentLyricsRequest,
+    control: LyricsRequestControl,
+    allow_online: bool,
+    fetch: F,
+) -> Result<Ticket<CurrentLyrics>, AppError>
+where
+    F: FnOnce(OnlineLyricKey, OnlineSelection, Option<CurrentLyrics>, u64, Cancellation) -> Fut
         + Send
         + 'static,
     Fut: Future<Output = Result<Output, AppError>> + Send + 'static,
@@ -626,6 +658,7 @@ where
                     key,
                     fallback,
                     baseline_format,
+                    cache_epoch,
                 } => {
                     fallback_on_conflict = fallback.clone();
                     if let Some(baseline) = &fallback {
@@ -641,7 +674,6 @@ where
                         _ => "ncm",
                     };
                     let fetch_cancel = control.fetch_cancellation();
-                    let cache_epoch = *owned.player_shared.cache_writes.read();
                     let fetched = tokio::select! {
                         biased;
                         _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
@@ -653,6 +685,7 @@ where
                             key.clone(),
                             selection.clone(),
                             fallback.clone(),
+                            cache_epoch,
                             fetch_cancel.clone(),
                         ) => result.map(Into::into),
                     };

@@ -1,7 +1,13 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(in crate::application) const LOCAL_SCAN_EMBEDDED_COVER_FILE_CACHE_MIN_BYTES: usize = 64 * 1024;
+const COVER_NAMES: &[&str] = &["cover", "folder", "front", "album"];
+const COVER_EXTENSIONS: &[(&str, &str)] = &[
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("png", "image/png"),
+    ("webp", "image/webp"),
+];
 
 pub(in crate::application) struct LocalCoverArtFile {
     pub(in crate::application) path: String,
@@ -16,77 +22,67 @@ struct ExternalCoverFile {
 }
 
 fn external_cover_file_for_media(path: &Path, max_bytes: u64) -> Option<ExternalCoverFile> {
-    const COVER_NAMES: &[&str] = &["cover", "folder", "front", "album"];
-    const COVER_EXTENSIONS: &[(&str, &str)] = &[
-        ("jpg", "image/jpeg"),
-        ("jpeg", "image/jpeg"),
-        ("png", "image/png"),
-        ("webp", "image/webp"),
-    ];
-
     let dir = path.parent()?;
     let stem = path.file_stem().and_then(|value| value.to_str());
-    let mut candidates = Vec::new();
-    let mut seen_candidates = HashSet::new();
+    let mut stem_candidates = Vec::with_capacity(COVER_EXTENSIONS.len());
     if let Some(stem) = stem {
         for (ext, _) in COVER_EXTENSIONS {
             let candidate = dir.join(format!("{}.{}", stem, ext));
-            if seen_candidates.insert(candidate.clone()) {
-                candidates.push(candidate);
+            if let Some(cover) = external_cover_file_for_candidate(&candidate, max_bytes) {
+                return Some(cover);
             }
+            stem_candidates.push(candidate);
         }
     }
     for name in COVER_NAMES {
         for (ext, _) in COVER_EXTENSIONS {
             let candidate = dir.join(format!("{}.{}", name, ext));
-            if seen_candidates.insert(candidate.clone()) {
-                candidates.push(candidate);
-            }
-        }
-    }
-
-    for candidate in candidates {
-        if !candidate.is_file() {
-            continue;
-        }
-        let byte_len = match std::fs::metadata(&candidate) {
-            Ok(metadata) if metadata.len() > max_bytes => {
-                log::warn!(
-                    "Skipping external cover '{}' because it is {} bytes (limit: {} bytes)",
-                    candidate.display(),
-                    metadata.len(),
-                    max_bytes
-                );
+            if stem_candidates.contains(&candidate) {
                 continue;
             }
-            Ok(metadata) => metadata.len(),
-            Err(e) => {
-                log::warn!(
-                    "Failed to read external cover metadata '{}': {}",
-                    candidate.display(),
-                    e
-                );
-                continue;
+            if let Some(cover) = external_cover_file_for_candidate(&candidate, max_bytes) {
+                return Some(cover);
             }
-        };
-        let ext = candidate
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let mime = COVER_EXTENSIONS
-            .iter()
-            .find(|(candidate_ext, _)| *candidate_ext == ext)
-            .map(|(_, mime)| (*mime).to_string())
-            .unwrap_or_else(|| "application/octet-stream".to_string());
-        return Some(ExternalCoverFile {
-            path: candidate,
-            mime_type: mime,
-            byte_len,
-        });
+        }
     }
 
     None
+}
+
+fn external_cover_file_for_candidate(
+    candidate: &Path,
+    max_bytes: u64,
+) -> Option<ExternalCoverFile> {
+    let metadata = std::fs::metadata(candidate).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let byte_len = metadata.len();
+    if byte_len > max_bytes {
+        log::warn!(
+            "Skipping external cover '{}' because it is {} bytes (limit: {} bytes)",
+            candidate.display(),
+            byte_len,
+            max_bytes
+        );
+        return None;
+    }
+
+    let ext = candidate
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = COVER_EXTENSIONS
+        .iter()
+        .find(|(candidate_ext, _)| *candidate_ext == ext)
+        .map(|(_, mime)| (*mime).to_string())
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+    Some(ExternalCoverFile {
+        path: candidate.to_path_buf(),
+        mime_type: mime,
+        byte_len,
+    })
 }
 
 fn external_cover_for_media(path: &Path, max_bytes: u64) -> Option<(Vec<u8>, String)> {
@@ -243,6 +239,22 @@ mod tests {
         );
 
         let _ = fs::remove_file(cover_path);
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn stem_sidecar_keeps_priority_over_shared_cover_name() {
+        let temp_dir = unique_temp_dir("cover_priority");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let track_path = temp_dir.join("song.flac");
+        fs::write(temp_dir.join("song.png"), [1_u8, 2]).unwrap();
+        fs::write(temp_dir.join("cover.jpg"), [3_u8, 4]).unwrap();
+
+        assert_eq!(
+            external_cover_for_media(&track_path, 1024),
+            Some((vec![1_u8, 2], "image/png".to_string()))
+        );
+
         let _ = fs::remove_dir_all(temp_dir);
     }
 

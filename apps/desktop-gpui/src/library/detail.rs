@@ -39,11 +39,9 @@ impl LibraryView {
             title,
             artist,
             image: collection.and_then(|item| {
-                if artist {
-                    self.client.covers.get_artist(&item.cover_id, 160., window)
-                } else {
-                    self.client.covers.get(&item.cover_id, 160., window)
-                }
+                self.client
+                    .covers
+                    .get_for(&item.cover_id, artist, 160., window)
             }),
             collapsed: self.detail_collapsed,
             description: (!artist).then(|| {

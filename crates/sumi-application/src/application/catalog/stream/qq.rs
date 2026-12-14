@@ -17,25 +17,16 @@ pub(crate) async fn resolve(
     metadata: Option<ProviderTrackMetadata>,
     requested_level: Option<QualityPreference>,
 ) -> Result<ResolvedCatalogStream, AppError> {
-    let metadata = match metadata {
-        Some(ProviderTrackMetadata::Qq {
-            numeric_song_id,
-            media_mid,
-        }) => ProviderTrackMetadata::Qq {
-            numeric_song_id,
-            media_mid,
-        },
+    let media_mid = match metadata {
+        Some(ProviderTrackMetadata::Qq { media_mid, .. }) => media_mid,
         Some(_) => {
             return Err(AppError::InvalidInput(
                 "QQ stream metadata does not match the track identity".into(),
             ));
         }
-        None => ProviderTrackMetadata::Qq {
-            numeric_song_id: None,
-            media_mid: None,
-        },
+        None => None,
     };
-    let (url, quality) = resolve_qq(client, track_id, &metadata, requested_level).await?;
+    let (url, quality) = resolve_qq(client, track_id, media_mid, requested_level).await?;
     Ok(ResolvedCatalogStream {
         track_id,
         host: super::url_host(&url),
@@ -43,9 +34,8 @@ pub(crate) async fn resolve(
         quality,
     })
 }
-const QQ_STREAM_ENDPOINT: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 
-async fn fetch_qq_media_mid(client: &Client, mid: &str) -> Result<String, AppError> {
+async fn fetch_qq_media_mid(client: &Client, mid: &str) -> Result<Option<String>, AppError> {
     let body = json!({
         "comm": {
             "ct": 24,
@@ -66,7 +56,7 @@ async fn fetch_qq_media_mid(client: &Client, mid: &str) -> Result<String, AppErr
         .map_err(|error| AppError::Failed(format!("Encode QQ track detail request: {error}")))?;
     let signature = qq::sign(&bytes);
     let response = client
-        .post(QQ_STREAM_ENDPOINT)
+        .post(qq::NATIVE_ENDPOINT)
         .query(&[("sign", signature)])
         .header("Content-Type", "application/json")
         .header("Referer", "https://y.qq.com/")
@@ -77,13 +67,13 @@ async fn fetch_qq_media_mid(client: &Client, mid: &str) -> Result<String, AppErr
         .map_err(|error| AppError::Upstream(format!("QQ track detail request failed: {error}")))?;
     let payload: Value =
         crate::application::providers::http::decode_json(response, "QQ track detail").await?;
-    payload
-        .pointer("/req_0/data/track_info/file/media_mid")
-        .or_else(|| payload.pointer("/req_0/data/songinfo/data/track_info/file/media_mid"))
+    let data = qq::req_0_data(&payload, "track detail")?;
+    Ok(data
+        .pointer("/track_info/file/media_mid")
+        .or_else(|| data.pointer("/songinfo/data/track_info/file/media_mid"))
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| AppError::NotFound("QQ track detail has no media_mid".into()))
+        .map(str::to_owned))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +81,13 @@ pub(super) struct QqQualityCandidate {
     prefix: &'static str,
     extension: &'static str,
     quality: QqQuality,
+}
+
+impl QqQualityCandidate {
+    fn full_filename(self, mid: &str, media_mid: Option<&str>) -> String {
+        let media_mid = media_mid.unwrap_or(mid);
+        format!("{}{mid}{media_mid}{}", self.prefix, self.extension)
+    }
 }
 
 const QQ_QUALITY_CANDIDATES: [QqQualityCandidate; 5] = [
@@ -136,24 +133,10 @@ pub(super) fn qq_quality_candidates(
 pub(super) fn parse_qq_stream(
     payload: &Value,
     candidates: &[QqQualityCandidate],
-    file_base: &str,
+    mid: &str,
+    media_mid: Option<&str>,
 ) -> Result<(String, StreamQuality), AppError> {
-    let outer_code = payload
-        .get("code")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| AppError::Upstream("QQ stream response is missing its outer code".into()))?;
-    let request = payload
-        .get("req_0")
-        .ok_or_else(|| AppError::Upstream("QQ stream response is missing req_0".into()))?;
-    let request_code = request.get("code").and_then(Value::as_i64).ok_or_else(|| {
-        AppError::Upstream("QQ stream response is missing its request code".into())
-    })?;
-    if outer_code != 0 || request_code != 0 {
-        return Err(AppError::Upstream(format!(
-            "QQ stream provider returned codes {outer_code}/{request_code}"
-        )));
-    }
-    let data = request.get("data").unwrap_or(&Value::Null);
+    let data = qq::req_0_data(payload, "stream")?;
     let sip = data
         .get("sip")
         .and_then(Value::as_array)
@@ -167,12 +150,25 @@ pub(super) fn parse_qq_stream(
         .and_then(Value::as_array)
         .ok_or_else(|| AppError::Upstream("QQ stream response is missing midurlinfo".into()))?;
     for candidate in candidates {
-        let expected = format!("{}{}{}", candidate.prefix, file_base, candidate.extension);
+        let expected = candidate.full_filename(mid, media_mid);
         let Some(path) = items.iter().find_map(|item| {
-            (item.get("filename").and_then(Value::as_str) == Some(expected.as_str()))
-                .then(|| item.get("purl").and_then(Value::as_str))
-                .flatten()
-                .filter(|path| !path.is_empty())
+            if item.get("filename").and_then(Value::as_str) != Some(expected.as_str())
+                || item
+                    .get("songmid")
+                    .is_some_and(|id| id.as_str() != Some(mid))
+                || item
+                    .get("result")
+                    .is_some_and(|code| code.as_i64() != Some(0))
+                || item
+                    .get("preview")
+                    .is_some_and(|flag| flag.as_bool() != Some(false) && flag.as_u64() != Some(0))
+            {
+                return None;
+            }
+            // The echoed filename alone cannot rule out a preview or a different recording.
+            let path = item.get("purl")?.as_str()?;
+            let delivered = path.split(['?', '#']).next()?.rsplit('/').next()?;
+            (delivered == expected).then_some(path)
         }) else {
             continue;
         };
@@ -198,33 +194,21 @@ pub(super) fn parse_qq_stream(
 async fn resolve_qq(
     client: &Client,
     track_id: TrackId,
-    metadata: &ProviderTrackMetadata,
+    media_mid: Option<String>,
     requested_level: Option<QualityPreference>,
 ) -> Result<(String, StreamQuality), AppError> {
     let TrackId::Qq(mid_bytes) = track_id else {
         unreachable!("QQ resolver receives QQ identities")
     };
     let mid = std::str::from_utf8(&mid_bytes).expect("QQ track IDs are validated ASCII");
-    let known_media_mid = match metadata {
-        ProviderTrackMetadata::Qq { media_mid, .. } => media_mid
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
-        _ => unreachable!("metadata provider was validated"),
-    };
-    let media_mid = match known_media_mid {
-        Some(media_mid) => media_mid,
-        None => fetch_qq_media_mid(client, mid).await.unwrap_or_default(),
-    };
-    let file_base = if media_mid.is_empty() {
-        format!("{mid}{mid}")
-    } else {
-        media_mid.to_owned()
-    };
     let candidates = qq_quality_candidates(requested_level)?;
+    let media_mid = match media_mid.filter(|value| !value.is_empty()) {
+        Some(value) => Some(value),
+        None => fetch_qq_media_mid(client, mid).await?,
+    };
     let filenames = candidates
         .iter()
-        .map(|candidate| format!("{}{}{}", candidate.prefix, file_base, candidate.extension))
+        .map(|candidate| candidate.full_filename(mid, media_mid.as_deref()))
         .collect::<Vec<_>>();
     let song_mids = vec![mid; filenames.len()];
     let song_types = vec![0; filenames.len()];
@@ -256,7 +240,7 @@ async fn resolve_qq(
         }
     });
     let response = client
-        .post(QQ_STREAM_ENDPOINT)
+        .post(qq::NATIVE_ENDPOINT)
         .header("Content-Type", "application/json")
         .header("Referer", "https://y.qq.com/")
         .header("Origin", "https://y.qq.com")
@@ -266,7 +250,7 @@ async fn resolve_qq(
         .await
         .map_err(|error| AppError::Upstream(format!("QQ stream request failed: {error}")))?;
     let payload = crate::application::providers::http::decode_json(response, "QQ stream").await?;
-    parse_qq_stream(&payload, &candidates, &file_base)
+    parse_qq_stream(&payload, &candidates, mid, media_mid.as_deref())
 }
 
 #[cfg(test)]
@@ -277,25 +261,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn full_file_uses_song_and_media_ids_or_repeats_the_song_id() {
+        let candidates = qq_quality_candidates(Some(QualityPreference::Exhigh)).unwrap();
+        assert_eq!(
+            candidates[0].full_filename("001qvvgF38HVc4", Some("003AbCdE567FG8")),
+            "M800001qvvgF38HVc4003AbCdE567FG8.mp3"
+        );
+        assert_eq!(
+            candidates[0].full_filename("001qvvgF38HVc4", None),
+            "M800001qvvgF38HVc4001qvvgF38HVc4.mp3"
+        );
+    }
+
+    #[test]
     fn missing_qq_stream_status_codes_are_upstream_errors() {
-        let mut missing_outer = json!({
-            "req_0": {"code": 0, "data": {
-                "sip": ["https://isure.stream.qqmusic.qq.com/"],
-                "midurlinfo": [{"filename": "M800media.mp3", "purl": "song.mp3"}]
-            }}
-        });
-        let mut missing_request = json!({
+        let filename = "M800001qvvgF38HVc4001qvvgF38HVc4.mp3";
+        let valid = json!({
             "code": 0,
-            "req_0": {"data": {
-                "sip": ["https://isure.stream.qqmusic.qq.com/"],
-                "midurlinfo": [{"filename": "M800media.mp3", "purl": "song.mp3"}]
+            "req_0": {"code": 0, "data": {
+                "midurlinfo": [{"filename": filename, "purl": filename}]
             }}
         });
         let candidates = qq_quality_candidates(Some(QualityPreference::Exhigh)).unwrap();
-
-        for payload in [&mut missing_outer, &mut missing_request] {
+        assert!(parse_qq_stream(&valid, &candidates, "001qvvgF38HVc4", None).is_ok());
+        for pointer in ["", "/req_0"] {
+            let mut payload = valid.clone();
+            let envelope = payload
+                .pointer_mut(pointer)
+                .unwrap()
+                .as_object_mut()
+                .unwrap();
+            envelope.remove("code");
             assert!(matches!(
-                parse_qq_stream(payload, &candidates, "media"),
+                parse_qq_stream(&payload, &candidates, "001qvvgF38HVc4", None),
                 Err(AppError::Upstream(_))
             ));
         }

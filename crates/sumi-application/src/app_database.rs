@@ -20,7 +20,7 @@ mod library_media;
 mod library_memberships;
 pub use library_memberships::LibraryRootDeleteError;
 mod library_roots;
-pub(crate) use library_memberships::LocalMetadataProbeFailure;
+pub(crate) use library_memberships::{LocalLibraryScanState, LocalMetadataProbeFailure};
 mod listening;
 pub use listening::ListeningError;
 pub(crate) use listening::MIN_LISTENING_MS;

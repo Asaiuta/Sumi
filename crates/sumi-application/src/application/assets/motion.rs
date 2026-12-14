@@ -10,7 +10,7 @@ use crate::application::{
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::Ordering};
 
-mod apple;
+pub(crate) mod apple;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,13 +44,17 @@ impl AssetService {
         let cache = state.runtime_paths.cache_dir.join(MOTION_COVER_DIRECTORY);
         let epoch = state.online.motion_cache_epoch.load(Ordering::Acquire);
         let jobs = state.clone();
+        let clients = state.network.clients.load_full();
         state.online.jobs.spawn(async move {
             let resolve = async {
                 match source {
                     MotionCoverSource::Off => Ok(None),
-                    MotionCoverSource::Ncm => ncm(&services, track.id, &cancel).await,
+                    MotionCoverSource::Ncm => {
+                        ncm(&services, &clients.artwork, track.id, &cancel).await
+                    }
                     MotionCoverSource::AppleMusic => {
-                        apple::resolve(&track, &cache, &cancel, jobs, epoch).await
+                        apple::resolve(&track, &cache, &cancel, jobs, epoch, clients.motion.clone())
+                            .await
                     }
                     MotionCoverSource::AppleMusicFirst => {
                         if let Some(bytes) = apple::cached(&apple::cache_path(&track, &cache)).await {
@@ -59,14 +63,15 @@ impl AssetService {
                         let id = track.id;
                         let token = cancel.clone();
                         let owner = jobs.clone();
+                        let client = clients.motion.clone();
                         let pending = jobs.online.jobs.spawn(async move {
                             tokio::select! {
                                 biased;
                                 _ = token.cancelled() => Err(AppError::Cancelled),
-                                result = apple::resolve(&track, &cache, &token, owner, epoch) => result,
+                                result = apple::resolve(&track, &cache, &token, owner, epoch, client) => result,
                             }
                         })?;
-                        match ncm(&services, id, &cancel).await {
+                        match ncm(&services, &clients.artwork, id, &cancel).await {
                             Ok(Some(clip)) => Ok(Some(clip)),
                             _ => pending.result().await,
                         }
@@ -80,6 +85,7 @@ impl AssetService {
 
 async fn ncm(
     services: &crate::application::AppServices,
+    client: &reqwest::Client,
     id: Option<TrackId>,
     cancel: &Cancellation,
 ) -> Result<Option<Arc<[u8]>>, AppError> {
@@ -100,7 +106,7 @@ async fn ncm(
     let Some(url) = result.dynamic_cover_url else {
         return Ok(None);
     };
-    Ok(remote::fetch(&url, MAX_CLIP_BYTES, cancel)
+    Ok(remote::fetch(client, &url, MAX_CLIP_BYTES, cancel)
         .await?
         .map(|asset| asset.bytes))
 }

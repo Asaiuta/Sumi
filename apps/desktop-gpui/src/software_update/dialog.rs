@@ -5,6 +5,7 @@ use crate::{
     latest_request::LatestRequest,
     modal::{FocusRestore, Presentation},
     preferences::Preferences,
+    service_adapter::Client as ServiceClient,
     typography::label,
 };
 use gpui_kit::{base::actions::Cancel, prelude::FluentBuilder, *};
@@ -15,6 +16,7 @@ struct Check {
 }
 
 pub(crate) struct UpdateDialog {
+    services: sumi_application::application::AppServices,
     lane: LatestRequest<Check>,
     request: Option<Task<()>>,
     checking: bool,
@@ -25,8 +27,9 @@ pub(crate) struct UpdateDialog {
 }
 
 impl UpdateDialog {
-    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(client: std::sync::Arc<ServiceClient>, cx: &mut Context<Self>) -> Self {
         Self {
+            services: client.services.clone(),
             lane: LatestRequest::default(),
             request: None,
             checking: false,
@@ -114,9 +117,11 @@ impl UpdateDialog {
             return;
         };
         let handle = window.window_handle();
-        let work = cx
-            .background_executor()
-            .spawn(async move { check(request.channel) });
+        let updater_client = self.services.network().updater_client();
+        let work = cx.background_executor().spawn(async move {
+            let client = updater_client?;
+            check(request.channel, client)
+        });
         self.request = Some(cx.spawn(async move |this, cx| {
             let result = work.await.map_err(|error| {
                 log::warn!("Sumi release check failed: {error:#}");

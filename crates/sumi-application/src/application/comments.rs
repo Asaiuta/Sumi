@@ -195,11 +195,12 @@ impl CommentService {
             ));
         }
         let services = self.0.clone();
+        let provider_client = self.0.state()?.network.clients.load_full().provider.clone();
         self.start(cancel, move |deadline| async move {
             if request.source == CommentSource::Netease {
                 ncm::comments::page(&services, request, window, deadline).await
             } else {
-                providers::comments(request, window).await
+                providers::comments(request, window, &provider_client).await
             }
         })
     }

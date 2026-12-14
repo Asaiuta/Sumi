@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-4.md`
-- **Total Sessions**: 220
-- **Last Active**: 2026-12-12
+- **Total Sessions**: 225
+- **Last Active**: 2026-12-14
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-4.md` | ~300 | Active |
+| `journal-4.md` | ~432 | Active |
 | `journal-3.md` | ~1985 | Archived |
 | `journal-2.md` | ~2000 | Archived |
 | `journal-1.md` | ~1973 | Archived |
@@ -32,6 +32,11 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 225 | 2026-12-14 | QQ 译文与酷狗逐字歌词原生接入 | - | `master` |
+| 224 | 2026-12-13 | 网络设置 release 验收 | - | `master` |
+| 223 | 2026-12-13 | 网络设置定向验证收尾 | - | `master` |
+| 222 | 2026-12-13 | 统一代理与网易云真实 IP 设置 | - | `master` |
+| 221 | 2026-12-13 | 性能热点最小结构修正 | - | `master` |
 | 220 | 2026-12-12 | 对照 SPlayer 完成 Win11 任务栏歌词 | - | `master` |
 | 219 | 2026-12-12 | 灵动岛双行与 Smooth 宽度过渡 | - | `master` |
 | 218 | 2026-12-11 | 灵动岛歌词实现与 SPlayer 设置对齐 | - | `master` |

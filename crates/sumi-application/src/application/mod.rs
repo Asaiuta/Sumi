@@ -23,6 +23,7 @@ pub mod lyrics;
 pub mod maintenance;
 pub mod messages;
 pub mod ncm;
+pub mod network;
 pub mod online;
 pub(crate) mod ordered;
 pub(crate) mod providers;

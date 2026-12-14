@@ -1,13 +1,12 @@
 //! Anonymous QQ/Kugou operations. Account-bound NetEase work belongs to NcmService.
 use super::service::run_catalog_fetch;
 use super::{
-    CatalogCollectionPage, CollectionContinuation, CollectionQuery, Provider,
-    ResolvedCatalogStream, catalog_error,
+    CatalogCollectionPage, CatalogLyricsRequest, CollectionContinuation, CollectionQuery, Provider,
+    ResolvedCatalogLyrics, ResolvedCatalogStream, catalog_error,
 };
 use crate::application::{
     AppError, AppServices,
     jobs::{Cancellation, Ticket},
-    providers::http,
 };
 use crate::track_metadata::ProviderTrackMetadata;
 use std::{sync::Arc, time::Duration};
@@ -37,7 +36,7 @@ impl PublicCatalogService {
         let state = self.0.state()?;
         let owned = Arc::clone(&state);
         let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
-        let client = http::http_client().clone();
+        let client = state.network.clients.load_full().provider.clone();
         state.online.jobs.spawn_drain(async move {
             run_catalog_fetch(
                 &owned.closing,
@@ -65,7 +64,7 @@ impl PublicCatalogService {
         let state = self.0.state()?;
         let owned = Arc::clone(&state);
         let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
-        let client = http::http_client().clone();
+        let client = state.network.clients.load_full().provider.clone();
         state.online.jobs.spawn_drain(async move {
             let stream = run_catalog_fetch(&owned.closing, &cancel, deadline, async {
                 match track_id {
@@ -92,14 +91,10 @@ impl PublicCatalogService {
 
     pub fn lyrics(
         &self,
-        track_id: crate::TrackId,
-        metadata: Option<ProviderTrackMetadata>,
-        title: String,
-        artist: Option<String>,
-        duration_secs: Option<f64>,
+        request: CatalogLyricsRequest,
         cancel: Cancellation,
-    ) -> Result<Ticket<Vec<crate::application::lyrics::LyricLine>>, AppError> {
-        if track_id.ncm().is_some() {
+    ) -> Result<Ticket<ResolvedCatalogLyrics>, AppError> {
+        if request.track_id.ncm().is_some() {
             return Err(AppError::InvalidInput(
                 "NCM lyrics must use the NCM lyrics service".into(),
             ));
@@ -107,20 +102,13 @@ impl PublicCatalogService {
         let state = self.0.state()?;
         let owned = Arc::clone(&state);
         let deadline = std::time::Instant::now() + REQUEST_DEADLINE;
-        let client = http::http_client().clone();
+        let client = state.network.clients.load_full().provider.clone();
         state.online.jobs.spawn_drain(async move {
             run_catalog_fetch(
                 &owned.closing,
                 &cancel,
                 deadline,
-                super::stream::lyrics::resolve(
-                    &client,
-                    track_id,
-                    metadata,
-                    &title,
-                    artist.as_deref(),
-                    duration_secs,
-                ),
+                super::stream::lyrics::resolve(&client, &request, deadline),
             )
             .await
         })

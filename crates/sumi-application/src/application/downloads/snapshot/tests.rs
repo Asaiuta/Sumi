@@ -145,6 +145,23 @@ async fn task_notifications_reuse_service_snapshot_and_explicit_refresh_observes
 }
 
 #[test]
+fn full_refresh_verifies_download_records_in_bounded_pages() {
+    let directory = Directory::new();
+    let database = AppDatabase::in_memory().unwrap();
+    seed_file(&database, &directory.0, 1);
+    seed_file(&database, &directory.0, 2);
+    seed_file(&database, &directory.0, 3);
+
+    let ids =
+        downloaded_files::available_ids_checked_with_page_size(&database, &|| Ok(()), 1).unwrap();
+
+    assert_eq!(
+        ids,
+        HashSet::from([TrackId::Ncm(1), TrackId::Ncm(2), TrackId::Ncm(3)])
+    );
+}
+
+#[test]
 fn incremental_snapshot_revalidates_added_and_removed_tracks_only() {
     let directory = Directory::new();
     let database = AppDatabase::in_memory().unwrap();

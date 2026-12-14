@@ -3,8 +3,12 @@ use super::restoration::restore_domain_state;
 use super::{
     analysis::AnalysisRuntime,
     jobs::Jobs,
-    state::{AnalysisState, AppState, NcmScrobbleState, OnlineDomainState, PlaybackDomainState},
+    state::{
+        AnalysisState, AppState, NcmScrobbleState, NetworkDomainState, OnlineDomainState,
+        PlaybackDomainState,
+    },
 };
+use crate::runtime::FILE_NETWORK_SETTINGS;
 use crate::runtime::FILE_ONLINE_SETTINGS;
 use crate::{
     app_database::AppDatabase,
@@ -103,7 +107,33 @@ pub(crate) fn create_state(
         runtime_paths.app_db_path.display()
     );
 
+    let network_settings = Arc::new(super::settings_file::SettingsFile::<
+        super::network::NetworkSettings,
+    >::load(
+        runtime_paths.app_data_dir.join(FILE_NETWORK_SETTINGS)
+    ));
+    let mut network_config = network_settings.get();
+    if let Err(error) = network_config.validate() {
+        log::warn!("Invalid network settings ({error}); using direct connections");
+        network_config = super::network::NetworkSettings::default();
+        let recovery = network_config.clone();
+        network_settings
+            .change(
+                |settings| {
+                    *settings = recovery;
+                    Ok(())
+                },
+                |_| {},
+            )
+            .map_err(std::io::Error::other)?;
+    }
+    let network_clients = Arc::new(
+        super::network::NetworkHttpClients::build(&network_config)
+            .map_err(std::io::Error::other)?,
+    );
     let ncm_client = Arc::new(sumi_ncm_api::NcmApiClient::new().map_err(std::io::Error::other)?);
+    ncm_client.set_http_client(network_clients.ncm.clone());
+    ncm_client.set_real_ip_enabled(network_config.netease_real_ip);
 
     let online_settings = Arc::new(super::settings_file::SettingsFile::<
         super::online::OnlineSettings,
@@ -111,6 +141,12 @@ pub(crate) fn create_state(
         runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS)
     ));
     let online_cfg = online_settings.get();
+    let ncm_audio_cache = Arc::new(crate::application::online::audio_cache::NcmAudioCache::new(
+        runtime_paths.cache_dir.clone(),
+        online_cfg.cache_max_bytes,
+        online_cfg.cache_enabled,
+    ));
+    ncm_audio_cache.set_client(network_clients.audio_cache.clone());
 
     let db_jobs = Arc::new(Jobs::new(tokio::runtime::Handle::current(), 64));
     let changes = Arc::new(super::changes::Changes::default());
@@ -179,14 +215,14 @@ pub(crate) fn create_state(
             jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 32)),
             cache_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 2)),
             ncm_client: Arc::clone(&ncm_client),
-            ncm_audio_cache: Arc::new(crate::application::online::audio_cache::NcmAudioCache::new(
-                runtime_paths.cache_dir.clone(),
-                online_cfg.cache_max_bytes,
-                online_cfg.cache_enabled,
-            )),
+            ncm_audio_cache,
             online_settings,
         },
         downloads: Default::default(),
+        network: NetworkDomainState {
+            settings: network_settings,
+            clients: arc_swap::ArcSwap::from(network_clients),
+        },
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir

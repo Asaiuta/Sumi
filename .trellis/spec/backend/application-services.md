@@ -612,6 +612,18 @@ Known-provider requests retain captured title, artist, duration and provider
 metadata for fallback to other providers, including NCM-origin tracks. These
 matching fields do not alter the stable provider/ID cache filename.
 
+`PublicCatalogService::lyrics` returns the parsed format with the lines under
+one 12-second deadline and cancellation token. Display, cache and the native
+probe use the returned format. Download metadata uses the same service with
+the default order. QQ uses inline LRC translations first. If absent, a successful
+primary response can trigger one `GetPlayLyricInfo` request for the same MID,
+limited to two seconds with 250 ms reserved for completion. Translation failure
+or budget exhaustion preserves the original lines without a partial merge.
+Kugou requests KRC when it ranks ahead of LRC. Empty, corrupt or untimed content
+allows one LRC request for the same candidate. Transport and business errors
+stop the attempt. The default order puts KRC after QRC and before TTML. Saved
+orders retain their priorities and append omitted formats.
+
 The entire result, including errors, crosses the final control-lane track and
 source-dependency checks. Publish resolved lyrics before queuing the optional
 atomic cache write. The writer uses the existing cache guard and checks that
@@ -718,7 +730,10 @@ per scan. No lyric bodies are retained. Rejected configurations retain a small
 failure record until Refresh/configuration changes; native InvalidInput failures
 wait for user action rather than retrying on the worker timer.
 
-All LRC/YRC/QRC/LYS/ESLRC/SRT/ASS/TTML and embedded parser paths share one
+KRC containers and their decompressed UTF-8 text are each limited to 2 MiB.
+Require a complete zlib stream and convert word offsets from line-relative
+milliseconds to absolute seconds. All LRC/YRC/QRC/KRC/LYS/ESLRC/SRT/ASS/TTML
+and embedded parser paths share one
 request parser budget: 2 MiB input, 20,000 output lines, 8 MiB cumulative text
 copying and 100,000 words across auxiliary, candidate, translation and
 romanization tracks. LRC timestamp fan-out is checked with bounded multiplication
@@ -974,7 +989,13 @@ their exact encoded signature bytes and the `code` / `request.code` /
 native comments use their own identity without a cookie or signature. Missing
 or nonzero business codes are errors. Business adapters interpret the returned
 data, without a signed Boolean that also changes client identity. QQ detail
-`req_0`, unsigned Web vkey and playlist GET/JSONP remain distinct protocols.
+`req_0`, lyric translation, unsigned Web vkey and playlist GET/JSONP remain
+distinct protocols. Detail, translation and vkey require zero outer and `req_0`
+codes, a zero `req_0.subcode` when present and an object in `req_0.data`.
+QQ full filenames use the quality prefix, song MID, media MID (or the song MID
+again if absent) and extension. Accept only matching filenames and URL basenames,
+reject conflicting track IDs, failed results and preview rows, and retain the
+provider HTTPS host policy.
 Shared provider metadata types live in `track_metadata`, used directly by
 catalog, queue, storage and adapters without an application-layer re-export.
 
@@ -985,6 +1006,38 @@ bodies above 2 MiB before allocation and stream chunked bodies under the same ca
 JSON deserialization uses the bounded buffer. Do not use
 `Response::json` or `Response::bytes` for these external responses. Tests cover
 oversized `Content-Length` and chunked responses without a declared length.
+
+### Application network settings
+
+`AppServices::network()` owns the persisted manual proxy and NetEase real-IP
+setting. HTTP, HTTPS and SOCKS5 proxy modes apply to application-owned provider
+requests, artwork, motion-artwork lookup, downloads, uploads, NCM API calls,
+audio-cache requests and release checks. The default is direct connection; when
+the proxy is off, clients explicitly disable environment proxy discovery. Proxy
+credentials are not part of this setting. WebDAV browsing and decoder-owned
+network traffic retain their separate transport policies.
+
+Keep separate clients where redirect, URL-validation, timeout or blocking
+policies differ. Build a replacement client set before persisting a change, then
+publish it on the ordered control lane; requests already holding a client finish
+with that instance while later work uses the replacement. Update the NCM API and
+audio-cache clients with the same committed configuration. Do not route NCM API
+calls through provider or artwork clients.
+
+Manual proxy mode resolves the configured proxy separately from the target.
+Before each initial arbitrary-artwork, download or cloud-upload URL is sent through
+it, validate scheme/authority/host policy and reject DNS answers containing
+non-public addresses. Provider and CDN redirects retain their purpose-specific
+host policies; audio-cache URLs retain the CDN host/literal checks. Do not replace
+these clients with a permissive generic transport. The proxy may perform its own
+target DNS lookup, so local preflight cannot prove that the proxy used the same
+answer, including for allowed redirects. A configured proxy is an explicit trusted
+egress boundary; private WebDAV and decoder-owned connections do not inherit it.
+
+The NetEase real-IP option is off by default. When enabled, one address from the
+SPlayer reference prefix pool remains stable for the application session and is
+sent as `X-Real-IP` on NCM requests. Do not add forwarding-chain headers; this
+option does not change the source address of audio-CDN or decoder connections.
 
 ### Playback snapshot projection
 

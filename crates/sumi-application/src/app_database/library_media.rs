@@ -17,9 +17,9 @@ use crate::library_catalog::{
 pub(crate) struct LibraryCatalogCache {
     projection_revision: i64,
     pub stats: LibrarySummaryStatsRecord,
-    pub tracks: Vec<LibraryTrackSummaryRecord>,
-    pub folders: Vec<LibraryFolderSummaryRecord>,
-    pub roots: Vec<super::LibraryRootRecord>,
+    pub tracks: Arc<[LibraryTrackSummaryRecord]>,
+    pub folders: Arc<[LibraryFolderSummaryRecord]>,
+    pub roots: Arc<[super::LibraryRootRecord]>,
 }
 
 pub(super) struct LibraryPageSummaryCache {
@@ -250,17 +250,20 @@ impl AppDatabase {
                 .ok_or(DbError::Invariant("missing cached library catalog"));
         };
         // The snapshot helper has released the SQLite reader before projection.
-        let tracks = snapshot
+        let tracks: Arc<[LibraryTrackSummaryRecord]> = snapshot
             .tracks
             .into_iter()
             .map(TrackFacts::into_summary)
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+            .into();
+        let stats = stats_for_tracks(&tracks, snapshot.revision);
+        let folders: Arc<[LibraryFolderSummaryRecord]> = folders_for_tracks(tracks.iter()).into();
         let projection = Arc::new(LibraryCatalogCache {
             projection_revision,
-            stats: stats_for_tracks(&tracks, snapshot.revision),
-            folders: folders_for_tracks(&tracks),
+            stats,
+            folders,
             tracks,
-            roots: snapshot.roots,
+            roots: snapshot.roots.into(),
         });
         *cache = Some(Arc::clone(&projection));
         Ok(projection)

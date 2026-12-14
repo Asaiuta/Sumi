@@ -27,6 +27,35 @@ pub(crate) fn validate_public_url(url: &Url) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) async fn validate_public_destination(url: &Url) -> Result<(), String> {
+    validate_public_url(url)?;
+    let Some(host) = url.host_str().map(|host| host.trim_matches(['[', ']'])) else {
+        return Err("URL must have a host".into());
+    };
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addresses = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| "Public destination lookup timed out".to_owned())?
+    .map_err(|error| format!("Could not resolve public destination: {error}"))?;
+    let mut found = false;
+    for address in addresses {
+        found = true;
+        if !public_address(address.ip()) {
+            return Err("URL must resolve only to public addresses".into());
+        }
+    }
+    if !found {
+        return Err("URL has no resolved destination address".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn public_redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 5 {
@@ -101,6 +130,15 @@ pub(crate) fn builder() -> reqwest::ClientBuilder {
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(PublicResolver))
+}
+
+/// Proxy operators are an explicit trust boundary. Validate each request's
+/// public URL before sending it through a proxy; only the proxy hostname itself
+/// is resolved by this resolver.
+pub(crate) fn proxied_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
 }
 
 #[cfg(test)]

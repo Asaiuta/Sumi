@@ -102,7 +102,8 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 ### Online music (still evolving)
 
 - NetEase Cloud Music account login (QR code or official web login), daily recommendations (with archive), personal FM, heartbeat mode, cloud drive management, song comments, and download management with embedded cover / tags / lyrics.
-- Online features use **unofficial interfaces** and may break as providers change them; review and follow each provider’s terms. QQ Music / Kugou are read-only search; see "Status" below.
+- QQ Music and Kugou support search, album / artist / playlist details, and online lyrics. Sumi uses QQ's inline translation when available and requests it separately if missing. Kugou defaults to word-timed KRC and falls back to LRC when the content is unusable. Existing preferences keep their saved order. To prefer word timing, move KRC above LRC in the lyric format settings.
+- Online features use **unofficial interfaces** and may break as providers change them. Review and follow each provider’s terms.
 
 </details>
 
@@ -124,13 +125,13 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 | Library and organization | Multi-folder watching, playlists / queue / history, batch metadata editing, listening statistics, WebDAV network media sources |
 | Lyrics | Word-level highlighting, translations and romanization, four full-screen layouts, desktop lyrics, local lyrics folder |
 | System integration | Themes and artwork-derived colors, Chinese/English UI, global hotkeys, SMTC and taskbar, local MCP control |
-| Online music | NetEase login, daily recommendations, personal FM, heartbeat mode, cloud drive, comments, download management; QQ Music / Kugou search and details |
+| Online music | NetEase login, daily recommendations, personal FM, heartbeat mode, cloud drive, comments and download management, plus QQ Music / Kugou search, details and lyrics |
 
 ### Being polished
 
 - **Library and player details** — row menus, multi-DPI scaling, keyboard focus and audio device switching are being aligned item by item.
 - **Live spectrum** — it already renders; performance baselines and visual calibration across scaling factors are in progress.
-- **QQ / Kugou playback** — search, album / artist / playlist details work; playback and downloads are still limited by source licensing and will be wired in once the conditions allow.
+- **QQ / Kugou playback** — Sumi can request streams anonymously. Playback and downloads depend on provider authorization and have yet to pass live verification.
 
 ### Roadmap (TODO)
 

@@ -1,5 +1,5 @@
 //! Shazam request encoding and response interpretation; no account context.
-use crate::application::{AppError, providers::http};
+use crate::application::AppError;
 use base64::Engine;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -46,16 +46,11 @@ pub(super) struct Match {
 }
 
 pub(super) async fn identify(
+    client: &Client,
     signature: &[u8],
     sample_count: usize,
 ) -> Result<Option<Match>, AppError> {
-    shazam_match_at(
-        http::http_client(),
-        SHAZAM_ENDPOINT,
-        signature,
-        sample_count,
-    )
-    .await
+    shazam_match_at(client, SHAZAM_ENDPOINT, signature, sample_count).await
 }
 
 async fn shazam_match_at(
@@ -90,7 +85,11 @@ async fn shazam_match_at(
             "Shazam recognition rate limited".into(),
         ));
     }
-    let payload = http::decode_json::<ShazamEnvelope>(response, "Shazam recognition").await?;
+    let payload = super::super::providers::http::decode_json::<ShazamEnvelope>(
+        response,
+        "Shazam recognition",
+    )
+    .await?;
     parse_shazam_track(payload.track)
 }
 

@@ -190,11 +190,9 @@ impl StatisticsView {
             .flex_shrink_0()
             .relative()
             .child(crate::cover_image::zoomed(
-                if kind == RankingKind::Artists {
-                    self.client.covers.get_artist(item.cover, edge, window)
-                } else {
-                    self.client.covers.get(item.cover, edge, window)
-                },
+                self.client
+                    .covers
+                    .get_for(item.cover, kind == RankingKind::Artists, edge, window),
                 kind == RankingKind::Artists,
                 edge,
                 radius,

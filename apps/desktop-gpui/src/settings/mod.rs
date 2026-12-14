@@ -36,13 +36,13 @@ mod lyric_resolution;
 mod lyrics;
 mod media_sources;
 mod navigation;
+mod network;
 mod online;
 mod unavailable;
 mod vcp;
 pub(crate) use online::playback_quality_menu;
 mod playback;
 mod search;
-#[cfg(windows)]
 mod services;
 mod slider;
 
@@ -50,6 +50,7 @@ struct SettingRow {
     setting: Setting,
     content: RowContent,
     dimmed: bool,
+    control_width: f32,
 }
 
 enum RowContent {
@@ -69,6 +70,7 @@ impl SettingRow {
                 control: control.into_any_element(),
             },
             dimmed: false,
+            control_width: 200.,
         }
     }
 
@@ -77,10 +79,16 @@ impl SettingRow {
             setting,
             content: RowContent::Block(Box::new(content)),
             dimmed: false,
+            control_width: 200.,
         }
     }
     fn dimmed(mut self, dimmed: bool) -> Self {
         self.dimmed = dimmed;
+        self
+    }
+
+    fn control_width(mut self, width: f32) -> Self {
+        self.control_width = width;
         self
     }
 }
@@ -153,7 +161,7 @@ impl Category {
     ];
 
     fn is_available(self) -> bool {
-        cfg!(windows) || !matches!(self, Self::Services | Self::AiIntegration)
+        cfg!(windows) || self != Self::AiIntegration
     }
 
     pub(crate) fn index(self) -> usize {
@@ -243,6 +251,7 @@ pub struct SettingsView {
     audio: Entity<audio::AudioSettings>,
     devices: Entity<audio::DeviceList>,
     online: Entity<online::OnlineSettings>,
+    network: Entity<network::Network>,
     download: Entity<download::Download>,
     download_picker: Option<Task<()>>,
     pub(crate) update_dialog: Entity<crate::software_update::UpdateDialog>,
@@ -299,6 +308,7 @@ impl SettingsView {
         let usage = cx.new(|cx| cache::Usage::new(client.services.clone(), cx));
         let download = cx.new(|_| download::Download::new(client.clone()));
         let online = cx.new(|_| online::OnlineSettings::new(client.clone()));
+        let network = cx.new(|cx| network::Network::new(client.services.clone(), window, cx));
         let input =
             cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
@@ -425,6 +435,7 @@ impl SettingsView {
             audio,
             devices,
             online,
+            network,
             download,
             download_picker: None,
             update_dialog,
@@ -456,6 +467,8 @@ impl SettingsView {
         self.audio.update(cx, |model, cx| model.refresh(cx));
         self.devices.update(cx, |model, cx| model.refresh(cx));
         self.online.update(cx, |model, cx| model.refresh(cx));
+        self.network
+            .update(cx, |model, cx| model.refresh(window, cx));
         self.download.update(cx, |model, cx| model.refresh(cx));
         self.restore_focus.capture(window, cx);
         self.open = true;
@@ -547,6 +560,7 @@ impl SettingsView {
             setting,
             content,
             dimmed,
+            control_width,
         } = row;
         let (detail, control) = match content {
             RowContent::Standard { detail, control } => (detail, control),
@@ -591,7 +605,9 @@ impl SettingsView {
             )
             .child(
                 div()
-                    .when(!setting.status.is_read_only(), |el| el.w(self.unit(200.)))
+                    .when(!setting.status.is_read_only(), |el| {
+                        el.w(self.unit(control_width))
+                    })
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
@@ -652,10 +668,7 @@ impl SettingsView {
             Category::Lyrics => self.lyrics(window, cx),
             Category::ExternalLyrics => self.external_lyrics(window, cx),
             Category::Hotkeys => self.hotkeys(cx),
-            #[cfg(windows)]
             Category::Services => self.services(window, cx),
-            #[cfg(not(windows))]
-            Category::Services => Vec::new(),
             Category::AiIntegration => self.ai(window, cx),
             Category::MediaSources => self.media_source_settings(window, cx),
             Category::Downloads => self.download_settings(window, cx),

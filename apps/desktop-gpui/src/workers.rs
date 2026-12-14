@@ -50,10 +50,10 @@ impl Workers {
             ));
         }
         let worker = thread::Builder::new().name(name.into()).spawn(operation)?;
-        self.handles
-            .lock()
-            .expect("worker registry poisoned")
-            .push(worker);
+        let mut handles = self.handles.lock().expect("worker registry poisoned");
+        handles.retain(|handle| !handle.is_finished());
+        handles.push(worker);
+        drop(handles);
         drop(shutdown);
         Ok(())
     }

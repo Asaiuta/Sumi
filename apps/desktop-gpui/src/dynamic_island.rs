@@ -19,6 +19,7 @@ use gpui_kit::{
     *,
 };
 use std::{
+    cell::Cell,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -100,7 +101,6 @@ pub(crate) struct DynamicIsland {
     style: DynamicIslandSettings,
     mode: DynamicIslandMode,
     scale_factor: f32,
-    offset_ms: i32,
     artwork_revision: u64,
     artwork_bytes: Arc<[u8]>,
     cover: Option<Arc<RenderImage>>,
@@ -110,9 +110,11 @@ pub(crate) struct DynamicIsland {
     hovered: bool,
     visible: bool,
     released: bool,
+    ready: Rc<Cell<bool>>,
     desired_width: f32,
     desired_height: f32,
-    resize_after_layout: bool,
+    #[cfg(not(target_os = "windows"))]
+    last_requested_origin: Option<Point<Pixels>>,
     drag: Option<native::Drag>,
     cursor_poll: Option<Task<()>>,
     wake: Option<(Instant, Task<()>)>,
@@ -134,7 +136,7 @@ impl DynamicIsland {
             window.viewport_size().width,
             px((BASE_HEIGHT * style.scale).round()),
         );
-        let _native_ready = native::configure(
+        let ready = native::configure(
             window,
             style.always_on_top,
             Some((initial, window.bounds().origin)),
@@ -181,11 +183,6 @@ impl DynamicIsland {
                 this.load_cover(this.scale_factor, cx);
             }
             if source_changed || sought {
-                let offset = cx
-                    .global::<preferences::Preferences>()
-                    .lyric_offsets
-                    .get(&this.playback);
-                this.offset_ms = offset;
                 this.projection = Projection::default();
             }
             if source_changed || sought || presentation_changed || lyrics_changed || artwork_changed
@@ -206,7 +203,7 @@ impl DynamicIsland {
             }
         });
         let bounds = cx.observe_window_bounds(window, |this, window, cx| {
-            if this.released || !this.visible {
+            if this.released || !this.visible || !this.ready.get() {
                 return;
             }
             let scale_factor = window.scale_factor();
@@ -220,7 +217,8 @@ impl DynamicIsland {
             let work_area = native::work_area(window)
                 .or_else(|| cx.primary_display().map(|display| display.bounds()));
             let top = work_area.map_or(window.bounds().origin.y, |area| area.origin.y);
-            let mode = if (window.bounds().origin.y - top).abs() <= px(SNAP_THRESHOLD) {
+            let origin = window.bounds().origin;
+            let mode = if (origin.y - top).abs() <= px(SNAP_THRESHOLD) {
                 DynamicIslandMode::Snapped
             } else {
                 DynamicIslandMode::Floating
@@ -228,6 +226,17 @@ impl DynamicIsland {
             if this.mode != mode {
                 this.mode = mode;
                 cx.notify();
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let moved_externally = this.last_requested_origin.is_none_or(|requested| {
+                    (requested.x - origin.x).abs() > px(1.)
+                        || (requested.y - origin.y).abs() > px(1.)
+                });
+                if moved_externally {
+                    this.last_requested_origin = Some(origin);
+                    this.persist_placement(cx, origin, mode);
+                }
             }
         });
         cx.on_release(|this, cx| this.release(cx)).detach();
@@ -243,7 +252,6 @@ impl DynamicIsland {
             style,
             mode,
             scale_factor,
-            offset_ms: 0,
             artwork_revision,
             artwork_bytes,
             cover: None,
@@ -253,9 +261,11 @@ impl DynamicIsland {
             hovered: false,
             visible: false,
             released: false,
+            ready,
             desired_width: f32::from(initial.width),
             desired_height: f32::from(initial.height),
-            resize_after_layout: false,
+            #[cfg(not(target_os = "windows"))]
+            last_requested_origin: Some(window.bounds().origin),
             drag: None,
             cursor_poll: None,
             wake: None,
@@ -264,10 +274,6 @@ impl DynamicIsland {
             _visibility: visibility,
             _bounds: bounds,
         };
-        result.offset_ms = cx
-            .global::<preferences::Preferences>()
-            .lyric_offsets
-            .get(&result.playback);
         result.load_cover(scale_factor, cx);
         result.sync_cursor_poll(window, cx);
         if result.is_snapped() {
@@ -354,8 +360,15 @@ impl DynamicIsland {
                 stored_placement.map_or(DynamicIslandMode::Snapped, |placement| placement.mode);
             if let Some(placement) = stored_placement {
                 let origin = point(px(placement.x), px(placement.y));
+                #[cfg(not(target_os = "windows"))]
+                {
+                    self.last_requested_origin = Some(origin);
+                }
                 native::resize_at(window, window.viewport_size(), Some(origin), cx);
             }
+        }
+        if self.style.non_occlusive {
+            self.drag = None;
         }
         if geometry_changed {
             self.geometry_key = None;
@@ -370,7 +383,8 @@ impl DynamicIsland {
         }
         if placement_changed && self.is_snapped() {
             self.resize_current(window, cx, true);
-            self.persist_placement(cx, window.bounds().origin, DynamicIslandMode::Snapped);
+            let origin = self.origin_for(self.desired_width, window, cx);
+            self.persist_placement(cx, origin, DynamicIslandMode::Snapped);
         }
         if !self.style.enabled {
             self.cursor_poll = None;
@@ -490,6 +504,10 @@ impl DynamicIsland {
         self.desired_width = width;
         self.desired_height = height;
         let origin = self.origin_for(width, window, cx);
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.last_requested_origin = Some(origin);
+        }
         native::resize_at(window, size(px(width), px(height)), Some(origin), cx);
     }
 
@@ -551,9 +569,13 @@ impl DynamicIsland {
             move |_, _, window, _| {
                 let moved = entity.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble
-                        || event.pressed_button != Some(MouseButton::Left)
-                    {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        let _ = moved.update(cx, |this, _| {
+                            this.drag = None;
+                        });
                         return;
                     }
                     let _ = moved.update(cx, |this, cx| {
@@ -748,7 +770,6 @@ impl DynamicIsland {
                     self.displayed = std::mem::take(&mut self.pending);
                     self.geometry_key = None;
                     self.motion = Motion::BounceExpand(now);
-                    self.resize_after_layout = true;
                     (0., 0., 1., true)
                 } else {
                     let eased = Easing::CubicBezier {
@@ -836,11 +857,6 @@ impl DynamicIsland {
             }
         }
     }
-
-    fn finish_render(&mut self, cx: &App, window: &mut Window) {
-        let (width, height, _, _, _) = self.content_size(window, cx);
-        self.resize_to(width, height, window, cx, false);
-    }
 }
 
 impl Render for DynamicIsland {
@@ -848,7 +864,10 @@ impl Render for DynamicIsland {
         let visible =
             !self.released && self.style.enabled && crate::visibility::window_visible(window);
         if visible != self.visible
-            || (visible && self.style.non_occlusive && self.cursor_poll.is_none())
+            || (cfg!(target_os = "windows")
+                && visible
+                && self.style.non_occlusive
+                && self.cursor_poll.is_none())
         {
             self.sync_cursor_poll(window, cx);
         }
@@ -892,10 +911,6 @@ impl Render for DynamicIsland {
         if self.geometry_key.is_none() {
             self.ensure_geometry(window, cx, position);
         }
-        if self.resize_after_layout {
-            self.resize_after_layout = false;
-            self.finish_render(cx, window);
-        }
         let (target_width, height, padding, cover_size, gap) = self.content_size(window, cx);
         let (width, width_animating) = self.smooth_window_width(target_width, now);
         if width_animating {
@@ -921,7 +936,12 @@ impl Render for DynamicIsland {
         } else if matches!(self.motion, Motion::BounceExpand(_)) {
             smooth_width_content_slot(slot_width, target_content_width, width_factor, true)
         } else {
-            smooth_width_content_slot(slot_width, target_content_width, 1., false)
+            smooth_width_content_slot(
+                slot_width,
+                target_content_width,
+                1.,
+                self.style.transition == DynamicIslandTransition::Bounce,
+            )
         };
         let content_width = padding * 2. + cover_size + gap + current_slot;
         let content_left = ((width - content_width) / 2.).max(0.);

@@ -5,13 +5,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 pub(crate) const MAX_ARTWORK_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) async fn fetch(
+    client: &reqwest::Client,
     url: &str,
     max_bytes: usize,
     cancellation: &Cancellation,
 ) -> Result<Option<CoverArt>, AppError> {
-    let client =
-        super::super::transfer_client::remote_artwork_client().map_err(AppError::Failed)?;
-    fetch_with_client(url, max_bytes, cancellation, client).await
+    fetch_with_client(url, max_bytes, cancellation, client.clone()).await
 }
 
 pub(crate) async fn fetch_with_client(
@@ -33,6 +32,9 @@ pub(crate) async fn fetch_range_with_client(
     let url =
         reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("Invalid cover URL".into()))?;
     super::super::transfer_client::validate_remote_artwork(&url).map_err(AppError::InvalidInput)?;
+    crate::http_policy::validate_public_destination(&url)
+        .await
+        .map_err(AppError::InvalidInput)?;
     let mut request = client.get(url.clone()).timeout(REQUEST_TIMEOUT);
     let max_bytes = if let Some(range) = &range {
         let length = range

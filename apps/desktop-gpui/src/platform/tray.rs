@@ -249,6 +249,7 @@ pub(super) fn menu_model(state: &TrayState) -> Vec<MenuEntry> {
             Icon::Lyric,
             MenuAction::DynamicIsland,
         )),
+        #[cfg(windows)]
         Item(item(
             if state.taskbar_lyrics {
                 crate::tm!("platform.close_taskbar_lyrics")

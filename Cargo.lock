@@ -8159,6 +8159,7 @@ dependencies = [
  "crossbeam",
  "encoding_rs",
  "env_logger",
+ "flate2",
  "futures-util",
  "hex",
  "html5ever 0.27.0",

@@ -145,12 +145,13 @@ fn track_matches_queries(
     track: &LibraryTrackSummaryRecord,
     queries: &[String],
     haystack: &mut String,
+    lowercase_haystack: &mut String,
 ) -> bool {
     if queries.is_empty() {
         return true;
     }
     let fields = track_search_fields(track);
-    query_matches_fields(
+    query_matches_fields_with_buffers(
         [
             fields.title,
             fields.artist,
@@ -160,13 +161,24 @@ fn track_matches_queries(
         ],
         queries,
         haystack,
+        lowercase_haystack,
     )
 }
 
+#[cfg(test)]
 fn query_matches_fields<'a>(
     fields: impl IntoIterator<Item = Option<&'a str>>,
     queries: &[String],
     haystack: &mut String,
+) -> bool {
+    query_matches_fields_with_buffers(fields, queries, haystack, &mut String::new())
+}
+
+fn query_matches_fields_with_buffers<'a>(
+    fields: impl IntoIterator<Item = Option<&'a str>>,
+    queries: &[String],
+    haystack: &mut String,
+    lowercase_haystack: &mut String,
 ) -> bool {
     haystack.clear();
     let mut first = true;
@@ -181,7 +193,20 @@ fn query_matches_fields<'a>(
         first = false;
         haystack.push_str(value);
     }
-    let lowercase_haystack = haystack.to_lowercase();
+    if haystack.is_ascii() {
+        lowercase_haystack.clear();
+        lowercase_haystack.push_str(haystack);
+        lowercase_haystack.make_ascii_lowercase();
+    } else if haystack.chars().any(|character| {
+        let mut lowercase = character.to_lowercase();
+        lowercase.next() != Some(character) || lowercase.next().is_some()
+    }) {
+        // str lowercase preserves context-sensitive Unicode mappings such as final sigma.
+        *lowercase_haystack = haystack.to_lowercase();
+    } else {
+        lowercase_haystack.clear();
+        lowercase_haystack.push_str(haystack);
+    }
     queries
         .iter()
         .all(|query| lowercase_haystack.contains(query))
@@ -283,9 +308,26 @@ fn track_is_in_group(
     kind: LibraryTrackGroupKind,
     group_key: &str,
 ) -> bool {
-    track_group_keys(track, kind)
-        .iter()
-        .any(|(key, _)| key == group_key)
+    match kind {
+        LibraryTrackGroupKind::Artists => {
+            let mut artists = split_artist_names(track.artist.as_deref());
+            match artists.next() {
+                Some(first) => first == group_key || artists.any(|artist| artist == group_key),
+                None => group_key == fallback_group_key(kind),
+            }
+        }
+        LibraryTrackGroupKind::Albums => {
+            let album = track
+                .album
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            album.map_or_else(
+                || group_key == fallback_group_key(kind),
+                |album| album == group_key,
+            )
+        }
+    }
 }
 
 fn sort_tracks_for_view(
@@ -369,16 +411,24 @@ fn filter_and_sort_library_tracks<'a>(
     Vec<&'a LibraryTrackSummaryRecord>,
     Vec<LibraryFolderSummaryRecord>,
 ) {
-    let mut tracks = tracks.iter().collect::<Vec<_>>();
     let queries = query_terms
         .iter()
         .map(|value| normalize_query(value))
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>();
-    if !queries.is_empty() {
+    let mut selected = Vec::new();
+    if queries.is_empty() {
+        selected.extend(tracks.iter());
+    } else {
         let mut haystack = String::new();
-        tracks.retain(|track| track_matches_queries(track, &queries, &mut haystack));
+        let mut lowercase_haystack = String::new();
+        for track in tracks {
+            if track_matches_queries(track, &queries, &mut haystack, &mut lowercase_haystack) {
+                selected.push(track);
+            }
+        }
     }
+    let mut tracks = selected;
     let folders = folders_for_tracks(tracks.iter().copied());
     if let Some(path) = folder_path.filter(|path| !path.trim().is_empty()) {
         let parent = normalized_folder_path(path);
@@ -610,6 +660,40 @@ mod query_matching_tests {
                 .iter()
                 .all(|group| group.count == 2 && group.artwork_track_key == Some(2))
         );
+    }
+
+    #[test]
+    fn uncased_unicode_search_reuses_the_lowercase_buffer() {
+        let fields = [Some("中文歌名")];
+        let queries = ["中文".to_owned()];
+        let mut haystack = String::new();
+        let mut lowercase = String::with_capacity(32);
+        let allocation = lowercase.as_ptr();
+
+        assert!(query_matches_fields_with_buffers(
+            fields,
+            &queries,
+            &mut haystack,
+            &mut lowercase,
+        ));
+        assert_eq!(lowercase, "中文歌名");
+        assert_eq!(lowercase.as_ptr(), allocation);
+
+        assert!(query_matches_fields_with_buffers(
+            [Some("ΟΣ")],
+            &["ος".to_owned()],
+            &mut haystack,
+            &mut lowercase,
+        ));
+        assert_eq!(lowercase, "ος");
+
+        assert!(query_matches_fields_with_buffers(
+            [Some("ǅ")],
+            &["ǆ".to_owned()],
+            &mut haystack,
+            &mut lowercase,
+        ));
+        assert_eq!(lowercase, "ǆ");
     }
 
     #[test]

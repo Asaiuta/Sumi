@@ -16,20 +16,64 @@ fn qq_stream_parser_uses_the_requested_filename_and_provider_host() {
             "data": {
                 "sip": ["https://isure.stream.qqmusic.qq.com/"],
                 "midurlinfo": [
-                    {"filename":"F000media.flac","purl":""},
-                    {"filename":"M800media.mp3","purl":"song.mp3?token=x"}
+                    {"filename":"F000001qvvgF38HVc4003AbCdE567FG8.flac","purl":""},
+                    {
+                        "filename":"M800001qvvgF38HVc4003AbCdE567FG8.mp3",
+                        "purl":"M800001qvvgF38HVc4003AbCdE567FG8.mp3?token=x",
+                        "songmid":"001qvvgF38HVc4",
+                        "result":0
+                    }
                 ]
             }
         }
     });
 
     assert_eq!(
-        parse_qq_stream(&payload, &candidates, "media").unwrap(),
+        parse_qq_stream(
+            &payload,
+            &candidates,
+            "001qvvgF38HVc4",
+            Some("003AbCdE567FG8")
+        )
+        .unwrap(),
         (
-            "https://isure.stream.qqmusic.qq.com/song.mp3?token=x".into(),
+            "https://isure.stream.qqmusic.qq.com/M800001qvvgF38HVc4003AbCdE567FG8.mp3?token=x"
+                .into(),
             StreamQuality::Qq(QqQuality::Mp3_320)
         )
     );
+}
+
+#[test]
+fn qq_stream_rejects_conflicting_identity_preview_and_failed_entries() {
+    let candidates = qq_quality_candidates(Some(QualityPreference::Exhigh)).unwrap();
+    let filename = "M800001qvvgF38HVc4001qvvgF38HVc4.mp3";
+    let url = "https://isure.stream.qqmusic.qq.com/audio/M800001qvvgF38HVc4001qvvgF38HVc4.mp3";
+    let mut payload = json!({
+        "code": 0,
+        "req_0": {"code": 0, "data": {"midurlinfo": [{"filename":filename,"purl":url}]}}
+    });
+    let resolve =
+        |payload: &serde_json::Value| parse_qq_stream(payload, &candidates, "001qvvgF38HVc4", None);
+    assert_eq!(resolve(&payload).unwrap().0, url);
+    for (field, value) in [
+        ("songmid", json!("001qvvgf38HVc4")),
+        ("result", json!(104003)),
+        ("result", json!("invalid")),
+        ("preview", json!(true)),
+        ("filename", json!("M800001qvvgF38HVc4.mp3")),
+        ("purl", json!("RS02001qvvgF38HVc4.mp3?preview=1")),
+        ("purl", json!("M800001qvvgF38HVc4003AbCdE567FG8.mp3")),
+        ("purl", json!("M500001qvvgF38HVc4001qvvgF38HVc4.mp3")),
+        (
+            "purl",
+            json!("https://example.test/M800001qvvgF38HVc4001qvvgF38HVc4.mp3"),
+        ),
+    ] {
+        payload["req_0"]["data"]["midurlinfo"][0] = json!({"filename":filename,"purl":url});
+        payload["req_0"]["data"]["midurlinfo"][0][field] = value;
+        assert!(resolve(&payload).is_err(), "accepted conflicting {field}");
+    }
 }
 
 #[test]

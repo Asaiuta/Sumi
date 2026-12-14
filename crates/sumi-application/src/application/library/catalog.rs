@@ -2,6 +2,7 @@
 use super::LibraryCatalogRecord;
 use crate::app_database::{AppDatabase, DbResult};
 use crate::library_catalog::{self, *};
+use std::sync::Arc;
 
 pub(crate) fn catalog_if_changed(
     database: &AppDatabase,
@@ -13,9 +14,9 @@ pub(crate) fn catalog_if_changed(
     }
     Ok(Some(LibraryCatalogRecord {
         stats: snapshot.stats.clone(),
-        tracks: snapshot.tracks.clone(),
-        folders: snapshot.folders.clone(),
-        roots: snapshot.roots.clone(),
+        tracks: Arc::clone(&snapshot.tracks),
+        folders: Arc::clone(&snapshot.folders),
+        roots: Arc::clone(&snapshot.roots),
     }))
 }
 

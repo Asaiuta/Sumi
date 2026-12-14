@@ -314,12 +314,14 @@ impl CoverCache {
         let cover_id = format!("{COVER_NAMESPACE}{id}");
         let artist_id = format!("{ARTIST_NAMESPACE}{id}");
         self.state.lock().is_ok_and(|state| {
-            state
-                .entries
-                .get(&cover_id)
-                .or_else(|| state.entries.get(&artist_id))
-                .or_else(|| state.entries.get(id))
-                .is_some_and(|entry| entry.image.is_some())
+            [cover_id.as_str(), artist_id.as_str(), id]
+                .into_iter()
+                .any(|key| {
+                    state
+                        .entries
+                        .get(key)
+                        .is_some_and(|entry| entry.image.is_some())
+                })
         })
     }
     pub fn invalidate(&self) {
@@ -375,22 +377,32 @@ impl CoverCache {
         }
     }
 
+    pub fn get_for(
+        &self,
+        id: &str,
+        artist: bool,
+        logical_edge: f32,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        self.get_namespaced(
+            if artist {
+                ARTIST_NAMESPACE
+            } else {
+                COVER_NAMESPACE
+            },
+            id,
+            logical_edge,
+            window,
+        )
+    }
+
     pub fn get(
         &self,
         id: &str,
         logical_edge: f32,
         window: &mut Window,
     ) -> Option<Arc<RenderImage>> {
-        self.get_namespaced(COVER_NAMESPACE, id, logical_edge, window)
-    }
-
-    pub fn get_artist(
-        &self,
-        id: &str,
-        logical_edge: f32,
-        window: &mut Window,
-    ) -> Option<Arc<RenderImage>> {
-        self.get_namespaced(ARTIST_NAMESPACE, id, logical_edge, window)
+        self.get_for(id, false, logical_edge, window)
     }
 
     fn get_namespaced(
@@ -631,7 +643,7 @@ mod tests {
 
         state.invalidate_artists();
 
-        assert_eq!(state.take_changes().0, HashSet::from([reader.view.clone()]));
+        assert_eq!(state.take_changes().0, HashSet::from([reader.view]));
         assert!(state.waiting_for_worker.is_empty());
         assert!(state.waiting_for_cache.is_empty());
     }

@@ -130,12 +130,22 @@ impl SearchIndex {
         cancelled: &AtomicBool,
     ) -> Option<Vec<usize>> {
         if query.is_empty() {
-            return (!is_cancelled(cancelled)).then(|| order.to_vec());
+            let mut visible = Vec::with_capacity(order.len());
+            for index in order.iter().copied() {
+                if is_cancelled(cancelled) {
+                    return None;
+                }
+                visible.push(index);
+            }
+            return Some(visible);
         }
-        let matching: std::collections::HashSet<_> = self
-            .collect_matches(query, cancelled)?
-            .into_iter()
-            .collect();
+        let mut matching = std::collections::HashSet::new();
+        self.for_each_match(query, cancelled, |index| {
+            matching.insert(index);
+        })?;
+        if is_cancelled(cancelled) {
+            return None;
+        }
         let mut visible = Vec::with_capacity(order.len().min(matching.len()));
         for index in order.iter().copied() {
             if is_cancelled(cancelled) {
@@ -145,7 +155,7 @@ impl SearchIndex {
                 visible.push(index);
             }
         }
-        Some(visible)
+        (!is_cancelled(cancelled)).then_some(visible)
     }
     /// Reindex one bounded provider page after deduplication, without normalizing again.
     pub fn remap(self, mut index: impl FnMut(usize) -> Option<usize>) -> Self {
@@ -220,6 +230,19 @@ impl SearchIndex {
     }
     fn collect_matches(&self, query: &str, cancelled: &AtomicBool) -> Option<Vec<usize>> {
         let mut rows = Vec::new();
+        self.for_each_match(query, cancelled, |index| rows.push(index))?;
+        Some(rows)
+    }
+
+    fn for_each_match(
+        &self,
+        query: &str,
+        cancelled: &AtomicBool,
+        mut visit: impl FnMut(usize),
+    ) -> Option<()> {
+        if is_cancelled(cancelled) {
+            return None;
+        }
         for page in &self.pages {
             for (index, text, _) in page.iter() {
                 if is_cancelled(cancelled) {
@@ -231,11 +254,11 @@ impl SearchIndex {
                     query.is_empty() || text.contains(query)
                 };
                 if matches {
-                    rows.push(*index);
+                    visit(*index);
                 }
             }
         }
-        Some(rows)
+        Some(())
     }
 }
 
@@ -366,6 +389,10 @@ impl TrackFilter {
         self.request(cx);
     }
     fn request(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = &self.cancel {
+            // Keep the lane occupied until the worker acknowledges cancellation.
+            cancel.store(true, AtomicOrdering::Release);
+        }
         self.requests
             .replace((self.source.clone(), self.query.clone(), self.sort));
         self.pump(cx);
@@ -643,5 +670,22 @@ mod tests {
         assert_eq!(source.matching_order("2", &order), [3]);
         assert!(lane.finish(last));
         assert!(lane.start().is_none());
+    }
+
+    #[test]
+    fn matching_stops_after_query_cancellation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let index =
+            SearchIndex::build([(0, ["first", "", ""]), (1, ["second", "", ""])].into_iter());
+        let cancelled = AtomicBool::new(false);
+        let mut visited = 0;
+        let result = index.for_each_match("", &cancelled, |_| {
+            visited += 1;
+            cancelled.store(true, Ordering::Release);
+        });
+
+        assert!(result.is_none());
+        assert_eq!(visited, 1);
     }
 }

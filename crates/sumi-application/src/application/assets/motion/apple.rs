@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::Duration,
 };
 
@@ -14,7 +14,7 @@ use parse::{media_parts, variant, video_url};
 
 const DOCUMENT_LIMIT: usize = 4 * 1024 * 1024;
 
-fn allowed(url: &Url) -> bool {
+pub(crate) fn allowed(url: &Url) -> bool {
     transfer_client::https(url)
         && url.host_str().is_some_and(|host| {
             matches!(host, "itunes.apple.com" | "music.apple.com")
@@ -23,15 +23,27 @@ fn allowed(url: &Url) -> bool {
         })
 }
 
+pub(crate) fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() < 4 && allowed(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
 async fn get(
+    client: &reqwest::Client,
     url: &Url,
     limit: usize,
     cancel: &Cancellation,
 ) -> Result<Option<Arc<[u8]>>, AppError> {
-    get_part(url, limit, cancel, None).await
+    get_part(client, url, limit, cancel, None).await
 }
 
 async fn get_part(
+    client: &reqwest::Client,
     url: &Url,
     limit: usize,
     cancel: &Cancellation,
@@ -42,25 +54,8 @@ async fn get_part(
             "Unexpected Apple artwork destination".into(),
         ));
     }
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            transfer_client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() < 4 && allowed(attempt.url()) {
-                        attempt.follow()
-                    } else {
-                        attempt.stop()
-                    }
-                }))
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .clone()
-        .map_err(AppError::Failed)?;
     Ok(
-        remote::fetch_range_with_client(url.as_str(), limit, cancel, client, range)
+        remote::fetch_range_with_client(url.as_str(), limit, cancel, client.clone(), range)
             .await?
             .map(|asset| asset.bytes),
     )
@@ -111,7 +106,11 @@ fn collection(track: &MotionTrack, response: &Value) -> Option<u64> {
         .map(|(_, id)| id)
 }
 
-async fn clip(track: &MotionTrack, cancel: &Cancellation) -> Result<Option<Arc<[u8]>>, AppError> {
+async fn clip(
+    client: &reqwest::Client,
+    track: &MotionTrack,
+    cancel: &Cancellation,
+) -> Result<Option<Arc<[u8]>>, AppError> {
     static NEXT: tokio::sync::Mutex<Option<tokio::time::Instant>> =
         tokio::sync::Mutex::const_new(None);
     for country in ["hk", "tw", "us"] {
@@ -129,7 +128,7 @@ async fn clip(track: &MotionTrack, cancel: &Cancellation) -> Result<Option<Arc<[
             }
             *next = Some(tokio::time::Instant::now() + Duration::from_secs(3));
         }
-        let Some(bytes) = get(&search, DOCUMENT_LIMIT, cancel).await? else {
+        let Some(bytes) = get(client, &search, DOCUMENT_LIMIT, cancel).await? else {
             continue;
         };
         let results = serde_json::from_slice(&bytes).map_err(|_| format_error())?;
@@ -138,18 +137,18 @@ async fn clip(track: &MotionTrack, cancel: &Cancellation) -> Result<Option<Arc<[
         };
         let album = Url::parse(&format!("https://music.apple.com/{country}/album/x/{id}"))
             .map_err(|_| format_error())?;
-        let Some(page) = get(&album, DOCUMENT_LIMIT, cancel).await? else {
+        let Some(page) = get(client, &album, DOCUMENT_LIMIT, cancel).await? else {
             continue;
         };
         let Some(master) = video_url(std::str::from_utf8(&page).map_err(|_| format_error())?)?
         else {
             continue;
         };
-        let manifest = get(&master, DOCUMENT_LIMIT, cancel)
+        let manifest = get(client, &master, DOCUMENT_LIMIT, cancel)
             .await?
             .ok_or_else(format_error)?;
         let selected = join(&master, &variant(&manifest)?)?;
-        let media = get(&selected, DOCUMENT_LIMIT, cancel)
+        let media = get(client, &selected, DOCUMENT_LIMIT, cancel)
             .await?
             .ok_or_else(format_error)?;
         let parts = media_parts(&selected, &media)?;
@@ -162,7 +161,7 @@ async fn clip(track: &MotionTrack, cancel: &Cancellation) -> Result<Option<Arc<[
                     "Motion cover exceeds the size limit".into(),
                 ));
             }
-            let bytes = get_part(&part.url, remaining, cancel, part.range)
+            let bytes = get_part(client, &part.url, remaining, cancel, part.range)
                 .await?
                 .ok_or_else(format_error)?;
             clip.extend_from_slice(&bytes);
@@ -246,6 +245,7 @@ pub(super) async fn resolve(
     cancel: &Cancellation,
     state: Arc<AppState>,
     epoch: u64,
+    client: reqwest::Client,
 ) -> Result<Option<Arc<[u8]>>, AppError> {
     if track.title.trim().is_empty() || track.artist.trim().is_empty() {
         return Ok(None);
@@ -254,7 +254,7 @@ pub(super) async fn resolve(
     if let Some(bytes) = cached(&file).await {
         return Ok(Some(bytes));
     }
-    let bytes = clip(track, cancel).await?;
+    let bytes = clip(&client, track, cancel).await?;
     if let Some(data) = &bytes {
         if data.get(4..8) != Some(b"ftyp") {
             return Err(format_error());

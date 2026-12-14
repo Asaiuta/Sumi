@@ -55,5 +55,5 @@ reqwest = { workspace = true, features = ["blocking", "json"] }
 
 [features]
 default = []
-native-probe = ["windows-sys/Win32_System_Threading", "windows-sys/Win32_Security", "windows/Win32_UI_Accessibility", "windows/Win32_UI_HiDpi", "windows/Win32_Graphics_Dwm"]
+native-probe = ["windows-sys/Win32_System_Threading", "windows-sys/Win32_Security"]
 

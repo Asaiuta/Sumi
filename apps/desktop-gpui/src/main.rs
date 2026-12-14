@@ -177,7 +177,8 @@ impl Desktop {
                     .configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
             });
         let sources = cx.new(|_| media_sources::Sources::new(client.clone()));
-        let update_dialog = cx.new(software_update::UpdateDialog::new);
+        let update_client = client.clone();
+        let update_dialog = cx.new(|cx| software_update::UpdateDialog::new(update_client, cx));
         let settings = cx.new(|cx| {
             settings::SettingsView::new(
                 client.clone(),

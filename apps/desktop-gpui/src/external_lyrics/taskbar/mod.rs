@@ -105,7 +105,7 @@ pub(super) fn command(open: bool, fixture: bool, cx: &mut App) -> Value {
         crate::service_adapter::probe::dynamic_island_lyrics(&client, open);
     }
     preferences::change(cx, |p| p.taskbar_lyric.enabled = open);
-    sync(cx);
+    cx.defer(sync);
     json!({"requested": open, "motion_fixture": fixture && open})
 }
 
@@ -202,6 +202,7 @@ pub(super) fn sync(cx: &mut App) {
                 manager.bounds = None;
                 manager.settings = None;
                 manager.poll = None;
+                manager.refresh = None;
                 retry_after_error(&mut manager, cx, &error);
             } else {
                 manager.settings = Some(settings);
@@ -395,102 +396,6 @@ fn placement(
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        layout::{Layout, Rect},
-        placement,
-        view::shape_width,
-    };
-    use crate::preferences::{self, TaskbarLyricPosition};
-    use std::time::Duration;
-
-    fn layout() -> Layout {
-        Layout {
-            taskbar: 1,
-            explorer_pid: 2,
-            dpi: 96,
-            build: 26100,
-            taskbar_rect: Rect {
-                x: 0,
-                y: 1392,
-                width: 2560,
-                height: 48,
-            },
-            left: Rect {
-                x: 0,
-                y: 1392,
-                width: 1000,
-                height: 48,
-            },
-            right: Rect {
-                x: 1600,
-                y: 1392,
-                width: 800,
-                height: 48,
-            },
-            is_centered: true,
-            is_light: true,
-            automation_ids: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn automatic_width_uses_the_larger_centered_taskbar_space() {
-        let (bounds, right) = placement(&layout(), &preferences::TaskbarLyricSettings::default())
-            .expect("a free taskbar area");
-        assert!(!right);
-        assert_eq!(
-            bounds,
-            Rect {
-                x: 0,
-                y: 1392,
-                width: 1000,
-                height: 48
-            }
-        );
-    }
-
-    #[test]
-    fn fixed_width_and_margins_preserve_the_right_anchor() {
-        let settings = preferences::TaskbarLyricSettings {
-            position: TaskbarLyricPosition::Right,
-            auto_max_width: false,
-            max_width: 400.,
-            left_margin: 20.,
-            right_margin: 30.,
-            ..Default::default()
-        };
-        let (bounds, right) = placement(&layout(), &settings).expect("right taskbar area");
-        assert!(right);
-        assert_eq!(
-            bounds,
-            Rect {
-                x: 1970,
-                y: 1392,
-                width: 400,
-                height: 48
-            }
-        );
-    }
-
-    #[test]
-    fn taskbar_content_shrink_has_a_minimum_clickable_width() {
-        assert_eq!(shape_width(400., 40., true), 120.);
-        assert_eq!(shape_width(400., 260., true), 260.);
-        assert_eq!(shape_width(400., 600., true), 400.);
-        assert_eq!(shape_width(400., 120., false), 400.);
-    }
-
-    #[test]
-    fn transient_scan_retry_backoff_is_bounded() {
-        assert_eq!(super::retry_delay(1), Duration::from_secs(1));
-        assert_eq!(super::retry_delay(2), Duration::from_secs(2));
-        assert_eq!(super::retry_delay(5), Duration::from_secs(16));
-        assert_eq!(super::retry_delay(100), Duration::from_secs(16));
-    }
-}
-
 fn open_window(layout: Layout, manager: &mut Manager, cx: &mut App) -> Result<()> {
     let prefs = cx.global::<Preferences>().taskbar_lyric.clone();
     let (bounds, anchor_right) = placement(&layout, &prefs)?;
@@ -631,6 +536,14 @@ fn start_refresh(manager: &mut Manager, cx: &mut App) {
                     .flatten();
                 if active && receiver.is_none() {
                     log::warn!("Cannot start taskbar lyric refresh; restarting the UIA worker");
+                    if let Some(handle) = manager.handle.take() {
+                        close_window(handle, cx);
+                    }
+                    manager.layout = None;
+                    manager.bounds = None;
+                    manager.settings = None;
+                    manager.poll = None;
+                    manager.refresh = None;
                     manager.scanner.take();
                     schedule_retry(&mut manager, cx);
                 }
@@ -835,4 +748,99 @@ pub(super) fn release(cx: &mut App) {
     let scanner = manager.scanner.take();
     cx.set_global(manager);
     drop(scanner);
+}
+#[cfg(test)]
+mod tests {
+    use super::{
+        layout::{Layout, Rect},
+        placement,
+        view::shape_width,
+    };
+    use crate::preferences::{self, TaskbarLyricPosition};
+    use std::time::Duration;
+
+    fn layout() -> Layout {
+        Layout {
+            taskbar: 1,
+            explorer_pid: 2,
+            dpi: 96,
+            build: 26100,
+            taskbar_rect: Rect {
+                x: 0,
+                y: 1392,
+                width: 2560,
+                height: 48,
+            },
+            left: Rect {
+                x: 0,
+                y: 1392,
+                width: 1000,
+                height: 48,
+            },
+            right: Rect {
+                x: 1600,
+                y: 1392,
+                width: 800,
+                height: 48,
+            },
+            is_centered: true,
+            is_light: true,
+            automation_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn automatic_width_uses_the_larger_centered_taskbar_space() {
+        let (bounds, right) = placement(&layout(), &preferences::TaskbarLyricSettings::default())
+            .expect("a free taskbar area");
+        assert!(!right);
+        assert_eq!(
+            bounds,
+            Rect {
+                x: 0,
+                y: 1392,
+                width: 1000,
+                height: 48
+            }
+        );
+    }
+
+    #[test]
+    fn fixed_width_and_margins_preserve_the_right_anchor() {
+        let settings = preferences::TaskbarLyricSettings {
+            position: TaskbarLyricPosition::Right,
+            auto_max_width: false,
+            max_width: 400.,
+            left_margin: 20.,
+            right_margin: 30.,
+            ..Default::default()
+        };
+        let (bounds, right) = placement(&layout(), &settings).expect("right taskbar area");
+        assert!(right);
+        assert_eq!(
+            bounds,
+            Rect {
+                x: 1970,
+                y: 1392,
+                width: 400,
+                height: 48
+            }
+        );
+    }
+
+    #[test]
+    fn taskbar_content_shrink_has_a_minimum_clickable_width() {
+        assert_eq!(shape_width(400., 40., true), 120.);
+        assert_eq!(shape_width(400., 260., true), 260.);
+        assert_eq!(shape_width(400., 600., true), 400.);
+        assert_eq!(shape_width(400., 120., false), 400.);
+    }
+
+    #[test]
+    fn transient_scan_retry_backoff_is_bounded() {
+        assert_eq!(super::retry_delay(1), Duration::from_secs(1));
+        assert_eq!(super::retry_delay(2), Duration::from_secs(2));
+        assert_eq!(super::retry_delay(5), Duration::from_secs(16));
+        assert_eq!(super::retry_delay(100), Duration::from_secs(16));
+    }
 }

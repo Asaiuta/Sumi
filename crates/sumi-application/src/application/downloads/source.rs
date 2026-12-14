@@ -19,6 +19,7 @@ const PROVIDER_URL_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) async fn resolve(
     client: std::sync::Arc<NcmApiClient>,
+    provider_client: &reqwest::Client,
     job: &DownloadJob,
     cookie: Option<&str>,
     cancel: &Cancellation,
@@ -30,7 +31,7 @@ pub(super) async fn resolve(
             let source = match job.track.track_id {
                 crate::TrackId::Qq(_) => {
                     super::super::catalog::stream::qq::resolve(
-                        crate::application::providers::http::http_client(),
+                        provider_client,
                         job.track.track_id,
                         Some(job.track.provider_metadata.clone()),
                         Some(job.quality),
@@ -39,7 +40,7 @@ pub(super) async fn resolve(
                 }
                 crate::TrackId::Kugou(_) => {
                     super::super::catalog::stream::kugou::resolve(
-                        crate::application::providers::http::http_client(),
+                        provider_client,
                         job.track.track_id,
                         Some(job.track.provider_metadata.clone()),
                         Some(job.quality),
@@ -48,9 +49,6 @@ pub(super) async fn resolve(
                 }
                 crate::TrackId::Ncm(_) => unreachable!("NCM downloads use the NCM resolver"),
             };
-            let parsed = reqwest::Url::parse(&source.url)
-                .map_err(|_| AppError::Upstream("Invalid download URL".into()))?;
-            network::validate_url(&parsed).map_err(AppError::Upstream)?;
             Ok(Source {
                 url: source.url,
                 quality: source.quality,

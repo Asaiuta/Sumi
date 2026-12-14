@@ -63,9 +63,9 @@ pub fn empty_library() -> Library {
             total_size_bytes: 0,
             revision: String::new(),
         },
-        tracks: Vec::new(),
-        folders: Vec::new(),
-        roots: Vec::new(),
+        tracks: Vec::new().into(),
+        folders: Vec::new().into(),
+        roots: Vec::new().into(),
     }
 }
 
@@ -131,13 +131,11 @@ pub fn album(track: &Track) -> &str {
 impl Collections {
     pub fn build(library: &Library) -> Self {
         fn collect(
-            library: &Library,
+            tracks: &[&Track],
             groups_for_track: impl Fn(&Track) -> Vec<(String, String)>,
         ) -> Vec<Collection> {
             let mut groups = BTreeMap::<String, Collection>::new();
-            let mut tracks: Vec<_> = library.tracks.iter().collect();
-            tracks.sort_by_key(|t| t.track_key);
-            for track in tracks {
+            for &track in tracks {
                 for (name, artist) in groups_for_track(track) {
                     let group = groups.entry(name.clone()).or_insert_with(|| Collection {
                         name,
@@ -157,6 +155,8 @@ impl Collections {
             }
             groups.into_values().collect()
         }
+        let mut tracks_by_key: Vec<_> = library.tracks.iter().collect();
+        tracks_by_key.sort_by_key(|track| track.track_key);
         Self {
             search: crate::track_filter::SearchIndex::build(library.tracks.iter().enumerate().map(
                 |(i, track)| {
@@ -180,13 +180,13 @@ impl Collections {
                 .enumerate()
                 .map(|(i, t)| (t.media_id.clone(), i))
                 .collect(),
-            artists: collect(library, |track| {
+            artists: collect(&tracks_by_key, |track| {
                 artist_groups(track)
                     .into_iter()
                     .map(|name| (name.clone(), name))
                     .collect()
             }),
-            albums: collect(library, |track| {
+            albums: collect(&tracks_by_key, |track| {
                 vec![(album(track).to_owned(), artist_credit(track).to_owned())]
             }),
             folders: crate::folders::Folders::build(library),
@@ -239,7 +239,7 @@ impl TrackScope {
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Option<Vec<usize>> {
         let mut roots = Vec::new();
-        for root in &library.roots {
+        for root in library.roots.iter() {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }
@@ -248,7 +248,7 @@ impl TrackScope {
             }
         }
         let mut folder_keys = BTreeSet::new();
-        for folder in &library.folders {
+        for folder in library.folders.iter() {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }

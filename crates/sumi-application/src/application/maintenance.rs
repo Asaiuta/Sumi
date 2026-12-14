@@ -134,6 +134,11 @@ pub fn reset_settings(paths: &RuntimePaths) -> Result<(), AppError> {
         &paths
             .app_data_dir
             .join(crate::runtime::FILE_ONLINE_SETTINGS),
+    )?;
+    remove_file(
+        &paths
+            .app_data_dir
+            .join(crate::runtime::FILE_NETWORK_SETTINGS),
     )
 }
 
@@ -173,4 +178,43 @@ pub fn clear_profile_data(paths: &RuntimePaths) -> Result<(), AppError> {
         fs::remove_dir_all(covers).map_err(|error| failed(covers, error))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reset_settings;
+    use crate::runtime::RuntimePaths;
+
+    #[test]
+    fn reset_settings_removes_network_proxy_and_real_ip_preferences() {
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-reset-network-settings-{}",
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let paths = RuntimePaths::in_directory(&directory);
+        paths.ensure().unwrap();
+        for file in [
+            paths.settings_path.clone(),
+            directory.join(crate::runtime::FILE_ONLINE_SETTINGS),
+            directory.join(crate::runtime::FILE_NETWORK_SETTINGS),
+        ] {
+            std::fs::write(file, b"{}").unwrap();
+        }
+
+        reset_settings(&paths).unwrap();
+
+        assert!(!paths.settings_path.exists());
+        assert!(
+            !directory
+                .join(crate::runtime::FILE_ONLINE_SETTINGS)
+                .exists()
+        );
+        assert!(
+            !directory
+                .join(crate::runtime::FILE_NETWORK_SETTINGS)
+                .exists()
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

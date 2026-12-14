@@ -140,6 +140,7 @@ pub struct Stream {
     _reservation: Option<crate::player::streaming::memory::DecodedMemoryReservation>,
     processor: Option<StretchProcessor>,
     input: Vec<f64>,
+    rate: u32,
     channels: usize,
     origin: f64,
     source_fraction: f64,
@@ -176,57 +177,89 @@ impl Stream {
         if channels == 0 || channels > 2 || rate == 0 {
             return Err(StreamError::InvalidGeometry);
         }
-        // Admission ceiling for the pinned native geometry, including opaque
-        // FFT plans. Two live streams each reserve independently during a fade.
-        let ceiling = if rate == 96_000 { 32 } else { 16 } * 1024 * 1024;
+        let mut stream = Self {
+            _reservation: None,
+            processor: None,
+            input: Vec::new(),
+            rate,
+            channels,
+            origin: 0.0,
+            source_fraction: 0.0,
+            source_cursor: 0,
+            source_end: None,
+            speed: 1.0,
+            filled: 0,
+            started: false,
+            discard: 0,
+            pending_start: 0,
+            pending_end: 0,
+            rendered: 0,
+            max_step_ns: 0,
+        };
+        stream.restart_at(controls, origin)?;
+        Ok(stream)
+    }
+
+    /// Drop the old kernel before building a replacement at the exact source boundary.
+    /// A non-bypass reservation is retained across the rebuild to avoid double admission.
+    pub(super) fn restart_at(
+        &mut self,
+        controls: Controls,
+        origin: f64,
+    ) -> Result<(), StreamError> {
+        controls.validate()?;
+        self.processor = None;
+        self.input = Vec::new();
         let reservation = if controls.bypass() {
             None
         } else {
-            Some(
-                crate::player::streaming::memory::process_decoded_memory_ledger()
-                    .try_reserve(
-                        crate::player::streaming::memory::DecodedMemoryOwner::TimeStretch,
-                        ceiling,
-                    )
-                    .map_err(|error| StreamError::Memory(error.to_string()))?,
-            )
+            Some(match self._reservation.take() {
+                Some(reservation) => reservation,
+                None => {
+                    let ceiling = if self.rate == 96_000 { 32 } else { 16 } * 1024 * 1024;
+                    crate::player::streaming::memory::process_decoded_memory_ledger()
+                        .try_reserve(
+                            crate::player::streaming::memory::DecodedMemoryOwner::TimeStretch,
+                            ceiling,
+                        )
+                        .map_err(|error| StreamError::Memory(error.to_string()))?
+                }
+            })
         };
         let mut processor = if controls.bypass() {
             None
         } else {
-            Some(StretchProcessor::new(rate, channels)?)
+            Some(StretchProcessor::new(self.rate, self.channels)?)
         };
         let speed = match &mut processor {
-            Some(p) => {
-                p.set_ratio(controls.speed, controls.pitch())?;
-                p.achieved_speed()
+            Some(processor) => {
+                processor.set_ratio(controls.speed, controls.pitch())?;
+                processor.achieved_speed()
             }
             None => 1.0,
         };
         let input_capacity = processor
             .as_ref()
             .map_or(0, StretchProcessor::input_capacity_frames);
-        let discard = processor
+        self.input = vec![0.0; input_capacity * self.channels];
+        self._reservation = reservation;
+        self.processor = processor;
+        self.origin = origin;
+        self.source_fraction = origin.fract();
+        self.source_cursor = origin as u64;
+        self.source_end = None;
+        self.speed = speed;
+        self.filled = 0;
+        self.started = false;
+        self.discard = self
+            .processor
             .as_ref()
             .map_or(0, StretchProcessor::initial_unused_frames);
-        Ok(Self {
-            _reservation: reservation,
-            processor,
-            input: vec![0.0; input_capacity * channels],
-            channels,
-            origin,
-            source_fraction: origin.fract(),
-            source_cursor: origin as u64,
-            source_end: None,
-            speed,
-            filled: 0,
-            started: false,
-            discard,
-            pending_start: 0,
-            pending_end: 0,
-            rendered: 0,
-            max_step_ns: 0,
-        })
+        self.pending_start = 0;
+        self.pending_end = 0;
+        self.rendered = 0;
+        self.max_step_ns = 0;
+        Ok(())
     }
     pub fn speed(&self) -> f64 {
         self.speed

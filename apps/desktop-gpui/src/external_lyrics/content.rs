@@ -54,7 +54,7 @@ impl From<&DesktopLyric> for ProjectionOptions {
             alignment: style.alignment,
             auto_timing: style.auto_timing,
             placeholder_title: super::DESKTOP_PLACEHOLDER_TITLE.to_owned(),
-            fallback_artist: false,
+            fallback_artist: true,
             keep_empty_secondary: false,
         }
     }
@@ -332,7 +332,9 @@ mod tests {
                 let shown = projection.sync(&playback, &lyrics, 0., &style);
                 assert_eq!(shown.len(), 2);
                 assert!(matches!(shown[0].key, Key::Title));
+                assert_eq!(shown[0].line.text, "Title");
                 assert!(matches!(shown[1].key, Key::Artist));
+                assert_eq!(shown[1].line.text, "Artist");
                 assert!(shown.iter().all(|item| item.alignment == expected));
             }
         }

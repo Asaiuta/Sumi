@@ -65,7 +65,7 @@ pub struct NcmAudioCache {
     /// Serializes lookup recency updates with cache publication and eviction.
     cache_files: Mutex<()>,
     drained: Condvar,
-    client: std::sync::OnceLock<Result<reqwest::blocking::Client, String>>,
+    client: arc_swap::ArcSwap<reqwest::blocking::Client>,
 }
 
 #[derive(Default)]
@@ -94,8 +94,19 @@ impl NcmAudioCache {
             downloads: Mutex::default(),
             cache_files: Mutex::default(),
             drained: Condvar::new(),
-            client: std::sync::OnceLock::new(),
+            client: arc_swap::ArcSwap::from_pointee(
+                reqwest::blocking::Client::builder()
+                    .no_proxy()
+                    .redirect(super::super::transfer_client::cdn_redirects())
+                    .timeout(Duration::from_secs(12))
+                    .build()
+                    .expect("direct audio-cache client configuration is valid"),
+            ),
         }
+    }
+
+    pub(crate) fn set_client(&self, client: reqwest::blocking::Client) {
+        self.client.store(Arc::new(client));
     }
 
     /// Applies runtime configuration changes (from online settings).
@@ -233,17 +244,7 @@ impl NcmAudioCache {
             return Ok(final_path);
         }
         // A real whole-request deadline bounds held headers/body reads too.
-        let client = self
-            .client
-            .get_or_init(|| {
-                crate::http_policy::blocking_builder()
-                    .redirect(super::super::transfer_client::cdn_redirects())
-                    .timeout(Duration::from_secs(12))
-                    .build()
-                    .map_err(|e| format!("create cache client: {e}"))
-            })
-            .as_ref()
-            .map_err(|error| AppError::Failed(error.clone()))?;
+        let client = self.client.load_full();
         let mut response = client
             .get(url)
             .send()
@@ -436,13 +437,12 @@ mod tests {
             std::env::temp_dir().join(format!("sumi-cache-download-{}", rand::random::<u64>()));
         let directory = root.join("ncm-audio");
         let cache = NcmAudioCache::new(root.clone(), 4, true);
-        cache
-            .client
-            .set(Ok(reqwest::blocking::Client::builder()
+        cache.client.store(Arc::new(
+            reqwest::blocking::Client::builder()
                 .no_proxy()
                 .build()
-                .unwrap()))
-            .unwrap();
+                .unwrap(),
+        ));
         let cancel = Cancellation::default();
         for (body, accepted) in [(b"abc".as_slice(), true), (b"too-large".as_slice(), false)] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();

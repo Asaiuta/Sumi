@@ -12,6 +12,7 @@ pub(super) async fn prepare(
     cancel: &Cancellation,
 ) -> Result<(Patch, Vec<(String, String)>, Option<String>), AppError> {
     let mut patch = Patch::default();
+    let download_client = state.network.clients.load_full().download.clone();
     if job.settings.embed_meta {
         patch.fields[0] = Some(job.track.title.clone());
         patch.fields[1] = Some(job.track.artist.clone());
@@ -52,16 +53,18 @@ pub(super) async fn prepare(
             crate::application::lyrics::read_lyric_lines_from_payload(&response.body)
                 .map_err(AppError::Failed)
         } else {
-            tokio::select! {
-                _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                result = crate::application::catalog::stream::lyrics::resolve(
-                    crate::application::providers::http::http_client(),
-                    job.track.track_id,
-                    Some(job.track.provider_metadata.clone()),
-                    &job.track.title,
-                    Some(&job.track.artist),
-                    job.track.duration_secs,
-                ) => result,
+            let request = crate::application::catalog::CatalogLyricsRequest {
+                track_id: job.track.track_id,
+                metadata: Some(job.track.provider_metadata.clone()),
+                title: job.track.title.clone(),
+                artist: Some(job.track.artist.clone()),
+                duration_secs: job.track.duration_secs,
+                format_order: crate::application::lyrics::OnlineLyricFormat::default_order(),
+            };
+            let catalog = crate::application::AppServices::from_state(state).public_catalog();
+            match catalog.lyrics(request, cancel.clone()) {
+                Ok(ticket) => ticket.result().await.map(|lyrics| lyrics.lines),
+                Err(error) => Err(error),
             }
         };
         match lyric_result {
@@ -90,7 +93,7 @@ pub(super) async fn prepare(
     if job.settings.embed_cover
         && let Some(url) = &cover_url
     {
-        match cover(url, cancel).await {
+        match cover(url, cancel, download_client).await {
             Ok(bytes) => patch.cover = CoverChange::Replace(bytes.into()),
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
             Err(_) => warnings.push("Could not retrieve the cover; the audio was kept".into()),
@@ -106,11 +109,14 @@ pub(super) async fn prepare(
         },
     ))
 }
-async fn cover(url: &str, cancel: &Cancellation) -> Result<Vec<u8>, AppError> {
+async fn cover(
+    url: &str,
+    cancel: &Cancellation,
+    client: reqwest::Client,
+) -> Result<Vec<u8>, AppError> {
     let parsed =
         reqwest::Url::parse(url).map_err(|_| AppError::InvalidInput("Invalid cover URL".into()))?;
     network::validate_url(&parsed).map_err(AppError::InvalidInput)?;
-    let client = network::client().map_err(AppError::Failed)?;
     let cover =
         super::super::assets::remote::fetch_with_client(url, MAX_COVER_BYTES, cancel, client)
             .await?

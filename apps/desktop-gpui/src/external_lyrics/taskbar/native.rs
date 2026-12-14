@@ -20,6 +20,7 @@ use windows::Win32::{
 };
 
 const SUBCLASS_ID: usize = 0x5355_544c;
+const MAX_Z_ORDER_WINDOWS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZOrderAction {
@@ -177,10 +178,24 @@ pub(super) fn sync_z_order(hwnd: isize, taskbar: isize) -> Result<()> {
         if taskbar_topmost {
             if let Ok(previous) = GetWindow(taskbar, GW_HWNDPREV)
                 && !previous.0.is_null()
+                && previous != hwnd
             {
-                in_place = previous == hwnd && window_topmost;
-                if previous != hwnd {
-                    insert_after = Some(previous);
+                insert_after = Some(previous);
+            }
+            if window_topmost {
+                let mut cursor = taskbar;
+                for _ in 0..MAX_Z_ORDER_WINDOWS {
+                    let Ok(previous) = GetWindow(cursor, GW_HWNDPREV) else {
+                        break;
+                    };
+                    if previous.0.is_null() || previous == cursor || previous == taskbar {
+                        break;
+                    }
+                    if previous == hwnd {
+                        in_place = true;
+                        break;
+                    }
+                    cursor = previous;
                 }
             }
         }
@@ -189,7 +204,9 @@ pub(super) fn sync_z_order(hwnd: isize, taskbar: isize) -> Result<()> {
             ZOrderAction::PlaceAboveTaskbar => {
                 // Insert below the window already immediately above Explorer's
                 // taskbar. This keeps shell flyouts above the lyric overlay.
-                let predecessor = insert_after.unwrap_or(HWND_TOPMOST);
+                let predecessor = insert_after
+                    .filter(|window| IsWindow(Some(*window)).as_bool())
+                    .unwrap_or(HWND_TOPMOST);
                 SetWindowPos(
                     hwnd,
                     Some(predecessor),
@@ -212,6 +229,21 @@ pub(super) fn sync_z_order(hwnd: isize, taskbar: isize) -> Result<()> {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 )
                 .context("Remove taskbar lyric from topmost band")?;
+                let below = GetWindow(taskbar, GW_HWNDPREV)
+                    .ok()
+                    .filter(|window| {
+                        !window.0.is_null() && *window != hwnd && IsWindow(Some(*window)).as_bool()
+                    })
+                    .unwrap_or(HWND_BOTTOM);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(below),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
             }
         }
     }

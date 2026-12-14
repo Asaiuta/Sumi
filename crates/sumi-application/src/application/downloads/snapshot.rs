@@ -86,10 +86,7 @@ impl FileSnapshot {
                 }
                 ids
             } else {
-                downloaded_files::available_files_checked(database, &check)?
-                    .into_iter()
-                    .map(|file| file.track_id)
-                    .collect()
+                downloaded_files::available_ids_checked(database, &check)?
             };
             #[cfg(test)]
             {

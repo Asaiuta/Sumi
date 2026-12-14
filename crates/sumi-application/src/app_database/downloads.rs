@@ -35,6 +35,32 @@ fn sqlite(context: &'static str) -> impl FnOnce(rusqlite::Error) -> DownloadStor
     move |source| DbError::sqlite(context, source).into()
 }
 
+fn stored_download_file_columns(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(crate::TrackId, String, String, String)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+fn decode_stored_download_file(
+    row: rusqlite::Result<(crate::TrackId, String, String, String)>,
+) -> DownloadResult<StoredDownloadFile> {
+    let (track_id, path, quality, fingerprint) =
+        row.map_err(sqlite("read downloaded file records"))?;
+    let quality: crate::stream_quality::StreamQuality = serde_json::from_str(&quality)
+        .map_err(|source| DbError::json("decode downloaded file quality", source))?;
+    if !quality.matches_track(track_id) {
+        return Err(DbError::Invariant("Downloaded file quality differs from its provider").into());
+    }
+    let fingerprint = serde_json::from_str(&fingerprint)
+        .map_err(|source| DbError::json("decode downloaded file fingerprint", source))?;
+    Ok(StoredDownloadFile {
+        track_id,
+        path: path.into(),
+        quality,
+        fingerprint,
+    })
+}
+
 fn encode<T: serde::Serialize>(value: &T) -> DownloadResult<String> {
     Ok(serde_json::to_string(value)
         .map_err(|source| DbError::json("encode download state", source))?)
@@ -61,36 +87,69 @@ impl AppDatabase {
             .prepare(sql)
             .map_err(sqlite("read downloaded file records"))?;
         let rows = query
-            .query_map([track.map(|id| id.to_string())], |row| {
-                Ok((
-                    row.get::<_, crate::TrackId>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })
+            .query_map(
+                [track.map(|id| id.to_string())],
+                stored_download_file_columns,
+            )
             .map_err(sqlite("read downloaded file records"))?;
-        rows.map(|row| {
-            let (track_id, path, quality, fingerprint) =
-                row.map_err(sqlite("read downloaded file records"))?;
-            let quality: crate::stream_quality::StreamQuality = serde_json::from_str(&quality)
-                .map_err(|source| DbError::json("decode downloaded file quality", source))?;
-            if !quality.matches_track(track_id) {
-                return Err(DbError::Invariant(
-                    "Downloaded file quality differs from its provider",
-                )
-                .into());
+        rows.map(decode_stored_download_file).collect()
+    }
+
+    /// Visit bounded pages within one read snapshot. The callback runs while the reader is held.
+    pub(crate) fn visit_stored_download_file_pages<E>(
+        &self,
+        limit: usize,
+        mut visit: impl FnMut(Vec<StoredDownloadFile>) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<DownloadStorageError>,
+    {
+        if limit == 0 {
+            return Ok(());
+        }
+        let conn = self
+            .read_snapshot("reading downloaded file pages")
+            .map_err(DownloadStorageError::from)
+            .map_err(E::from)?;
+        let page_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut after_path: Option<String> = None;
+        loop {
+            let sql = if after_path.is_some() {
+                "SELECT track_id, path, quality, fingerprint FROM downloaded_files WHERE path>?1 ORDER BY path LIMIT ?2"
+            } else {
+                "SELECT track_id, path, quality, fingerprint FROM downloaded_files ORDER BY path LIMIT ?1"
+            };
+            let mut query = conn
+                .prepare(sql)
+                .map_err(sqlite("prepare downloaded file page"))
+                .map_err(E::from)?;
+            let rows = match after_path.as_deref() {
+                Some(after_path) => query.query_map(
+                    rusqlite::params![after_path, page_limit],
+                    stored_download_file_columns,
+                ),
+                None => query.query_map([page_limit], stored_download_file_columns),
             }
-            let fingerprint = serde_json::from_str(&fingerprint)
-                .map_err(|source| DbError::json("decode downloaded file fingerprint", source))?;
-            Ok(StoredDownloadFile {
-                track_id,
-                path: path.into(),
-                quality,
-                fingerprint,
-            })
-        })
-        .collect()
+            .map_err(sqlite("query downloaded file page"))
+            .map_err(E::from)?;
+            let page = rows
+                .map(decode_stored_download_file)
+                .collect::<DownloadResult<Vec<_>>>()
+                .map_err(E::from)?;
+            if page.is_empty() {
+                break;
+            }
+            let next_after = page
+                .last()
+                .map(|record| record.path.to_string_lossy().into_owned());
+            let is_last_page = page.len() < limit;
+            visit(page)?;
+            if is_last_page {
+                break;
+            }
+            after_path = next_after;
+        }
+        Ok(())
     }
 
     pub(crate) fn download_publications(&self) -> DownloadResult<Vec<DownloadJob>> {

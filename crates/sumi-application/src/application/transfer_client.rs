@@ -1,7 +1,5 @@
 use crate::http_policy;
-pub(super) use http_policy::builder;
 use reqwest::Url;
-use std::sync::OnceLock;
 
 pub(super) fn host(url: &Url) -> String {
     url.host_str()
@@ -23,20 +21,6 @@ pub(super) fn validate_stream_cdn_url(url: &Url) -> Result<(), String> {
 
 pub(super) fn validate_remote_artwork(url: &Url) -> Result<(), String> {
     http_policy::validate_public_url(url)
-}
-
-pub(super) fn remote_artwork_client() -> Result<reqwest::Client, String> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            builder()
-                .no_proxy()
-                .timeout(std::time::Duration::from_secs(12))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|error| format!("Create artwork client: {error}"))
-        })
-        .clone()
 }
 
 pub(super) fn validate_upload_lbs(url: &Url) -> Result<(), String> {

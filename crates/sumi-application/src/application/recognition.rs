@@ -118,7 +118,9 @@ impl RecognitionService {
     ) -> Result<Ticket<Vec<RecognitionResult>>, AppError> {
         validate_samples(&samples)?;
         control.request_cancel.check()?;
-        let jobs = self.0.state()?.recognition_jobs.clone();
+        let state = self.0.state()?;
+        let jobs = state.recognition_jobs.clone();
+        let client = state.network.clients.load_full().provider.clone();
         let progress = control.clone();
         self.start(control, async move {
             let sample_count = samples.len();
@@ -140,7 +142,7 @@ impl RecognitionService {
             })?;
             let signature = fingerprint.result().await?;
             progress.set_phase(RecognitionPhase::Matching);
-            shazam::identify(&signature, sample_count).await
+            shazam::identify(&client, &signature, sample_count).await
         })
     }
 

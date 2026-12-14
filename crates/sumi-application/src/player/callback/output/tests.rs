@@ -32,6 +32,59 @@ fn callback_scratch_preallocates_hot_path_buffers() {
 }
 
 #[test]
+fn callback_scratch_allocates_only_requested_output_buffers() {
+    let direct = CallbackScratch::with_output_buffers(2, false, false);
+    assert!(!direct.output.has_resample_buffer());
+    assert!(!direct.output.has_final_buffer());
+    assert_eq!(direct.output.resample_buffer.capacity(), 0);
+    assert_eq!(direct.output.final_output.capacity(), 0);
+
+    let resampling = CallbackScratch::with_output_buffers(2, true, false);
+    assert!(resampling.output.has_resample_buffer());
+    assert!(!resampling.output.has_final_buffer());
+    assert_eq!(
+        resampling.output.resample_buffer.capacity(),
+        AUDIO_RESAMPLE_BUFFER_FRAMES * 2
+    );
+    assert_eq!(resampling.output.final_output.capacity(), 0);
+
+    let shaping = CallbackScratch::with_output_buffers(2, false, true);
+    assert!(!shaping.output.has_resample_buffer());
+    assert!(shaping.output.has_final_buffer());
+    assert_eq!(shaping.output.resample_buffer.capacity(), 0);
+    assert_eq!(
+        shaping.output.final_output.capacity(),
+        AUDIO_RESAMPLE_BUFFER_FRAMES * 2
+    );
+}
+
+#[test]
+fn unconfigured_resampler_path_does_not_access_or_allocate_its_buffer() {
+    let channels = 2;
+    let mut output = OutputState::new(channels, false, false);
+    let mut resampler = StreamingResampler::new(channels, 44_100, 48_000).unwrap();
+    let input = [0.25; 512];
+
+    assert_no_alloc::assert_no_alloc(|| {
+        assert!(!output.resample(
+            &mut resampler,
+            &input,
+            channels,
+            SourceSpan {
+                start: 0.0,
+                end: 256.0,
+                controls: crate::player::PlaybackSpeed::default(),
+                rate: 1.0,
+                seek: 0,
+            },
+        ));
+    });
+
+    assert_eq!(output.resample_buffer.capacity(), 0);
+    assert!(output.resample_leftover.is_empty());
+}
+
+#[test]
 fn callback_direct_path_reuses_scratch_capacity_after_warmup() {
     assert_capacity_stable_after_warmup(false, false);
 }
@@ -195,18 +248,20 @@ fn callback_dynamic_leftover_reserve_absorbs_resampler_burst_without_realloc() {
     let mut out = vec![0.0f32; 32 * channels];
     let mut peak_leftover = 0;
     for _ in 0..512 {
-        audio_callback_lockfree(
-            &mut out,
-            crate::player::CallbackContext {
-                shared: &shared,
-                dsp_chain: &mut chain,
-                final_noise_shaper: None,
-                loudness_state: &loudness,
-                channels,
-                resampler: &mut resampler,
-                scratch: &mut scratch,
-            },
-        );
+        assert_no_alloc::assert_no_alloc(|| {
+            audio_callback_lockfree(
+                &mut out,
+                crate::player::CallbackContext {
+                    shared: &shared,
+                    dsp_chain: &mut chain,
+                    final_noise_shaper: None,
+                    loudness_state: &loudness,
+                    channels,
+                    resampler: &mut resampler,
+                    scratch: &mut scratch,
+                },
+            );
+        });
         peak_leftover = peak_leftover.max(scratch.output.resample_leftover.len());
         assert!(
             scratch.output.resample_leftover.len() <= scratch.output.resample_buffer.capacity(),
@@ -242,20 +297,22 @@ fn direct_output_path_skips_final_buffer_when_no_resampler_or_shaper() {
     loudness.set_enabled(false);
 
     let mut out = vec![0.0f32; 4];
-    let mut scratch = CallbackScratch::new(2);
+    let mut scratch = CallbackScratch::with_output_buffers(2, false, false);
 
-    audio_callback_lockfree(
-        &mut out,
-        crate::player::CallbackContext {
-            shared: &shared,
-            dsp_chain: &mut chain,
-            final_noise_shaper: None,
-            loudness_state: &loudness,
-            channels: 2,
-            resampler: &mut None,
-            scratch: &mut scratch,
-        },
-    );
+    assert_no_alloc::assert_no_alloc(|| {
+        audio_callback_lockfree(
+            &mut out,
+            crate::player::CallbackContext {
+                shared: &shared,
+                dsp_chain: &mut chain,
+                final_noise_shaper: None,
+                loudness_state: &loudness,
+                channels: 2,
+                resampler: &mut None,
+                scratch: &mut scratch,
+            },
+        );
+    });
 
     assert_eq!(out, vec![0.25, -0.5, 0.75, -1.0]);
     assert_eq!(scratch.output.final_output.len(), 0);
@@ -375,7 +432,8 @@ fn run_capacity_probe(
 }
 
 fn assert_capacity_stable_after_warmup(use_resampler: bool, use_shaper: bool) {
-    let mut scratch = CallbackScratch::new(TEST_CHANNELS);
+    let mut scratch =
+        CallbackScratch::with_output_buffers(TEST_CHANNELS, use_resampler, use_shaper);
     let warmed = run_capacity_probe(&mut scratch, use_resampler, use_shaper);
     let steady = run_capacity_probe(&mut scratch, use_resampler, use_shaper);
 
@@ -414,7 +472,7 @@ impl FadeCallbackProbe {
 
             resampler: (source_rate != output_rate)
                 .then(|| StreamingResampler::new(2, source_rate, output_rate).unwrap()),
-            scratch: CallbackScratch::new(2),
+            scratch: CallbackScratch::with_output_buffers(2, source_rate != output_rate, true),
         }
     }
 
@@ -627,7 +685,7 @@ fn fade_callback_preserves_shaper_grid_and_exact_transport_silence() {
 #[test]
 fn resampler_reuses_initialized_storage_without_emitting_stale_samples() {
     let channels = 2;
-    let mut output = OutputState::new(channels);
+    let mut output = OutputState::new(channels, true, false);
     output.resample_buffer.fill(f64::NAN);
     let mut rs = StreamingResampler::new(channels, 44_100, 48_000).unwrap();
     let input = [0.25; 4096 * 2];

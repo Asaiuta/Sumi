@@ -103,6 +103,10 @@ impl AppServices {
         super::online::OnlineService::new(self.clone())
     }
 
+    pub fn network(&self) -> super::network::NetworkService {
+        super::network::NetworkService::new(self.clone())
+    }
+
     pub fn downloads(&self) -> super::downloads::DownloadService {
         super::downloads::DownloadService::new(self.clone())
     }

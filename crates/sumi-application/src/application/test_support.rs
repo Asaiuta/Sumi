@@ -1,6 +1,6 @@
 //! Local fixtures for application and adapter tests.
 use super::{analysis::AnalysisRuntime, state::*};
-use crate::runtime::FILE_ONLINE_SETTINGS;
+use crate::runtime::{FILE_NETWORK_SETTINGS, FILE_ONLINE_SETTINGS};
 use crate::{
     app_database::AppDatabase, audio_settings::AudioSettingsCoordinator, player::AudioPlayer,
     runtime::RuntimePaths, webdav::WebDavConfig,
@@ -43,6 +43,33 @@ pub(crate) fn test_app_state_for_analysis(
     let changes = Arc::new(super::changes::Changes::default());
     let analysis_tasks =
         super::analysis::tasks::TaskRegistry::new(app_db.clone(), changes.clone(), 8, 60).unwrap();
+    let network_settings = Arc::new(super::settings_file::SettingsFile::<
+        super::network::NetworkSettings,
+    >::load(
+        runtime_paths.app_data_dir.join(FILE_NETWORK_SETTINGS)
+    ));
+    let network_config = network_settings.get();
+    // Async tests also use this synchronous fixture. Both constructors build
+    // blocking reqwest clients and must run outside the test's Tokio runtime.
+    let (network_clients, ncm_audio_cache) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let clients = super::network::NetworkHttpClients::build(&network_config)
+                    .expect("test HTTP clients");
+                let cache = super::online::audio_cache::NcmAudioCache::new(
+                    runtime_paths.cache_dir.clone(),
+                    super::online::audio_cache::DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES,
+                    true,
+                );
+                cache.set_client(clients.audio_cache.clone());
+                (Arc::new(clients), Arc::new(cache))
+            })
+            .join()
+            .expect("test HTTP client initialization")
+    });
+    let ncm_client = Arc::new(sumi_ncm_api::NcmApiClient::new().expect("NCM client"));
+    ncm_client.set_http_client(network_clients.ncm.clone());
+    ncm_client.set_real_ip_enabled(network_config.netease_real_ip);
     Arc::new(AppState {
         changes,
         event_jobs: crate::application::ordered::OrderedJobs::new("sumi-test-events", 8)
@@ -108,12 +135,8 @@ pub(crate) fn test_app_state_for_analysis(
             uploads: Default::default(),
             jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 32)),
             cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime, 2)),
-            ncm_client: Arc::new(sumi_ncm_api::NcmApiClient::new().expect("NCM client")),
-            ncm_audio_cache: Arc::new(crate::application::online::audio_cache::NcmAudioCache::new(
-                runtime_paths.cache_dir.clone(),
-                crate::application::online::audio_cache::DEFAULT_NCM_AUDIO_CACHE_MAX_BYTES,
-                true,
-            )),
+            ncm_client,
+            ncm_audio_cache,
             online_settings: Arc::new(super::settings_file::SettingsFile::<
                 super::online::OnlineSettings,
             >::load(
@@ -121,6 +144,10 @@ pub(crate) fn test_app_state_for_analysis(
             )),
         },
         downloads: Default::default(),
+        network: NetworkDomainState {
+            settings: network_settings,
+            clients: arc_swap::ArcSwap::from(network_clients),
+        },
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir
@@ -281,45 +308,45 @@ pub(crate) fn serve_http_once(
     status: u16,
     body: &'static str,
 ) -> (String, std::thread::JoinHandle<Vec<u8>>) {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-    };
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/fixture", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        let body_start = loop {
-            let count = stream.read(&mut buffer).unwrap();
-            request.extend_from_slice(&buffer[..count]);
-            if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-                break index + 4;
-            }
-        };
-        let headers = String::from_utf8_lossy(&request[..body_start]);
-        let content_length = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().unwrap())
-            })
-            .unwrap_or(0);
-        while request.len() < body_start + content_length {
-            let count = stream.read(&mut buffer).unwrap();
-            request.extend_from_slice(&buffer[..count]);
-        }
-        let response = format!(
-            "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(response.as_bytes()).unwrap();
-        request
-    });
+    let server = std::thread::spawn(move || respond_http(&listener, status, body));
     (endpoint, server)
+}
+
+pub(crate) fn respond_http(listener: &std::net::TcpListener, status: u16, body: &str) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let body_start = loop {
+        let count = stream.read(&mut buffer).unwrap();
+        assert_ne!(count, 0, "incomplete HTTP fixture request");
+        request.extend_from_slice(&buffer[..count]);
+        if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            break index + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&request[..body_start]);
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().unwrap())
+        })
+        .unwrap_or(0);
+    while request.len() < body_start + content_length {
+        let count = stream.read(&mut buffer).unwrap();
+        assert_ne!(count, 0, "incomplete HTTP fixture body");
+        request.extend_from_slice(&buffer[..count]);
+    }
+    let response = format!(
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes()).unwrap();
+    request
 }
 
 pub(crate) fn playback_test_state(name: &str) -> (std::sync::Arc<AppState>, std::path::PathBuf) {

@@ -671,6 +671,12 @@ impl Engine {
             .map_err(|error| error.to_string())?;
         if start == 0 {
             block.span.source_start = span.source_start;
+            if span.frames > 0 {
+                block.identity = self.job.identity;
+                block.controls = self.job.controls;
+                block.speed = self.stream.speed();
+                block.transitioning = self.stream.transitioning();
+            }
         }
         block.span.frames += span.frames;
         block.span.source_end = span.source_end;

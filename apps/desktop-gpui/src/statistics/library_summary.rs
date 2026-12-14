@@ -14,7 +14,7 @@ impl LibrarySummary {
     pub fn derive(library: &LibraryCatalogRecord) -> Self {
         let mut raw = BTreeMap::<&str, u64>::new();
         let mut seconds = 0.;
-        for track in &library.tracks {
+        for track in library.tracks.iter() {
             if let Some(duration) = track.duration_secs.filter(|v| v.is_finite() && *v > 0.) {
                 seconds += duration;
             }

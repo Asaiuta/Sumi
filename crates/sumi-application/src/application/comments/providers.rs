@@ -24,6 +24,7 @@ struct ProviderTrack {
 pub(super) async fn comments(
     request: CommentsRequest,
     window: PageWindow,
+    client: &Client,
 ) -> Result<CommentPage, AppError> {
     let PageWindow { limit, offset } = window;
     let title = request.title.as_deref().map(str::trim);
@@ -35,8 +36,8 @@ pub(super) async fn comments(
     let track_id = request.song_id;
     let provider_track = match request.source {
         CommentSource::Netease => unreachable!("Netease requests use the SDK path"),
-        CommentSource::QqMusic => find_qq_track(track_id, title, artist).await?,
-        CommentSource::Kugou => find_kugou_track(track_id, title, artist).await?,
+        CommentSource::QqMusic => find_qq_track(client, track_id, title, artist).await?,
+        CommentSource::Kugou => find_kugou_track(client, track_id, title, artist).await?,
     };
     let Some(provider_track) = provider_track else {
         return Ok(CommentPage::default());
@@ -47,18 +48,19 @@ pub(super) async fn comments(
             let offset = usize::try_from(offset)
                 .map_err(|_| AppError::InvalidInput("Comment offset cannot be negative".into()))?;
             let page = offset / limit + 1;
-            read_qq_comments(&provider_track.id, request.kind, page, limit).await
+            read_qq_comments(client, &provider_track.id, request.kind, page, limit).await
         }
         CommentSource::Kugou => {
             let offset = usize::try_from(offset)
                 .map_err(|_| AppError::InvalidInput("Comment offset cannot be negative".into()))?;
             let page = offset / limit + 1;
-            read_kugou_comments(&provider_track.id, page, limit).await
+            read_kugou_comments(client, &provider_track.id, page, limit).await
         }
     }
 }
 
 async fn find_qq_track(
+    client: &Client,
     track_id: Option<TrackId>,
     title: Option<&str>,
     artist: Option<&str>,
@@ -79,11 +81,12 @@ async fn find_qq_track(
         Some(artist) => format!("{title} {artist}"),
         None => title.to_owned(),
     };
-    let page = read_qq_search(&query).await?;
+    let page = read_qq_search(client, &query).await?;
     Ok(best_match(&page, title, artist))
 }
 
 async fn find_kugou_track(
+    client: &Client,
     track_id: Option<TrackId>,
     title: Option<&str>,
     artist: Option<&str>,
@@ -95,7 +98,7 @@ async fn find_kugou_track(
         (None, _, Some(TrackId::Kugou(hash))) => hex::encode(hash),
         _ => return Ok(None),
     };
-    let tracks = read_kugou_search(&query).await?;
+    let tracks = read_kugou_search(client, &query).await?;
     if let Some(TrackId::Kugou(hash)) = track_id {
         let expected_hash = hex::encode(hash);
         if let Some(track) = tracks.iter().find(|track| {
@@ -131,9 +134,9 @@ fn best_match(
     best
 }
 
-async fn read_qq_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> {
+async fn read_qq_search(client: &Client, query: &str) -> Result<Vec<ProviderTrack>, AppError> {
     let response = qq::search(
-        http_client(),
+        client,
         qq::NATIVE_ENDPOINT,
         query,
         qq::SearchKind::Track,
@@ -149,6 +152,7 @@ async fn read_qq_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> {
 }
 
 async fn read_qq_comments(
+    client: &Client,
     id: &str,
     kind: CommentKind,
     page: usize,
@@ -164,12 +168,12 @@ async fn read_qq_comments(
             json!({"BizType": 1, "BizId": id, "LastCommentSeqNo": "", "PageSize": limit, "PageNum": page - 1, "PicEnable": 1, "HashTagID": "", "SelfSeeEnable": 1, "AudioEnable": 1}),
         ),
     };
-    let response = qq::comments_request(http_client(), qq::NATIVE_ENDPOINT, method, params).await?;
+    let response = qq::comments_request(client, qq::NATIVE_ENDPOINT, method, params).await?;
     parse_qq_page(&response)
 }
 
-async fn read_kugou_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> {
-    let response = http_client()
+async fn read_kugou_search(client: &Client, query: &str) -> Result<Vec<ProviderTrack>, AppError> {
+    let response = client
         .get(KUGOU_SEARCH_ENDPOINT)
         .query(&[
             ("keyword", query),
@@ -190,11 +194,17 @@ async fn read_kugou_search(query: &str) -> Result<Vec<ProviderTrack>, AppError> 
     Ok(tracks.iter().filter_map(parse_kugou_search_track).collect())
 }
 
-async fn read_kugou_comments(id: &str, page: usize, limit: usize) -> Result<CommentPage, AppError> {
-    read_kugou_comments_at(KUGOU_COMMENT_ENDPOINT, id, page, limit).await
+async fn read_kugou_comments(
+    client: &Client,
+    id: &str,
+    page: usize,
+    limit: usize,
+) -> Result<CommentPage, AppError> {
+    read_kugou_comments_at(client, KUGOU_COMMENT_ENDPOINT, id, page, limit).await
 }
 
 async fn read_kugou_comments_at(
+    client: &Client,
     endpoint: &str,
     id: &str,
     page: usize,
@@ -214,7 +224,7 @@ async fn read_kugou_comments_at(
             "fc4be23b4e972707f36b8a828a93ba8a".to_owned(),
         ),
     ]);
-    let payload = request.send(http_client()).await?;
+    let payload = request.send(client).await?;
     parse_kugou_page(&payload)
 }
 
@@ -481,10 +491,6 @@ fn parse_kugou_time(value: &str) -> Result<i64, AppError> {
         .map_err(|_| AppError::Upstream("Kugou comment addtime is out of range".into()))
 }
 
-fn http_client() -> &'static Client {
-    http::http_client()
-}
-
 fn value_id(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -509,7 +515,7 @@ fn non_empty_string(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProviderTrack, best_match, parse_kugou_page, parse_qq_page, read_kugou_comments_at,
+        Client, ProviderTrack, best_match, parse_kugou_page, parse_qq_page, read_kugou_comments_at,
     };
     use crate::application::test_support::serve_http_once;
     use serde_json::json;
@@ -607,7 +613,7 @@ mod tests {
     async fn kugou_comment_request_signs_pagination_without_account_cookies() {
         let response = r#"{"error_code":0,"data":{"count":0,"list":[]}}"#;
         let (endpoint, server) = serve_http_once(200, response);
-        let page = read_kugou_comments_at(&endpoint, "mix-song", 2, 20)
+        let page = read_kugou_comments_at(&Client::new(), &endpoint, "mix-song", 2, 20)
             .await
             .unwrap();
         assert_eq!(page.total, 0);
