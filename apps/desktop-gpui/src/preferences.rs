@@ -13,6 +13,7 @@ pub use color::Color;
 pub mod fonts;
 mod invalidation;
 mod player_layout;
+mod wallpaper;
 pub use desktop_lyric::Placement as DesktopLyricPlacement;
 pub use desktop_lyric::{DesktopAlignment, DesktopLyric};
 pub use dynamic_island::{
@@ -22,6 +23,7 @@ pub use invalidation::{Scope, observe, observe_in};
 pub use player_layout::PlayerLayout;
 pub use sumi_application::application::assets::motion::MotionCoverSource;
 pub use taskbar_lyric::{TaskbarLyricColorMode, TaskbarLyricPosition, TaskbarLyricSettings};
+pub use wallpaper::{AppearanceStyle, ImageBackground};
 mod fluid;
 mod local_lyrics;
 pub use fluid::{FluidBackground, FluidRenderer};
@@ -63,6 +65,8 @@ preferences! {
     theme_source: ThemeSource = ThemeSource::Default => Theme;
     custom_color: u32 = tokens::DEFAULT_PRIMARY => Theme;
     global_tint: bool = false => Theme;
+    appearance_style: AppearanceStyle = AppearanceStyle::Solid => Wallpaper;
+    image_background: ImageBackground = ImageBackground::default() => Wallpaper;
     follow_cover_color: bool = true => FollowCover;
     reduce_motion: bool = false => Motion;
     route_transition: RouteTransition = RouteTransition::Fade => RouteMotion;
@@ -207,6 +211,7 @@ impl Preferences {
         };
         self.lyrics.normalize();
         self.fluid_background.normalize();
+        self.image_background.normalize();
         self.local_lyrics.normalize();
         self.lyric_resolution.normalize();
         self.lyric_offsets.normalize();
@@ -376,6 +381,8 @@ mod preference_document_tests {
             "software_update",
             "sidebar_nav_groups",
             "taskbar_lyric",
+            "appearance_style",
+            "image_background",
         ] {
             let mut document = serde_json::to_value(Preferences::default()).unwrap();
             document.as_object_mut().unwrap().remove(field);

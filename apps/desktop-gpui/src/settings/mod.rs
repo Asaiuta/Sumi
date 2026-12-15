@@ -226,6 +226,7 @@ pub struct SettingsView {
     restore_focus: crate::modal::FocusRestore,
     input: Entity<InputState>,
     custom_color: Entity<color::ColorField>,
+    wallpaper: Entity<crate::wallpaper::Wallpaper>,
     fonts: Entity<fonts::FontDialog>,
     lyric_repository: Entity<local_lyrics::RepositoryDialog>,
     lyric_rules: Entity<lyric_exclusion::Editor>,
@@ -237,6 +238,9 @@ pub struct SettingsView {
     sidebar_scroll: ScrollHandle,
     content_scroll: ScrollHandle,
     ratio: slider::PreferenceSlider,
+    wallpaper_blur: slider::PreferenceSlider,
+    wallpaper_dim: slider::PreferenceSlider,
+    wallpaper_scale: slider::PreferenceSlider,
     fluid_sliders: appearance::FluidSliders,
     cache_size: Entity<SliderState>,
     usage: Entity<cache::Usage>,
@@ -312,6 +316,7 @@ impl SettingsView {
         let input =
             cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
+        let wallpaper = cx.global::<crate::wallpaper::Handle>().0.clone();
         let fonts = cx.new(|cx| fonts::FontDialog::new(window, cx));
         let lyric_repository = cx.new(|cx| local_lyrics::RepositoryDialog::new(client.clone(), cx));
         let lyric_rules = cx.new(|cx| lyric_exclusion::Editor::new(window, cx));
@@ -323,6 +328,24 @@ impl SettingsView {
             [0.3, 0.6, 0.05],
             |p| p.cover_ratio,
             |p, value| p.cover_ratio = value,
+        );
+        let wallpaper_blur = slider::PreferenceSlider::field(
+            cx,
+            [0., 80., 1.],
+            |p| p.image_background.blur,
+            |p, value| p.image_background.blur = value,
+        );
+        let wallpaper_dim = slider::PreferenceSlider::field(
+            cx,
+            [0.3, 0.9, 0.05],
+            |p| p.image_background.dim,
+            |p, value| p.image_background.dim = value,
+        );
+        let wallpaper_scale = slider::PreferenceSlider::field(
+            cx,
+            [1., 2., 0.05],
+            |p| p.image_background.scale,
+            |p, value| p.image_background.scale = value,
         );
         let fluid_sliders = appearance::FluidSliders::new(cx);
         let cache_size = cx.new(|_| {
@@ -373,6 +396,11 @@ impl SettingsView {
             cx.observe(&devices, |_, _, cx| cx.notify()),
             cx.observe(&download, |_, _, cx| cx.notify()),
             cx.observe(&online, |_, _, cx| cx.notify()),
+            cx.observe(&wallpaper, |this, _, cx| {
+                if this.open && this.category == Category::Appearance {
+                    cx.notify();
+                }
+            }),
             cx.observe(&ai, |_, _, cx| cx.notify()),
             cx.observe(&update_dialog, |this, _, cx| {
                 if this.open && this.category == Category::About {
@@ -410,6 +438,7 @@ impl SettingsView {
             restore_focus: crate::modal::FocusRestore::default(),
             input,
             custom_color,
+            wallpaper,
             fonts,
             lyric_repository,
             lyric_rules,
@@ -421,6 +450,9 @@ impl SettingsView {
             sidebar_scroll: ScrollHandle::new(),
             content_scroll: ScrollHandle::new(),
             ratio,
+            wallpaper_blur,
+            wallpaper_dim,
+            wallpaper_scale,
             fluid_sliders,
             cache_size,
             usage,

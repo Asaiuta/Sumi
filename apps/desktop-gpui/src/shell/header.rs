@@ -56,7 +56,7 @@ impl Render for WindowHeader {
                             .w(px(64. + 176. * expanded))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(crate::theme::colors(cx).panel))
+                            .bg(crate::theme::window_panel(cx))
                             .border_r_1()
                             .border_color(tint(crate::theme::colors(cx).accent, 0.1))
                             .flex()

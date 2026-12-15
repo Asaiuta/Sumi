@@ -630,13 +630,13 @@
       "implementation": "partial",
       "visual": "partial",
       "behavior": "partial",
-      "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json, .trellis/research/11-12-advanced-lyrics/research/acceptance-20261208.md",
+      "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json, tmp/wallpaper-image-acceptance-02-20261215/result.json, .trellis/research/11-12-advanced-lyrics/research/acceptance-20261208.md",
       "remaining": [
         "Other provider integrations, AI model management, remaining unimplemented player/lyrics modes, plugins and other categories",
         "in-app update installation and rollback",
-        "custom window backgrounds and additional main-window layouts",
+        "additional main-window layouts",
         "navigation to the track's playback source and the physical shortcut/IME matrix",
-        "Paired SPlayer-Next visual comparison for other settings routes, physical input and multi-DPI acceptance for route zoom and shared-cover transitions"
+        "Paired SPlayer-Next visual comparison for custom wallpaper, other settings routes, physical input and multi-DPI acceptance for route zoom and shared-cover transitions"
       ],
       "implemented_behaviors": [
         "shared confirmed settings and display drafts for audio, online and downloads; loaded controls remain usable during background reads and ordered field commits, with failure rollback and retained errors",
@@ -652,7 +652,7 @@
         "default-off configurable crossfade duration for eligible preloaded local tracks at original speed and pitch",
         "250ms settings navigation color transitions",
         "typed remappable application shortcuts and conflict rejection",
-        "portable v2 settings backup including earlier v2 online preferences, restart-time restore/reset and double-confirmed profile clear",
+        "portable v3 settings backup omitting the machine-local wallpaper path, restart-time restore/reset and double-confirmed profile clear",
         "separate persisted normal/maximized window geometry",
         "real cache enable/capacity with failure retention",
         "Apple Music animated-cover cache budget, byte accounting and confirmed clear, coordinated with cache publication",
@@ -662,6 +662,7 @@
         "manual and startup Windows x64 update checks, persisted channel and startup options, and a release details dialog that reopens from the window header or About",
         "update release notes lay out Markdown headings, lists and emphasis in a bounded scroll area with wrapping URLs",
         "page transition selector supports none, fade, slide and zoom with the shared route lifecycle and reduced-motion behavior",
+        "SPlayer-style main-window custom image wallpaper with bounded local import, thumbnail preview, managed-file replacement/clear, persisted blur/dim/scale and solid fallback; image mode uses dark tinted theme surfaces without overwriting saved theme preferences",
         "Appearance follows the SPlayer-Next 1.2.1 field order for supported controls. Playback-bar lyric suboptions collapse with their parent switch. Fluid background expands its renderer and motion settings, with beat pulse available for Mesh Gradient",
         "initial loading states share an animated spinner across library tracks, search, online collections, daily recommendations, liked songs and cloud library",
         "route Zoom and shared-cover intermediate frames verified in the 12-scenario native matrix for two route directions, Classic/Apple full-player entry/exit, delayed targets, reduced motion and disabled transitions (.tmp/shared-cover-transition-20261205-09/manifest.json)",

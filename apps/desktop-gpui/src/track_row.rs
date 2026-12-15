@@ -144,11 +144,12 @@ impl TrackRow {
         let compact = is_compact(cx);
         let cover = cover_edge(cx);
         let colors = crate::theme::colors(cx);
+        let wallpaper_active = crate::theme::wallpaper_active(cx);
         let pointer =
             window.use_keyed_state((self.id.clone(), "pointer"), cx, |_, _| (false, false));
         let (hovered, pressed) = *pointer.read(cx);
         let active = self.current && selection.is_none();
-        let background: Hsla = if selection == Some(true) || active {
+        let mut background: Hsla = if selection == Some(true) || active {
             rgb(colors.page)
                 .blend(
                     tint(
@@ -178,6 +179,17 @@ impl TrackRow {
         } else {
             rgb(if compact { colors.page } else { colors.panel }).into()
         };
+        if wallpaper_active {
+            background.a *= if active || selection == Some(true) {
+                0.42
+            } else if hovered || pressed {
+                0.32
+            } else if compact {
+                0.
+            } else {
+                0.22
+            };
+        }
         let fill = motion::transition(
             (self.id.clone(), "fill"),
             background,

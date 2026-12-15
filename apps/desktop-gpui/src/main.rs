@@ -105,6 +105,7 @@ mod updates;
 mod value_slider;
 mod vcp;
 mod visibility;
+mod wallpaper;
 mod window_chrome;
 mod window_state;
 mod workers;
@@ -119,6 +120,7 @@ struct Desktop {
     header: Entity<shell::WindowHeader>,
     player: Entity<player::PlayerView>,
     settings: Entity<settings::SettingsView>,
+    wallpaper: Entity<wallpaper::Wallpaper>,
     onboarding: Option<Entity<onboarding::Wizard>>,
     _onboarding_completed: Option<Subscription>,
     update_dialog: Entity<software_update::UpdateDialog>,
@@ -126,6 +128,7 @@ struct Desktop {
     _player_navigation: Subscription,
     _visibility: Vec<Subscription>,
     _appearance: Subscription,
+    _wallpaper: Subscription,
     _external_preferences: Vec<Subscription>,
     _lyric_library: Subscription,
     _lyric_exclusion: Subscription,
@@ -170,6 +173,9 @@ impl Desktop {
                     cx.global::<preferences::Preferences>().lyric_processing,
                 );
             });
+        let wallpaper = cx.new(|cx| wallpaper::Wallpaper::new(window, cx));
+        cx.set_global(wallpaper::Handle(wallpaper.clone()));
+        let wallpaper_subscription = cx.observe(&wallpaper, |_, _, cx| cx.notify());
         let lyric_client = client.clone();
         let lyric_library =
             preferences::observe(preferences::Scope::LyricLibrary, cx, move |_, cx| {
@@ -292,6 +298,7 @@ impl Desktop {
             header,
             player,
             settings,
+            wallpaper,
             onboarding,
             _onboarding_completed: onboarding_completed,
             update_dialog,
@@ -303,6 +310,7 @@ impl Desktop {
             _lyric_processing: lyric_processing,
             _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
             _appearance: appearance,
+            _wallpaper: wallpaper_subscription,
             _external_preferences: vec![
                 preferences::observe(preferences::Scope::DesktopLyrics, cx, |_, cx| {
                     external_lyrics::sync(cx);
@@ -346,6 +354,7 @@ impl Render for Desktop {
         performance_monitor::record_main_render(cx);
         let covered = self.player.read(cx).covers_shell();
         let player_slot_height = self.player.read(cx).shell_slot_height();
+        let wallpaper_active = theme::wallpaper_active(cx);
         div()
             .id("desktop-shortcuts")
             .track_focus(&self.focus)
@@ -393,7 +402,12 @@ impl Render for Desktop {
             .text_size(px(14.))
             .line_height(relative(1.5))
             .text_color(rgb(crate::theme::colors(cx).ink))
-            .bg(rgb(crate::theme::colors(cx).page))
+            .bg(if wallpaper_active {
+                rgba(0x00000000)
+            } else {
+                rgb(crate::theme::colors(cx).page)
+            })
+            .child(self.wallpaper.clone())
             .when(!covered, |view| {
                 view.child(
                     self.header.clone().cached(

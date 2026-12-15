@@ -12,6 +12,7 @@ pub(super) enum SettingVisibility {
     FluidBackground,
     FluidMesh,
     DesktopLyricMask,
+    Wallpaper,
 }
 
 #[derive(Clone, Copy)]
@@ -23,6 +24,7 @@ pub(super) struct VisibilityState {
     pub(super) fluid_background: bool,
     pub(super) fluid_mesh: bool,
     pub(super) desktop_lyric_mask: bool,
+    pub(super) wallpaper: bool,
 }
 
 impl VisibilityState {
@@ -38,6 +40,7 @@ impl VisibilityState {
             fluid_mesh: fluid_background
                 && preferences.fluid_background.renderer == preferences::FluidRenderer::Mesh,
             desktop_lyric_mask: preferences.desktop_lyric.background_mask,
+            wallpaper: preferences.appearance_style == preferences::AppearanceStyle::Image,
         }
     }
 }
@@ -53,6 +56,7 @@ impl SettingVisibility {
             Self::FluidBackground => state.fluid_background,
             Self::FluidMesh => state.fluid_mesh,
             Self::DesktopLyricMask => state.desktop_lyric_mask,
+            Self::Wallpaper => state.wallpaper,
         }
     }
 }

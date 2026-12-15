@@ -1,4 +1,5 @@
 use super::*;
+use crate::controls::ActionButton;
 use preferences::{FluidBackground, FluidRenderer, PlayerBackground};
 
 pub(super) struct FluidSliders {
@@ -53,6 +54,8 @@ impl SettingsView {
     fn appearance_theme(&self, window: &mut Window, cx: &mut App) -> Section {
         use preferences::ColorMode;
         let mode = cx.global::<Preferences>().color_mode;
+        let wallpaper_style =
+            cx.global::<Preferences>().appearance_style == preferences::AppearanceStyle::Image;
         let modes = [ColorMode::Light, ColorMode::Dark, ColorMode::System];
         let custom = self.row(
             settings::CUSTOM_THEME_COLOR,
@@ -77,6 +80,7 @@ impl SettingsView {
                             modes.iter().position(|value| *value == mode).unwrap_or(2),
                         )
                         .scaled(self.scale)
+                        .disabled(wallpaper_style)
                         .on_change(move |index, _, cx| {
                             preferences::change(cx, |p| p.color_mode = modes[index])
                         })
@@ -109,13 +113,24 @@ impl SettingsView {
                     window,
                 ),
                 custom,
-                self.toggle(
-                    "global-tint",
+                self.row(
                     settings::GLOBAL_TINT,
-                    |p| p.global_tint,
-                    |p, v| p.global_tint = v,
-                    window,
+                    |window, cx| {
+                        crate::controls::toggle_scaled(
+                            "global-tint",
+                            crate::i18n::text(settings::GLOBAL_TINT.key),
+                            cx.global::<Preferences>().global_tint,
+                            self.scale,
+                            window,
+                            cx,
+                        )
+                        .disabled(wallpaper_style)
+                        .on_change(|value, _, _, cx| {
+                            preferences::change(cx, |p| p.global_tint = value)
+                        })
+                    },
                     cx,
+                    window,
                 ),
             ],
             cx,
@@ -123,25 +138,157 @@ impl SettingsView {
     }
 
     fn appearance_style(&self, window: &mut Window, cx: &mut App) -> Section {
-        self.section(
-            "settings.appearance_style",
-            [self.row(
-                settings::APPEARANCE_STYLE,
-                |_, _| {
-                    crate::select_field::SelectField::new(
-                        "appearance-style",
-                        crate::i18n::text(settings::APPEARANCE_STYLE.key),
-                        &[crate::tr!("settings.solid_background")],
-                        0,
+        let preferences = cx.global::<Preferences>();
+        let style = preferences.appearance_style;
+        let wallpaper = preferences.image_background.clone();
+        let has_saved_path = wallpaper.path.is_some();
+        slider::sync(&self.wallpaper_blur.state, wallpaper.blur, window, cx);
+        slider::sync(&self.wallpaper_dim.state, wallpaper.dim, window, cx);
+        slider::sync(&self.wallpaper_scale.state, wallpaper.scale, window, cx);
+
+        let mut rows = vec![self.row(
+            settings::APPEARANCE_STYLE,
+            |_window, _cx| {
+                crate::select_field::SelectField::new(
+                    "appearance-style",
+                    crate::i18n::text(settings::APPEARANCE_STYLE.key),
+                    &[
+                        crate::tr!("settings.solid_background"),
+                        crate::tr!("settings.custom_image_background"),
+                    ],
+                    style.index(),
+                )
+                .scaled(self.scale)
+                .on_change(|index, _, cx| {
+                    if let Some(&style) = preferences::AppearanceStyle::ALL.get(index) {
+                        preferences::change(cx, |p| p.appearance_style = style);
+                    }
+                })
+            },
+            cx,
+            window,
+        )];
+
+        if style == preferences::AppearanceStyle::Image {
+            let wallpaper_entity = self.wallpaper.clone();
+            let preview = self.wallpaper.read(cx).preview();
+            let has_image = preview.is_some();
+            let busy = self.wallpaper.read(cx).busy();
+            let colors = crate::theme::colors(cx);
+            let picker_label = if has_saved_path {
+                crate::tr!("settings.wallpaper_replace")
+            } else {
+                crate::tr!("settings.wallpaper_select")
+            };
+            rows.push(
+                self.row(
+                    settings::WALLPAPER_IMAGE,
+                    |_, _| {
+                        let pick = wallpaper_entity.clone();
+                        let clear = wallpaper_entity.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(self.unit(8.))
+                            .child(
+                                div()
+                                    .w(self.unit(96.))
+                                    .h(self.unit(56.))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .rounded(self.unit(8.))
+                                    .border_1()
+                                    .border_color(tint(colors.border, 0.3))
+                                    .bg(rgb(colors.surface))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when_some(preview, |surface, image| {
+                                        surface.child(
+                                            img(image)
+                                                .w_full()
+                                                .h_full()
+                                                .object_fit(ObjectFit::Cover),
+                                        )
+                                    })
+                                    .when(!has_image, |surface| {
+                                        surface.child(crate::typography::label(crate::tr!(
+                                            "settings.wallpaper_not_selected"
+                                        )))
+                                    }),
+                            )
+                            .child(
+                                ActionButton::labeled("wallpaper-select", picker_label, 32.)
+                                    .scaled(self.scale)
+                                    .disabled(busy)
+                                    .on_click(move |_, _, cx| {
+                                        pick.update(cx, |wallpaper, cx| wallpaper.pick(cx));
+                                    }),
+                            )
+                            .when(has_saved_path, |row| {
+                                row.child(
+                                    ActionButton::labeled(
+                                        "wallpaper-clear",
+                                        crate::tr!("settings.wallpaper_clear"),
+                                        32.,
+                                    )
+                                    .scaled(self.scale)
+                                    .disabled(busy)
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            clear.update(cx, |wallpaper, cx| wallpaper.clear(cx));
+                                        },
+                                    ),
+                                )
+                            })
+                    },
+                    cx,
+                    window,
+                )
+                .control_width(320.),
+            );
+            rows.push(self.row(
+                settings::WALLPAPER_BLUR,
+                |_window, _cx| {
+                    slider::SettingSlider::new(
+                        &self.wallpaper_blur.state,
+                        crate::i18n::text(settings::WALLPAPER_BLUR.key),
+                        &[0., 20., 40., 80.],
                     )
                     .scaled(self.scale)
-                    .disabled(true)
                 },
                 cx,
                 window,
-            )],
-            cx,
-        )
+            ));
+            rows.push(self.row(
+                settings::WALLPAPER_DIM,
+                |_window, _cx| {
+                    slider::SettingSlider::new(
+                        &self.wallpaper_dim.state,
+                        crate::i18n::text(settings::WALLPAPER_DIM.key),
+                        &[0.3, 0.4, 0.9],
+                    )
+                    .scaled(self.scale)
+                },
+                cx,
+                window,
+            ));
+            rows.push(self.row(
+                settings::WALLPAPER_SCALE,
+                |_window, _cx| {
+                    slider::SettingSlider::new(
+                        &self.wallpaper_scale.state,
+                        crate::i18n::text(settings::WALLPAPER_SCALE.key),
+                        &[1., 1.2, 2.],
+                    )
+                    .scaled(self.scale)
+                },
+                cx,
+                window,
+            ));
+        }
+        self.section("settings.appearance_style", rows, cx)
     }
 
     fn appearance_fonts(&self, window: &mut Window, cx: &mut App) -> Section {
@@ -562,6 +709,26 @@ describe_settings! {
         "settings.appearance_style",
         "settings.main_background_style",
     );
+    WALLPAPER_IMAGE = Setting::text(
+        Category::Appearance,
+        "settings.wallpaper_image",
+        "settings.wallpaper_image_help",
+    ).child_of(APPEARANCE_STYLE, SettingVisibility::Wallpaper);
+    WALLPAPER_BLUR = Setting::text(
+        Category::Appearance,
+        "settings.wallpaper_blur",
+        "settings.wallpaper_blur_help",
+    ).child_of(APPEARANCE_STYLE, SettingVisibility::Wallpaper);
+    WALLPAPER_DIM = Setting::text(
+        Category::Appearance,
+        "settings.wallpaper_dim",
+        "settings.wallpaper_dim_help",
+    ).child_of(APPEARANCE_STYLE, SettingVisibility::Wallpaper);
+    WALLPAPER_SCALE = Setting::text(
+        Category::Appearance,
+        "settings.wallpaper_scale",
+        "settings.wallpaper_scale_help",
+    ).child_of(APPEARANCE_STYLE, SettingVisibility::Wallpaper);
     FONT_SETTINGS = Setting::text(
         Category::Appearance,
         "settings.font_settings",

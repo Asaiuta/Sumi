@@ -19,6 +19,9 @@ impl Global for Colors {}
 #[derive(Default)]
 struct CoverColor(Option<u32>);
 impl Global for CoverColor {}
+#[derive(Default)]
+struct WallpaperColor(Option<u32>);
+impl Global for WallpaperColor {}
 
 pub fn colors(cx: &App) -> Colors {
     cx.try_global::<Colors>()
@@ -32,6 +35,9 @@ pub fn update_cover(color: Option<u32>, cx: &mut App) {
     }
     cx.set_global(CoverColor(color));
     let preferences = cx.global::<crate::preferences::Preferences>();
+    if wallpaper_active(cx) {
+        return;
+    }
     if preferences.theme_source == crate::preferences::ThemeSource::Cover
         && preferences.follow_cover_color
     {
@@ -42,6 +48,47 @@ pub fn update_cover(color: Option<u32>, cx: &mut App) {
             cx.refresh_windows();
         }
     }
+}
+
+/// Records the color extracted from the loaded main-window wallpaper.
+///
+/// A missing color means the image is not currently usable. The wallpaper
+/// owner calls this after each load/clear result; an active image forces the
+/// effective theme to dark and tinted while leaving saved preferences intact.
+pub fn update_wallpaper(color: Option<u32>, cx: &mut App) {
+    let was_active = wallpaper_active(cx);
+    let changed = cx.try_global::<WallpaperColor>().and_then(|value| value.0) != color;
+    if !changed {
+        return;
+    }
+    cx.set_global(WallpaperColor(color));
+    let Some((mode, is_image)) =
+        cx.try_global::<crate::preferences::Preferences>()
+            .map(|preferences| {
+                (
+                    preferences.color_mode,
+                    preferences.appearance_style == crate::preferences::AppearanceStyle::Image,
+                )
+            })
+    else {
+        return;
+    };
+    if was_active || (is_image && color.is_some()) {
+        apply(mode, cx);
+        cx.refresh_windows();
+    }
+}
+
+/// Returns whether a successfully loaded wallpaper is the current appearance.
+pub fn wallpaper_active(cx: &App) -> bool {
+    cx.try_global::<crate::preferences::Preferences>()
+        .is_some_and(|preferences| {
+            preferences.appearance_style == crate::preferences::AppearanceStyle::Image
+                && cx
+                    .try_global::<WallpaperColor>()
+                    .and_then(|value| value.0)
+                    .is_some()
+        })
 }
 
 fn generate(dark: bool, source: Option<u32>, tint: bool) -> Colors {
@@ -102,27 +149,85 @@ fn neutral(dark: bool) -> Colors {
     }
 }
 
+fn effective_dark(
+    mode: crate::preferences::ColorMode,
+    system_dark: bool,
+    wallpaper_active: bool,
+) -> bool {
+    wallpaper_active
+        || match mode {
+            crate::preferences::ColorMode::Light => false,
+            crate::preferences::ColorMode::Dark => true,
+            crate::preferences::ColorMode::System => system_dark,
+        }
+}
+
+fn effective_tint(global_tint: bool, wallpaper_active: bool) -> bool {
+    wallpaper_active || global_tint
+}
+
+fn cover_source_color(
+    wallpaper_active: bool,
+    follow_cover_color: bool,
+    wallpaper_color: Option<u32>,
+    cover_color: Option<u32>,
+) -> Option<u32> {
+    if wallpaper_active {
+        wallpaper_color
+    } else if follow_cover_color {
+        cover_color
+    } else {
+        None
+    }
+}
+
 pub fn apply(mode: crate::preferences::ColorMode, cx: &mut App) {
-    let dark = match mode {
-        crate::preferences::ColorMode::Light => false,
-        crate::preferences::ColorMode::Dark => true,
-        crate::preferences::ColorMode::System => matches!(
+    let wallpaper_active = wallpaper_active(cx);
+    let dark = effective_dark(
+        mode,
+        matches!(
             cx.window_appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
-    };
+        wallpaper_active,
+    );
     let preferences = cx.global::<crate::preferences::Preferences>();
     use crate::preferences::ThemeSource;
     let source = match preferences.theme_source {
         ThemeSource::Default => Some(tokens::DEFAULT_PRIMARY),
         ThemeSource::Custom => Some(preferences.custom_color),
-        ThemeSource::Cover => preferences
-            .follow_cover_color
-            .then(|| cx.try_global::<CoverColor>().and_then(|v| v.0))
-            .flatten(),
+        ThemeSource::Cover => cover_source_color(
+            wallpaper_active,
+            preferences.follow_cover_color,
+            cx.try_global::<WallpaperColor>().and_then(|value| value.0),
+            cx.try_global::<CoverColor>().and_then(|value| value.0),
+        ),
         ThemeSource::Neutral => None,
     };
-    apply_palette(dark, generate(dark, source, preferences.global_tint), cx);
+    let tint = effective_tint(preferences.global_tint, wallpaper_active);
+    apply_palette(dark, generate(dark, source, tint), cx);
+}
+
+pub fn window_panel(cx: &App) -> Hsla {
+    let colors = colors(cx);
+    if wallpaper_active(cx) {
+        let mut color: Hsla = rgb(colors.bright).into();
+        color.a = 0.22;
+        color
+    } else {
+        rgb(colors.panel).into()
+    }
+}
+
+pub fn window_footer(cx: &App) -> Hsla {
+    let colors = colors(cx);
+    if wallpaper_active(cx) {
+        let mut color: Hsla = rgb(colors.bright).into();
+        color.a = 0.7;
+        color
+    } else {
+        rgb(colors.panel).into()
+    }
 }
 
 fn apply_palette(dark: bool, palette: Colors, cx: &mut App) {
@@ -203,7 +308,8 @@ pub fn cover(edge: f32, radius: f32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{generate, neutral};
+    use super::{cover_source_color, effective_dark, effective_tint, generate, neutral};
+    use crate::preferences::ColorMode;
     #[test]
     fn palette_matches_installed_next_in_both_modes() {
         for (dark, expected) in [
@@ -238,5 +344,27 @@ mod tests {
         }
         assert_eq!(generate(true, Some(0xfe7971), false).accent, 0xffdad6);
         assert_eq!(generate(false, Some(0xfe7971), false).accent, 0x2c1513);
+    }
+
+    #[test]
+    fn loaded_wallpaper_overrides_saved_mode_and_tint_only_effectively() {
+        assert!(effective_dark(ColorMode::Light, false, true));
+        assert!(effective_dark(ColorMode::System, false, true));
+        assert!(!effective_dark(ColorMode::Light, true, false));
+        assert!(effective_tint(false, true));
+        assert!(!effective_tint(false, false));
+        assert!(effective_tint(true, false));
+        assert_eq!(
+            cover_source_color(true, true, Some(0x123456), Some(0xabcdef)),
+            Some(0x123456)
+        );
+        assert_eq!(
+            cover_source_color(false, true, Some(0x123456), Some(0xabcdef)),
+            Some(0xabcdef)
+        );
+        assert_eq!(
+            cover_source_color(false, false, Some(0x123456), Some(0xabcdef)),
+            None
+        );
     }
 }

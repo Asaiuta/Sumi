@@ -20,10 +20,11 @@ pub enum Scope {
     TimedText,
     Spectrum,
     SeekTooltip,
+    Wallpaper,
 }
 
 impl Scope {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Sidebar,
         Self::Player,
         Self::DesktopLyrics,
@@ -41,6 +42,7 @@ impl Scope {
         Self::TimedText,
         Self::Spectrum,
         Self::SeekTooltip,
+        Self::Wallpaper,
     ];
 }
 
@@ -60,6 +62,7 @@ pub(super) enum Impact {
     Locale,
     Fonts,
     Theme,
+    Wallpaper,
     FollowCover,
     Motion,
     SharedElements,
@@ -121,6 +124,13 @@ impl Changes {
                 self.theme = true;
                 self.refresh = true;
                 &[Scope::Player]
+            }
+            Impact::Wallpaper => {
+                if a.appearance_style != b.appearance_style {
+                    self.theme = true;
+                    self.refresh = true;
+                }
+                &[Scope::Wallpaper]
             }
             Impact::FollowCover => {
                 if b.theme_source == ThemeSource::Cover {
@@ -552,5 +562,21 @@ mod tests {
         let changed = Changes::between(&original, &next);
         assert!(changed.theme && changed.refresh);
         assert!(changed.scopes[Scope::DesktopLyrics as usize]);
+    }
+
+    #[test]
+    fn wallpaper_parameters_wake_wallpaper_only_but_style_refreshes_theme() {
+        let original = Preferences::default();
+        let mut next = original.clone();
+        next.image_background.blur = 20.;
+        let changed = Changes::between(&original, &next);
+        assert_scopes(changed.scopes, &[Scope::Wallpaper]);
+        assert!(!changed.theme && !changed.refresh);
+
+        next = original.clone();
+        next.appearance_style = super::AppearanceStyle::Image;
+        let changed = Changes::between(&original, &next);
+        assert_scopes(changed.scopes, &[Scope::Wallpaper]);
+        assert!(changed.theme && changed.refresh);
     }
 }

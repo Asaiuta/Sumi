@@ -12,7 +12,13 @@ use sumi_application::{
 };
 const LIMIT: u64 = 512 * 1024;
 const FORMAT: &str = "sumi-gpui-preferences";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+fn portable_preferences(mut preferences: Preferences) -> Preferences {
+    preferences.image_background.path = None;
+    preferences
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Backup {
     format: String,
@@ -40,7 +46,7 @@ impl Backup {
         let backup = Self {
             format: FORMAT.into(),
             version: VERSION,
-            preferences,
+            preferences: portable_preferences(preferences),
             domains,
         };
         backup.validate()?;
@@ -99,10 +105,8 @@ impl Backup {
             .context(crate::tm!("preferences.search_history_is_missing"))?;
         self.service_settings()?.restore(paths)?;
         crate::json_store::write(&paths.app_data_dir.join("search-history.json"), history)?;
-        crate::json_store::write(
-            &paths.app_data_dir.join("preferences.json"),
-            &self.preferences,
-        )
+        let preferences = portable_preferences(self.preferences.clone());
+        crate::json_store::write(&paths.app_data_dir.join("preferences.json"), &preferences)
     }
 }
 
@@ -153,6 +157,26 @@ mod tests {
     }
 
     #[test]
+    fn captured_backups_are_portable_without_wallpaper_paths() {
+        let mut preferences = Preferences::default();
+        preferences.image_background.path =
+            Some(std::path::PathBuf::from("C:/private/wallpaper.png"));
+        let backup = Backup::capture(
+            preferences,
+            EngineSettings::application_defaults(),
+            OnlineSettings::default(),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(backup.preferences.image_background.path.is_none());
+        let document = serde_json::to_value(backup).unwrap();
+        assert_eq!(
+            document["preferences"]["image_background"]["path"],
+            Value::Null
+        );
+    }
+
+    #[test]
     fn backup_requires_complete_current_online_settings() {
         let backup = Backup::capture(
             Preferences::default(),
@@ -173,17 +197,22 @@ mod tests {
     }
 
     #[test]
-    fn version_one_backup_is_rejected() {
-        assert!(
-            decode(br#"{"format":"sumi-gpui-preferences","version":1,"preferences":{}}"#).is_err()
-        );
+    fn previous_backup_versions_are_rejected() {
+        for version in [1, 2] {
+            let document = serde_json::json!({
+                "format": FORMAT,
+                "version": version,
+                "preferences": {}
+            });
+            assert!(decode(&serde_json::to_vec(&document).unwrap()).is_err());
+        }
     }
 
     #[test]
     fn reject_unrelated_oversized_and_future_documents() {
         assert!(decode(br#"{}"#).is_err());
         assert!(
-            decode(br#"{"format":"sumi-gpui-preferences","version":2,"preferences":{}}"#).is_err()
+            decode(br#"{"format":"sumi-gpui-preferences","version":3,"preferences":{}}"#).is_err()
         );
         assert!(decode(&vec![b' '; LIMIT as usize + 1]).is_err());
         let mut future = serde_json::to_value(
@@ -196,7 +225,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        future["version"] = 3.into();
+        future["version"] = 4.into();
         assert!(decode(&serde_json::to_vec(&future).unwrap()).is_err());
     }
 }

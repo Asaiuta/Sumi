@@ -223,7 +223,7 @@ impl PlayerView {
             .w_full()
             .h(px(80.))
             .flex_shrink_0()
-            .bg(rgb(crate::theme::colors(cx).panel))
+            .bg(crate::theme::window_footer(cx))
             .border_t_1()
             .border_color(tint(crate::theme::colors(cx).accent, 0.1));
         if compact_layout(width) {
