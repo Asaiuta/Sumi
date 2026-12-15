@@ -127,26 +127,35 @@ pub(crate) fn create_state(
             )
             .map_err(std::io::Error::other)?;
     }
-    let network_clients = Arc::new(
-        super::network::NetworkHttpClients::build(&network_config)
-            .map_err(std::io::Error::other)?,
-    );
-    let ncm_client = Arc::new(sumi_ncm_api::NcmApiClient::new().map_err(std::io::Error::other)?);
-    ncm_client.set_http_client(network_clients.ncm.clone());
-    ncm_client.set_real_ip_enabled(network_config.netease_real_ip);
-
     let online_settings = Arc::new(super::settings_file::SettingsFile::<
         super::online::OnlineSettings,
     >::load(
         runtime_paths.app_data_dir.join(FILE_ONLINE_SETTINGS)
     ));
     let online_cfg = online_settings.get();
-    let ncm_audio_cache = Arc::new(crate::application::online::audio_cache::NcmAudioCache::new(
-        runtime_paths.cache_dir.clone(),
-        online_cfg.cache_max_bytes,
-        online_cfg.cache_enabled,
-    ));
-    ncm_audio_cache.set_client(network_clients.audio_cache.clone());
+    // reqwest::blocking client construction panics inside a Tokio runtime. Keep
+    // both blocking-client constructors on a plain OS thread before publishing state.
+    let (network_clients, ncm_audio_cache) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let network_clients = super::network::NetworkHttpClients::build(&network_config)
+                    .map_err(std::io::Error::other)?;
+                let ncm_audio_cache = crate::application::online::audio_cache::NcmAudioCache::new(
+                    runtime_paths.cache_dir.clone(),
+                    online_cfg.cache_max_bytes,
+                    online_cfg.cache_enabled,
+                );
+                ncm_audio_cache.set_client(network_clients.audio_cache.clone());
+                Ok::<_, std::io::Error>((Arc::new(network_clients), Arc::new(ncm_audio_cache)))
+            })
+            .join()
+            .map_err(|_| {
+                std::io::Error::other("Blocking HTTP client construction thread panicked")
+            })?
+    })?;
+    let ncm_client = Arc::new(sumi_ncm_api::NcmApiClient::new().map_err(std::io::Error::other)?);
+    ncm_client.set_http_client(network_clients.ncm.clone());
+    ncm_client.set_real_ip_enabled(network_config.netease_real_ip);
 
     let db_jobs = Arc::new(Jobs::new(tokio::runtime::Handle::current(), 64));
     let changes = Arc::new(super::changes::Changes::default());
