@@ -1,0 +1,34 @@
+# Build artifacts
+/target/
+/crates/*/target/
+
+# This crate is published from a workspace; the lockfile is tracked at the
+# workspace root, not here.
+Cargo.lock
+
+# Editor / OS noise
+*.swp
+.DS_Store
+__pycache__/
+
+# Local agent-tooling scaffolding (per-developer, not part of the crate).
+.agents/
+.claude/
+.codex/
+.pi-subagents/
+.snow/
+AGENTS.md
+
+# Scratch space for local tooling runs (semver baselines, throwaway artifacts).
+/.tmp/
+
+# Optional local EBU Tech 3341/3342 reference corpus. The quality benchmark
+# discovers this checkout at libebur128/test, but the corpus is not distributed
+# with this crate.
+/libebur128/
+
+# Local research workspace. The Trellis task tree and the agent memory notes
+# live on this machine only: they are deliberately neither tracked nor
+# published, and deleting them does not affect the crate.
+.trellis/
+.workbuddy/

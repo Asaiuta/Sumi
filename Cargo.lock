@@ -558,7 +558,6 @@ dependencies = [
 [[package]]
 name = "audio-engine-core"
 version = "2.2.0"
-source = "git+https://github.com/Asaiuta/audio-engine-core?rev=c5a5e86#c5a5e86021d64cbecfc17eac0bdb11fd97cc7c91"
 dependencies = [
  "ebur128",
  "log",

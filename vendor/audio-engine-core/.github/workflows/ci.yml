@@ -1,0 +1,399 @@
+name: CI
+
+# Continuous integration for the audio-engine-core / audio-automix workspace.
+# Runs format/lint/doc checks plus a cross-platform test matrix that exercises
+# the native libsoxr dependency on each OS.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Fast feedback: formatting, lints, and documentation on a single platform.
+  lint:
+    name: fmt + clippy + doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libsoxr
+        run: sudo apt-get update && sudo apt-get install -y libsoxr-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: AutoMix corpus provisioning tests
+        run: python3 -B -m unittest discover -s crates/audio-automix/benches/support/automix_accuracy -p 'test_*.py'
+
+      - name: clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: clippy (default features)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: clippy (pure-Rust rubato backend)
+        run: cargo clippy --workspace --all-targets --no-default-features --features rubato -- -D warnings
+
+      # Mirror the docs.rs build. libsoxr-sys skips its pkg-config probe when
+      # DOCS_RS is set and ships pregenerated FFI bindings, so doc builds need
+      # no system libsoxr -- we set DOCS_RS here to verify that path stays green.
+      - name: doc (docs.rs parity)
+        env:
+          DOCS_RS: "1"
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps --all-features
+
+  # Prove the MSRV declared in Cargo.toml, which is a SemVer-relevant promise.
+  # This checks the library only, not --all-targets: dev-dependencies (notably
+  # the public-api baseline tooling) carry their own, higher minimums, and the
+  # MSRV is a promise to consumers, who build the library and nothing else.
+  msrv:
+    name: msrv (declared rust-version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libsoxr
+        run: sudo apt-get update && sudo apt-get install -y libsoxr-dev
+
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          version="$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "Cargo.toml declares no rust-version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install the declared MSRV toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check (all features)
+        run: cargo check --workspace --all-features
+
+      - name: Check (default features)
+        run: cargo check --workspace
+
+      - name: Check (pure Rust backend)
+        run: cargo check --workspace --no-default-features --features rubato
+
+  # Compare the public surface of both supported feature matrices against the
+  # snapshots committed under tests/. Rustdoc JSON is nightly-only and its
+  # format is unstable, so the toolchain date is pinned; it must be kept in sync
+  # with PINNED_NIGHTLY in tests/public_api.rs.
+  public-api:
+    name: public API + SemVer baseline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libsoxr
+        run: sudo apt-get update && sudo apt-get install -y libsoxr-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install the pinned nightly used to emit rustdoc JSON
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-07-09
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The test skips when the pinned toolchain is absent, which would make a
+      # broken install look green. Fail loudly here instead.
+      - name: Verify the pinned nightly is installed
+        run: rustup run nightly-2026-07-09 rustdoc --version
+
+      - name: Public API surface matches the committed baseline
+        run: cargo test --workspace --test public_api -- --test-threads=1
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks@0.50.0
+
+      # The reviewed 2.1 baseline includes the documented equalizer migration.
+      # Keep a real minor-release compatibility check; --release-type major
+      # skips all checks. See tests/semver-baseline/README.md for provenance.
+      - name: SemVer compatibility (all features)
+        run: >-
+          cargo semver-checks
+          --baseline-rustdoc tests/semver-baseline/all-features/audio_engine_core.json
+          --current-rustdoc target/public-api/all-features/doc/audio_engine_core.json
+          --release-type minor
+
+      - name: SemVer compatibility (pure Rust backend)
+        run: >-
+          cargo semver-checks
+          --baseline-rustdoc tests/semver-baseline/rubato/audio_engine_core.json
+          --current-rustdoc target/public-api/rubato/doc/audio_engine_core.json
+          --release-type minor
+
+      # The surface a plain `cargo add` produces. Neither matrix above covers it:
+      # all-features enables `soxr`, which wins the backend priority, and the
+      # rubato matrix drops `http` and `loudness-db`.
+      - name: SemVer compatibility (default features)
+        run: >-
+          cargo semver-checks
+          --baseline-rustdoc tests/semver-baseline/default/audio_engine_core.json
+          --current-rustdoc target/public-api/default/doc/audio_engine_core.json
+          --release-type minor
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libsoxr (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsoxr-dev
+
+      - name: Install libsoxr (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libsoxr
+
+      # libsoxr-sys probes the native library with pkg-config only (no vcpkg
+      # support), so on Windows we provide soxr + pkgconf via MSYS2/UCRT64. The
+      # crate stays on the default MSVC toolchain; build.rs turns the MinGW DLL
+      # into an MSVC import library with gendef + lib.exe (hence the tools pkg).
+      - name: Set up MSYS2 with soxr + pkg-config (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-libsoxr
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-tools
+
+      - name: Expose MSYS2 soxr to the MSVC build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ucrt = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
+          "$ucrt\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "PKG_CONFIG_PATH=$ucrt\lib\pkgconfig" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --all-features
+
+      - name: Test (all features)
+        run: cargo test --workspace --all-features
+
+      # The feature set a plain `cargo add` selects: the pure-Rust rubato backend
+      # plus http/loudness-db, which is neither `--all-features` (soxr wins
+      # there) nor the bare rubato matrix.
+      - name: Test (default features)
+        run: cargo test --workspace
+
+      - name: AutoMix builds without sibling feature unification
+        run: cargo check -p audio-automix --no-default-features --features rubato --all-targets
+
+      - name: Test (no default features, rubato backend)
+        run: cargo test --workspace --no-default-features --features rubato
+
+  # Prove the pure-Rust build path on a runner with no libsoxr installed:
+  # the default feature set, and `default-features = false` plus `rubato`, must
+  # both need no native library at build, link, or test time.
+  pure-rust:
+    name: test (pure Rust, no libsoxr)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The default feature set links no native library, so this must
+      # succeed on a runner that has never seen libsoxr.
+      - name: Build (default features, no native dependencies)
+        run: cargo build --workspace
+
+      - name: Test (default features, no native dependencies)
+        run: cargo test --workspace
+
+      - name: Build (no native dependencies)
+        run: cargo build --workspace --no-default-features --features rubato
+
+      - name: Test (no native dependencies)
+        run: cargo test --workspace --no-default-features --features rubato
+
+      - name: Decoder quick report gate (pure Rust feature set)
+        run: >-
+          cargo bench --bench audio_decoder_perf
+          --no-default-features --features rubato --
+          --quick --enforce
+          --out target/bench-reports/decoder-rubato-quick.json
+
+      - name: Component quick report gate (pure Rust feature set)
+        if: always()
+        run: >-
+          cargo bench --bench audio_component_perf
+          --no-default-features --features rubato --
+          --quick --enforce
+          --out target/bench-reports/component-rubato-quick.json
+
+      - name: Lifecycle-memory quick report gate (pure Rust feature set)
+        if: always()
+        run: >-
+          cargo bench --bench audio_lifecycle_memory_perf
+          --no-default-features --features rubato --
+          --quick --enforce
+          --out target/bench-reports/lifecycle-rubato-quick.json
+
+      - name: Upload pure-Rust benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-performance-rubato-${{ github.sha }}
+          path: target/bench-reports/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Deterministic quality gates plus machine-readable realtime evidence. The
+  # shared runner does not enforce an absolute timing budget; a compatible
+  # baseline must be supplied explicitly to enable the 10% median gate.
+  quality-performance-gates:
+    name: quality + realtime quick gates
+    runs-on: ubuntu-latest
+    env:
+      AUDIO_BENCH_REVISION: ${{ github.sha }}
+      AUDIO_BENCH_DIRTY: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libsoxr
+        run: sudo apt-get update && sudo apt-get install -y libsoxr-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Objective audio-quality quick gate
+        run: >-
+          cargo bench --bench audio_quality_measurements --
+          --quick --enforce
+          --out target/bench-reports/audio-quality-quick.json
+
+      - name: AutoMix synthetic accuracy gate
+        run: cargo bench -p audio-automix --bench audio_automix_accuracy -- --quick --enforce --out target/bench-reports/automix-accuracy.json
+
+      - name: AutoMix cost report
+        run: cargo bench -p audio-automix --bench audio_automix_perf -- --quick --out target/bench-reports/automix-perf.json
+
+      - name: Callback-chain quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_callback_chain_perf --
+          --quick --enforce
+          --out target/bench-reports/callback-chain-quick.json
+
+      - name: Callback-tail quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_callback_tail_perf --
+          --quick --enforce
+          --out target/bench-reports/callback-tail-quick.json
+
+      - name: Offline-render quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_output_render_perf --
+          --quick --enforce
+          --out target/bench-reports/output-render-quick.json
+
+      - name: Streaming-resampler quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_resampler_streaming_perf --
+          --quick --enforce
+          --out target/bench-reports/streaming-resampler-quick.json
+
+      - name: FIR-EQ quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_fir_eq_perf --
+          --quick --enforce
+          --out target/bench-reports/fir-eq-quick.json
+
+      - name: Decoder/startup quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_decoder_perf --
+          --quick --enforce
+          --out target/bench-reports/decoder-quick.json
+
+      - name: Public-component quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_component_perf --
+          --quick --enforce
+          --out target/bench-reports/component-quick.json
+
+      - name: Lifecycle-memory quick report gate
+        if: always()
+        run: >-
+          cargo bench --bench audio_lifecycle_memory_perf --
+          --quick --enforce
+          --out target/bench-reports/lifecycle-memory-quick.json
+
+      - name: Upload quality and performance reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-quality-performance-${{ github.sha }}
+          path: target/bench-reports/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Verify the crate packages cleanly the same way `cargo publish` would.
+  package:
+    name: package (publish dry-run)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libsoxr
+        run: sudo apt-get update && sudo apt-get install -y libsoxr-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo package --workspace
+        run: cargo package --workspace --all-features

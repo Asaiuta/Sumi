@@ -1,0 +1,94 @@
+audio-engine-core
+Copyright (c) 2026 Asaiuta and the Lyne audio-engine-core contributors
+
+This product is licensed under the terms of either the MIT license or the
+Apache License, Version 2.0, at your option. See LICENSE-MIT and LICENSE-APACHE.
+
+-------------------------------------------------------------------------------
+Third-party native dependency: SoXR (libsoxr)
+-------------------------------------------------------------------------------
+
+This crate links against the SoXR resampling library (libsoxr) through the
+`soxr` crate. libsoxr is distributed under the GNU Lesser General Public
+License, version 2.1 (LGPL-2.1).
+
+libsoxr is a separate work, not part of this crate's source. The permissive
+MIT/Apache-2.0 license of audio-engine-core applies only to the Rust source in
+this crate. When you build or distribute a binary that statically links
+libsoxr, the LGPL-2.1 terms for libsoxr still apply — most notably the
+requirement to allow the end user to relink against a modified libsoxr.
+
+For LGPL-2.1 compliance options (dynamic linking, providing object files, or
+otherwise enabling relinking), see the libsoxr project:
+  https://sourceforge.net/projects/soxr/
+
+SoXR-backed resampling is selected by the `soxr` Cargo feature, which is NOT
+enabled by default. The default feature set selects the pure-Rust `rubato`
+resampler backend and does not link libsoxr, so a default build carries no
+LGPL-2.1 obligation. The obligations described above apply only when you opt in
+with `features = ["soxr"]` (or enable it transitively, e.g. via
+`--all-features`). See README.md for current feature and native dependency
+details.
+
+-------------------------------------------------------------------------------
+Crossfeed topology reference: libbs2b
+-------------------------------------------------------------------------------
+
+The Bauer crossfeed coefficient topology in `src/processor/crossfeed.rs` is
+adapted from libbs2b:
+  https://github.com/alexmarsev/libbs2b
+
+Copyright (c) 2005 Boris Mikhaylov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+Owned resampler arithmetic adapted from Rubato 4.0.0 and RealFFT 3.5.0
+-------------------------------------------------------------------------------
+
+The filter design, sinc interpolation/clock convention, and SIMD reductions in
+src/processor/resampler/rust_backend/ are adapted from Rubato 4.0.0:
+  https://github.com/HEnquist/rubato
+
+The fused inverse-FFT preparation in rust_backend/fft.rs adapts the real-inverse
+packing equations from RealFFT 3.5.0, also by Henrik Enquist:
+  https://github.com/HEnquist/realfft
+
+The project selects the following MIT license for these portions. The owned
+stream scheduling/history and integration do not require the Rubato crate.
+
+Copyright (c) 2020 Henrik Enquist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

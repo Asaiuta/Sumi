@@ -8,7 +8,7 @@ description = "Shared application services, persistence, and audio playback runt
 
 [dependencies]
 futures-util = { workspace = true }
-audio-engine-core = { git = "https://github.com/Asaiuta/audio-engine-core", rev = "c5a5e86", default-features = false, features = ["http", "loudness-db", "rubato", "stretch"] }
+audio-engine-core = { path = "../../vendor/audio-engine-core", default-features = false, features = ["http", "loudness-db", "rubato", "stretch"] }
 # --- Core Audio ---
 lofty = "0.22"
 symphonia = { version = "0.6", features = ["all"] }

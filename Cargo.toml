@@ -15,6 +15,7 @@ exclude = [
     "vendor/gpui-component",
     "vendor/gpui-pre",
     "vendor/gpui-pre-windows",
+    "vendor/audio-engine-core",
 ]
 
 [workspace.dependencies]
