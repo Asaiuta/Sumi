@@ -8,6 +8,7 @@ pub mod instance;
 mod native;
 #[cfg(windows)]
 mod orpheus;
+mod paths;
 #[cfg(windows)]
 mod popup;
 #[cfg(windows)]
@@ -18,6 +19,10 @@ mod taskbar;
 mod taskbar_preview;
 #[cfg(windows)]
 mod tray;
+
+pub(crate) use paths::data_directory;
+pub(crate) const HAS_WASAPI_EXCLUSIVE_OUTPUT: bool =
+    sumi_application::player::SUPPORTS_WASAPI_EXCLUSIVE_OUTPUT;
 
 #[cfg(windows)]
 pub(crate) use native::configure_borderless_popup;

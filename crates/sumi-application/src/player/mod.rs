@@ -35,6 +35,9 @@ mod workers;
 
 pub use ab_loop::{AbLoopAction, AbLoopError, AbLoopMode, AbLoopSnapshot};
 
+/// Whether the current target supports WASAPI-exclusive output.
+pub const SUPPORTS_WASAPI_EXCLUSIVE_OUTPUT: bool = cfg!(windows);
+
 // Re-exports
 pub use callback::{CallbackContext, CallbackScratch, FinalNoiseShaper, audio_callback_lockfree};
 pub use dsp::{DspContextParameters, LockfreeDspContext};
@@ -977,8 +980,24 @@ mod tests {
         player.set_exclusive_mode(true);
         let request = *player.shared_state.settings_runtime.output_requested.read();
         assert_eq!(request.device_id, Some(3));
-        assert!(request.exclusive_mode);
+        assert_eq!(request.exclusive_mode, SUPPORTS_WASAPI_EXCLUSIVE_OUTPUT);
         assert_eq!(request.revision, 0);
+    }
+
+    #[test]
+    fn loaded_exclusive_mode_is_gated_by_platform() {
+        let mut settings = EngineSettings::default();
+        settings.exclusive_mode = true;
+        let player = AudioPlayer::new(settings).expect("player initialization");
+        let expected = SUPPORTS_WASAPI_EXCLUSIVE_OUTPUT;
+        let request = *player.shared_state.settings_runtime.output_requested.read();
+
+        assert_eq!(player.settings().exclusive_mode, expected);
+        assert_eq!(request.exclusive_mode, expected);
+        assert_eq!(
+            player.shared_state.exclusive_mode.load(Ordering::Relaxed),
+            expected
+        );
     }
 
     #[test]

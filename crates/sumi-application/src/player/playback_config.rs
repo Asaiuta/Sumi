@@ -5,6 +5,10 @@ use std::sync::atomic::Ordering;
 use super::AudioPlayer;
 use crate::config::{EngineSettings, SettingField, TransitionMode};
 
+fn effective_exclusive_mode(enabled: bool) -> bool {
+    crate::player::SUPPORTS_WASAPI_EXCLUSIVE_OUTPUT && enabled
+}
+
 impl AudioPlayer {
     pub fn get_target_sample_rate(&self) -> Option<u32> {
         self.config.target_samplerate
@@ -52,6 +56,7 @@ impl AudioPlayer {
     }
 
     pub fn set_exclusive_mode(&mut self, enabled: bool) {
+        let enabled = effective_exclusive_mode(enabled);
         self.config.exclusive_mode = enabled;
         self.shared_state
             .settings_runtime
@@ -186,6 +191,7 @@ impl AudioPlayer {
             );
         }
         self.config = desired.clone();
+        self.config.exclusive_mode = effective_exclusive_mode(self.config.exclusive_mode);
         Ok(())
     }
 

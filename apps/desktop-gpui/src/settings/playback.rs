@@ -417,106 +417,103 @@ impl SettingsView {
         let owner = cx.entity().downgrade();
         let remember_model = self.audio.clone();
         let pause_model = self.audio.clone();
-        sections.push(self.section(
-            "player.output_device",
-            [
-                self.row(
-                    settings::OUTPUT_DEVICE,
-                    move |_window, _cx| {
-                        crate::select_field::SelectField::new(
-                            "audio-device",
-                            crate::i18n::text(settings::OUTPUT_DEVICE.key),
-                            &options,
-                            selected,
-                        )
-                        .scaled(self.scale)
-                        .disabled(device_disabled)
-                        .on_change(move |index, _, cx| {
-                            model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
+        let mut output_rows = vec![
+            self.row(
+                settings::OUTPUT_DEVICE,
+                move |_window, _cx| {
+                    crate::select_field::SelectField::new(
+                        "audio-device",
+                        crate::i18n::text(settings::OUTPUT_DEVICE.key),
+                        &options,
+                        selected,
+                    )
+                    .scaled(self.scale)
+                    .disabled(device_disabled)
+                    .on_change(move |index, _, cx| {
+                        model.update(cx, |m, cx| m.change(Change::Device(ids[index]), cx))
+                    })
+                },
+                cx,
+                window,
+            ),
+            self.row(
+                settings::REMEMBER_DEVICE_VOLUME,
+                move |window, cx| {
+                    crate::controls::toggle_scaled(
+                        "remember-device-volume",
+                        crate::i18n::text(settings::REMEMBER_DEVICE_VOLUME.key),
+                        remember_device_volume,
+                        self.scale,
+                        window,
+                        cx,
+                    )
+                    .disabled(disabled)
+                    .on_change(move |value, _, _, cx| {
+                        remember_model.update(cx, |m, cx| {
+                            m.change(Change::RememberDeviceVolume(value), cx)
                         })
-                    },
-                    cx,
+                    })
+                },
+                cx,
+                window,
+            ),
+        ];
+        if crate::platform::HAS_WASAPI_EXCLUSIVE_OUTPUT {
+            output_rows.push(self.row(
+                settings::AUDIO_OUTPUT_MODE,
+                move |_window, _cx| {
+                    crate::select_field::SelectField::new(
+                        "audio-output-mode",
+                        crate::i18n::text(settings::AUDIO_OUTPUT_MODE.key),
+                        &[
+                            crate::tr!("player.shared_mode"),
+                            crate::tr!("settings.wasapi_exclusive_mode"),
+                        ],
+                        usize::from(exclusive),
+                    )
+                    .scaled(self.scale)
+                    .disabled(disabled)
+                    .on_change(move |index, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if index == usize::from(exclusive) {
+                                return;
+                            }
+                            if index == 1 {
+                                this.audio_restore_focus.capture(window, cx);
+                                this.exclusive_confirm = true;
+                                this.audio_confirm_focus.focus(window, cx);
+                                cx.notify();
+                            } else {
+                                this.audio
+                                    .update(cx, |m, cx| m.change(Change::Exclusive(false), cx));
+                            }
+                        });
+                    })
+                },
+                cx,
+                window,
+            ));
+        }
+        output_rows.push(self.row(
+            settings::PAUSE_ON_DEVICE_SWITCH,
+            move |window, cx| {
+                crate::controls::toggle_scaled(
+                    "pause-on-device-switch",
+                    crate::i18n::text(settings::PAUSE_ON_DEVICE_SWITCH.key),
+                    pause_on_device_switch,
+                    self.scale,
                     window,
-                ),
-                self.row(
-                    settings::REMEMBER_DEVICE_VOLUME,
-                    move |window, cx| {
-                        crate::controls::toggle_scaled(
-                            "remember-device-volume",
-                            crate::i18n::text(settings::REMEMBER_DEVICE_VOLUME.key),
-                            remember_device_volume,
-                            self.scale,
-                            window,
-                            cx,
-                        )
-                        .disabled(disabled)
-                        .on_change(move |value, _, _, cx| {
-                            remember_model.update(cx, |m, cx| {
-                                m.change(Change::RememberDeviceVolume(value), cx)
-                            })
-                        })
-                    },
                     cx,
-                    window,
-                ),
-                self.row(
-                    settings::AUDIO_OUTPUT_MODE,
-                    move |_window, _cx| {
-                        crate::select_field::SelectField::new(
-                            "audio-output-mode",
-                            crate::i18n::text(settings::AUDIO_OUTPUT_MODE.key),
-                            &[
-                                crate::tr!("player.shared_mode"),
-                                crate::tr!("settings.wasapi_exclusive_mode"),
-                            ],
-                            usize::from(exclusive),
-                        )
-                        .scaled(self.scale)
-                        .disabled(disabled)
-                        .on_change(move |index, window, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                if index == usize::from(exclusive) {
-                                    return;
-                                }
-                                if index == 1 {
-                                    this.audio_restore_focus.capture(window, cx);
-                                    this.exclusive_confirm = true;
-                                    this.audio_confirm_focus.focus(window, cx);
-                                    cx.notify();
-                                } else {
-                                    this.audio
-                                        .update(cx, |m, cx| m.change(Change::Exclusive(false), cx));
-                                }
-                            });
-                        })
-                    },
-                    cx,
-                    window,
-                ),
-                self.row(
-                    settings::PAUSE_ON_DEVICE_SWITCH,
-                    move |window, cx| {
-                        crate::controls::toggle_scaled(
-                            "pause-on-device-switch",
-                            crate::i18n::text(settings::PAUSE_ON_DEVICE_SWITCH.key),
-                            pause_on_device_switch,
-                            self.scale,
-                            window,
-                            cx,
-                        )
-                        .disabled(disabled)
-                        .on_change(move |value, _, _, cx| {
-                            pause_model.update(cx, |m, cx| {
-                                m.change(Change::PauseOnDeviceSwitch(value), cx)
-                            })
-                        })
-                    },
-                    cx,
-                    window,
-                ),
-            ],
+                )
+                .disabled(disabled)
+                .on_change(move |value, _, _, cx| {
+                    pause_model.update(cx, |m, cx| m.change(Change::PauseOnDeviceSwitch(value), cx))
+                })
+            },
             cx,
+            window,
         ));
+        sections.push(self.section("player.output_device", output_rows, cx));
         sections
     }
 

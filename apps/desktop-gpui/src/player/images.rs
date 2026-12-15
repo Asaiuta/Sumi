@@ -510,7 +510,6 @@ impl Pipeline {
         let pixels = self.artwork.pixels.clone();
         // GPU descriptors contain no pixel processing. Commit already-decoded
         // artwork in this render so the first frame needs no worker round trip.
-        #[cfg(windows)]
         if pixels.is_some() {
             let result = crate::background::prepare_scene(
                 crate::background::SceneArtwork {
@@ -523,33 +522,24 @@ impl Pipeline {
             self.prepare_background(cx);
             return;
         }
-        #[cfg(not(windows))]
-        {
-            let _ = (pixels, fullscreen_pixels);
-            self.background.finish(key, false, false);
-            return;
-        }
-        #[cfg(windows)]
-        {
-            let prepare = cx.background_executor().spawn(async move {
-                crate::background::prepare_scene(
-                    crate::background::SceneArtwork {
-                        pixels,
-                        fullscreen_pixels,
-                    },
-                    key,
-                )
+        let prepare = cx.background_executor().spawn(async move {
+            crate::background::prepare_scene(
+                crate::background::SceneArtwork {
+                    pixels,
+                    fullscreen_pixels,
+                },
+                key,
+            )
+        });
+        self.background_task = Some(cx.spawn(async move |this, cx| {
+            let image = prepare.await;
+            let _ = this.update(cx, |this, cx| {
+                this.background_task = None;
+                this.finish_background(key, image, cx);
+                this.prepare_background(cx);
+                cx.notify();
             });
-            self.background_task = Some(cx.spawn(async move |this, cx| {
-                let image = prepare.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.background_task = None;
-                    this.finish_background(key, image, cx);
-                    this.prepare_background(cx);
-                    cx.notify();
-                });
-            }));
-        }
+        }));
     }
 
     fn finish_background(

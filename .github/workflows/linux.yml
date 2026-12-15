@@ -1,0 +1,50 @@
+name: Linux desktop
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            build-essential \
+            libasound2-dev \
+            libfontconfig-dev \
+            libfreetype6-dev \
+            libvulkan-dev \
+            libvulkan1 \
+            libwayland-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            pkg-config
+
+      - name: Activate the pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build native desktop
+        run: cargo build --locked -p sumi-desktop-gpui
+
+      - name: Test persisted WASAPI mode normalization
+        run: cargo test --locked -p sumi-application --lib player::tests::loaded_exclusive_mode_is_gated_by_platform -- --test-threads=1
+
+      - name: Test Linux data-directory resolver
+        run: cargo test --locked -p sumi-desktop-gpui platform::paths::tests:: -- --test-threads=1
+
+      - name: Test portable artwork ownership
+        run: cargo test --locked -p sumi-desktop-gpui background::portable::tests:: -- --test-threads=1

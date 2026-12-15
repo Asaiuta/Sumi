@@ -8,10 +8,7 @@ use std::{
 };
 use sumi_application::application::{AppOptions, AppRuntime, jobs::Cancellation};
 pub fn data_directory() -> Result<PathBuf> {
-    std::env::var_os("SUMI_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Sumi")))
-        .context("Set SUMI_DATA_DIR for the native application data directory")
+    crate::platform::data_directory()
 }
 pub type Readiness = tokio::sync::oneshot::Receiver<Result<Ready, String>>;
 pub struct Ready {

@@ -89,14 +89,27 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 
 The build script discovers Visual Studio with `vswhere`; a developer prompt or
 `SUMI_VCVARS64` can supply it explicitly. `CARGO_TARGET_DIR` is honored. The
-launcher accepts `-DataDir` and `-Binary`; data defaults to
-`%LOCALAPPDATA%/Sumi`.
+Windows launcher accepts `-DataDir` and `-Binary`; Windows data defaults to
+`%LOCALAPPDATA%/Sumi`. The shared runtime honors `SUMI_DATA_DIR`; Linux defaults
+to `$XDG_DATA_HOME/Sumi`, falling back to `$HOME/.local/share/Sumi`.
 Startup initializes application services off the GPUI thread. Closing signals
 cancellation, then joins owned adapter tasks after the window event loop exits.
 The player and its GPUI interface run without Node, Python or a local listener.
 The optional NetEase web sign-in window uses the Windows WebView2 Runtime and
 hands its NetEase session to the same application service as manual Cookie
 sign-in. QR and manual sign-in are available independently of WebView2.
+
+## Linux status
+
+The Linux code path uses XDG profile directories, shared-mode audio requests and a
+cover-fit artwork fallback. [Linux CI](../../.github/workflows/linux.yml) builds
+the app and runs focused tests, but has not run yet; no Wayland/X11 window or
+local-playback smoke test has been verified.
+
+Linux is not feature-complete. Secure credential protection returns `Unsupported`
+outside Windows; global hotkeys, native file clipboard export, tray/taskbar/SMTC
+and audio capture for song recognition are unavailable. Never store credentials
+in plaintext. No Linux package is produced.
 
 ## Validation
 
@@ -172,10 +185,11 @@ A single writer coalesces edits and drains its final snapshot on normal close.
 Playback history remains backend-owned and follows the existing retention policy;
 it is not a source of lifetime listening-duration statistics.
 
-The blurred artwork background follows SPlayer-Next's centered 1.5× cover
-crop, 45 px pre-scale blur, 1.2× saturation and 50% black overlay. Windows
-produces the composition on the GPU through its existing DirectX renderer.
-The maximum 640-pixel edge limits the final texture to
+The Windows artwork background follows SPlayer-Next's centered 1.5× cover crop,
+45 px pre-scale blur, 1.2× saturation and 50% black overlay, composed by the
+DirectX renderer. The portable backend reuses the current cover with cover-fit;
+blur and soft-mask composition remain Windows-specific.
+The Windows composite's 640-pixel maximum edge limits its final texture to
 1.56 MiB (about 1 MiB at 1220x780); it is not a bound on total process or temporary
 filter memory. Raster sources are admitted only up to 8192 pixels per edge,
 16,777,216 pixels and 64 MiB of decoder-reported pixel data, with image decoder

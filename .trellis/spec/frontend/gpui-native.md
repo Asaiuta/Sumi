@@ -22,7 +22,9 @@ findings belong in the [structural audit](../../research/11-24-gpui-structural-a
 ## Runtime and published state
 
 - One Runtime owns embedded AppRuntime, readiness and joined shutdown. Startup and
-  synchronous service waits run off the GPUI thread. SUMI_DATA_DIR selects the profile.
+  synchronous service waits run off the GPUI thread. SUMI_DATA_DIR overrides the
+  platform profile path. Windows defaults to `%LOCALAPPDATA%/Sumi`; Linux uses an
+  absolute `$XDG_DATA_HOME/Sumi`, falling back to `$HOME/.local/share/Sumi`.
 - First-run onboarding gates fresh profiles whose preferences default to incomplete.
   Only a persisted completion marker skips the guide; database presence and
   missing fields do not imply completion. The six-step guide reuses
@@ -86,6 +88,10 @@ findings belong in the [structural audit](../../research/11-24-gpui-structural-a
   read pages on activation/change; cells subscribe to job progress. Download/upload
   notifications throttle to 200 ms with immediate final bytes. QR status retains
   its separate one-second provider poll.
+
+## Platform boundaries
+
+OS-specific paths, native integrations and rendering belong behind a focused platform adapter or backend. Shared feature code calls a common interface. Do not spread one-off `cfg` checks and fallback behavior across feature call sites as a substitute for a platform implementation; unsupported capabilities remain explicit until their backend is implemented. The effective WASAPI exclusive request is normalized to false at audio configuration ingress on non-Windows; hiding its UI control alone is not enough.
 
 ## Requests, pages and route lifetime
 

@@ -1041,7 +1041,7 @@ impl Render for FullVisuals {
                         .absolute()
                         .inset_0()
                         .size_full()
-                        .object_fit(ObjectFit::Fill),
+                        .object_fit(ObjectFit::Cover),
                 );
             }
             if let Some(image) = &background.current {
@@ -1050,7 +1050,7 @@ impl Render for FullVisuals {
                         .absolute()
                         .inset_0()
                         .size_full()
-                        .object_fit(ObjectFit::Fill)
+                        .object_fit(ObjectFit::Cover)
                         .opacity(background.progress),
                 );
             }
