@@ -329,6 +329,36 @@ impl LibraryService {
             return Err(AppError::InvalidInput("Invalid media_id".into()));
         }
         self.mutate(&[], move |state| {
+            let love_sync = state.lastfm_settings.get();
+            let love_track = love_sync
+                .enabled
+                .then_some(love_sync.love_sync_enabled)
+                .filter(|enabled| *enabled)
+                .and_then(|_| {
+                    state
+                        .app_db
+                        .media_metadata_for_path(&media_id)
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|metadata| {
+                    Some(crate::application::lastfm_api::TrackMetadata {
+                        artist: metadata.artist?.trim().to_owned(),
+                        track: metadata.title?.trim().to_owned(),
+                        album: metadata.album,
+                        context: None,
+                        track_auth: None,
+                        track_number: metadata.track_number,
+                        duration: metadata.duration_secs.and_then(|value| {
+                            (value.is_finite() && value >= 0.0 && value <= (u32::MAX as f64))
+                                .then_some(value.round() as u32)
+                        }),
+                        mbid: None,
+                        album_artist: None,
+                        chosen_by_user: None,
+                    })
+                })
+                .filter(|track| !track.artist.is_empty() && !track.track.is_empty());
             let ids = state
                 .app_db
                 .set_local_track_liked(&media_id, liked)
@@ -337,6 +367,21 @@ impl LibraryService {
             state
                 .changes
                 .publish_event(crate::application::messages::Event::LikesUpdated);
+            if let Some(track) = love_track {
+                if let Some(operation) = state.lastfm.reserve_love_operation(&track) {
+                    let integration = std::sync::Arc::clone(&state.lastfm);
+                    if let Err(error) = state.lastfm_jobs.spawn(async move {
+                        if let Err(error) = integration.set_loved(operation, &track, liked).await {
+                            log::debug!("Last.fm Love Sync was not accepted: {error}");
+                        }
+                        Ok(())
+                    }) {
+                        log::debug!("Last.fm Love Sync was not admitted: {error}");
+                    }
+                } else {
+                    log::debug!("Last.fm Love Sync was not admitted: disabled or saturated");
+                }
+            }
             Ok(ids)
         })
     }

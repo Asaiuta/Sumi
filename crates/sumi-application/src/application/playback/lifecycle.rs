@@ -85,6 +85,7 @@ fn finish_active_session_on_natural_end(data: &Arc<AppState>) {
 
     if let Some(session_id) = data.playback.active_session_id.lock().take() {
         finish_ncm_scrobble_session(data, session_id, "ended");
+        super::lastfm_dispatch::finish(data, session_id);
         if let Err(e) = data
             .app_db
             .finish_playback_session(session_id, "ended", &snapshot)
@@ -211,6 +212,7 @@ pub(super) fn finish_replaced_session(
     super::listening::finish(data)?;
     if let Some(session_id) = previous_session {
         finish_ncm_scrobble_session(data, session_id, "replaced");
+        super::lastfm_dispatch::finish(data, session_id);
         if let Err(e) = data
             .app_db
             .finish_playback_session(session_id, "replaced", snapshot)

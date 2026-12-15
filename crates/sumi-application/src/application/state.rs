@@ -79,6 +79,9 @@ pub struct AppState {
         super::settings_file::SettingsFile<crate::download::DownloadSettings>,
     pub(crate) downloads: super::downloads::DownloadState,
     pub(crate) network: NetworkDomainState,
+    pub(crate) lastfm: Arc<super::lastfm_integration::LastFmIntegration>,
+    pub(crate) lastfm_jobs: Arc<super::jobs::Jobs>,
+    pub(crate) lastfm_settings: super::lastfm_settings::Store,
     /// Runtime directories and files, retained for local diagnostics without
     /// exposing their absolute paths.
     pub runtime_paths: RuntimePaths,
@@ -144,6 +147,7 @@ pub struct PlaybackDomainState {
     pub active_session_id: Mutex<Option<i64>>,
     /// Backend-owned NCM scrobble session accumulator
     pub ncm_scrobble: Mutex<NcmScrobbleState>,
+    pub(crate) lastfm_scrobble: Mutex<HashMap<i64, playback::lastfm_scrobble::Session>>,
     pub(crate) listening: Mutex<playback::listening::ListeningState>,
 }
 

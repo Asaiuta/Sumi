@@ -88,6 +88,9 @@ impl NetworkSettings {
 
 pub(crate) struct NetworkHttpClients {
     pub provider: Client,
+    /// Signed Last.fm requests never follow redirects, preventing a signature
+    /// or session key from being replayed to another origin.
+    pub lastfm: Client,
     pub download: Client,
     pub upload: Client,
     pub artwork: Client,
@@ -123,6 +126,12 @@ impl NetworkHttpClients {
             .redirect(sumi_ncm_api::ncm_redirect_policy())
             .build()
             .map_err(|error| AppError::Failed(format!("Create NCM client: {error}")))?;
+        let lastfm = with_proxy(public_client_builder(settings), settings)?
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|error| AppError::Failed(format!("Create Last.fm client: {error}")))?;
         let audio_cache = with_blocking_proxy(blocking_stream_builder(settings), settings)?
             .redirect(super::transfer_client::cdn_redirects())
             .timeout(Duration::from_secs(12))
@@ -141,6 +150,7 @@ impl NetworkHttpClients {
 
         Ok(Self {
             provider,
+            lastfm,
             download,
             upload,
             artwork,

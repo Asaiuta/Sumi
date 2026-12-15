@@ -70,6 +70,11 @@ pub(crate) fn test_app_state_for_analysis(
     let ncm_client = Arc::new(sumi_ncm_api::NcmApiClient::new().expect("NCM client"));
     ncm_client.set_http_client(network_clients.ncm.clone());
     ncm_client.set_real_ip_enabled(network_config.netease_real_ip);
+    let lastfm = Arc::new(super::lastfm_integration::LastFmIntegration::new(
+        runtime_paths.app_data_dir.clone(),
+        None,
+        None,
+    ));
     Arc::new(AppState {
         changes,
         event_jobs: crate::application::ordered::OrderedJobs::new("sumi-test-events", 8)
@@ -124,6 +129,7 @@ pub(crate) fn test_app_state_for_analysis(
             intent: Default::default(),
             active_session_id: Mutex::new(None),
             ncm_scrobble: Mutex::new(NcmScrobbleState::default()),
+            lastfm_scrobble: Mutex::new(Default::default()),
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
@@ -134,7 +140,7 @@ pub(crate) fn test_app_state_for_analysis(
             account_renewal: Default::default(),
             uploads: Default::default(),
             jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 32)),
-            cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime, 2)),
+            cache_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 2)),
             ncm_client,
             ncm_audio_cache,
             online_settings: Arc::new(super::settings_file::SettingsFile::<
@@ -148,6 +154,13 @@ pub(crate) fn test_app_state_for_analysis(
             settings: network_settings,
             clients: arc_swap::ArcSwap::from(network_clients),
         },
+        lastfm,
+        lastfm_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 8)),
+        lastfm_settings: super::settings_file::SettingsFile::load(
+            runtime_paths
+                .app_data_dir
+                .join(super::lastfm_settings::FILE_LASTFM_SETTINGS),
+        ),
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir

@@ -4,6 +4,8 @@
 use super::{AppError, AppServices, jobs::Ticket, state::AppState, state_view};
 use crate::player::{RepeatMode, ShuffleMode};
 pub(crate) mod ab_loop;
+pub(crate) mod lastfm_dispatch;
+pub(crate) mod lastfm_scrobble;
 pub(crate) mod lifecycle;
 pub(crate) mod listening;
 pub(crate) mod load;
@@ -325,6 +327,7 @@ pub(super) fn apply_transport(
         let (status, kind, position, payload) = match command {
             Transport::Play | Transport::Pause => {
                 ncm_scrobble::sync_ncm_scrobble_segment_from_shared(state, &shared);
+                lastfm_dispatch::sync_from_shared(state, &shared);
                 listening::sync_from_shared(state, &shared);
                 let (status, kind) = if matches!(command, Transport::Play) {
                     ("playing", "play")
@@ -336,6 +339,7 @@ pub(super) fn apply_transport(
             Transport::Stop => {
                 listening::finish(state).map_err(AppError::from)?;
                 ncm_scrobble::finish_ncm_scrobble_session(state, session_id, "stopped");
+                lastfm_dispatch::finish(state, session_id);
                 ("stopped", "stop", runtime.position_secs, None)
             }
             Transport::Seek(position) => (
@@ -468,6 +472,7 @@ pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::J
                         log::warn!("Supervisor failed to preload next queue entry: {error}");
                     }
                     ncm_scrobble::sync_ncm_scrobble_segment_from_shared(&owned, &shared);
+                    lastfm_dispatch::sync_from_shared(&owned, &shared);
                     if checkpoint {
                         listening::sync_from_shared(&owned, &shared);
                     }

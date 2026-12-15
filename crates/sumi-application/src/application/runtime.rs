@@ -113,6 +113,10 @@ impl AppServices {
         super::network::NetworkService::new(self.clone())
     }
 
+    pub fn lastfm(&self) -> super::lastfm_service::LastFmService {
+        super::lastfm_service::LastFmService::new(self.clone())
+    }
+
     pub fn downloads(&self) -> super::downloads::DownloadService {
         super::downloads::DownloadService::new(self.clone())
     }
@@ -352,6 +356,7 @@ impl Owned {
                 super::settings::spawn_preview_supervisor(&state),
                 super::library_watch::spawn_supervisor(&state),
                 super::downloads::spawn_supervisor(&state),
+                super::lastfm_service::spawn_retry_supervisor(Arc::clone(&state)),
             ];
         }
         Ok(Self {
@@ -364,6 +369,8 @@ impl Owned {
 
     fn shutdown(&mut self) -> Result<(), AppError> {
         self.state.closing.cancel();
+        let _ = self.state.lastfm.shutdown();
+        self.state.lastfm_jobs.close();
         self.state.tag_jobs.close();
         self.state.recognition_jobs.close();
         self.state.online.jobs.close();
@@ -389,6 +396,9 @@ impl Owned {
                 failure.get_or_insert(error);
             }
             if let Err(error) = self.state.online.jobs.drain().await {
+                failure.get_or_insert(error);
+            }
+            if let Err(error) = self.state.lastfm_jobs.drain().await {
                 failure.get_or_insert(error);
             }
             failure

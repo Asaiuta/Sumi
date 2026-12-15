@@ -1,4 +1,5 @@
 use super::PlaybackSnapshot;
+use super::lastfm_dispatch;
 use super::lifecycle::append_playback_history_and_emit;
 use super::ncm_scrobble::begin_ncm_scrobble_session;
 use super::queue_order::{emit_queue_updated_from_shared, sync_queue_snapshot_from_shared};
@@ -533,6 +534,7 @@ fn finish_queue_entry_playback_start(
         &state_response,
         state_response.is_playing && !state_response.is_loading,
     );
+    lastfm_dispatch::begin(data, session_id, &state_response);
     let payload = serde_json::json!({
         "media_id": media_id.ok(),
         "kind": if autoplay { "queue_autoplay" } else { "queue_load" },
@@ -632,6 +634,7 @@ fn load_resolved_media_source_for_playback(
                 &state_response,
                 state_response.is_playing && !state_response.is_loading,
             );
+            lastfm_dispatch::begin(data, session_id, &state_response);
             let payload = serde_json::json!({
                 "media_id": media_id.ok(),
                 "kind": history_kind

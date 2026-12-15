@@ -157,6 +157,34 @@ pub(crate) fn create_state(
     ncm_client.set_http_client(network_clients.ncm.clone());
     ncm_client.set_real_ip_enabled(network_config.netease_real_ip);
 
+    let lastfm_credentials = super::lastfm_service::credentials_from_build();
+    let lastfm_api = lastfm_credentials.as_ref().map(|credentials| {
+        Arc::new(super::lastfm_api::LastFmApi::new(
+            network_clients.lastfm.clone(),
+            credentials.as_ref().to_owned(),
+        ))
+    });
+    let lastfm = Arc::new(super::lastfm_integration::LastFmIntegration::new(
+        runtime_paths.app_data_dir.clone(),
+        lastfm_api,
+        lastfm_credentials,
+    ));
+    if lastfm.load_session().is_err() {
+        log::warn!("Could not restore the protected Last.fm session");
+    }
+    let lastfm_settings = super::lastfm_settings::Store::load(
+        runtime_paths
+            .app_data_dir
+            .join(super::lastfm_settings::FILE_LASTFM_SETTINGS),
+    );
+    let persisted_lastfm_settings = lastfm_settings.get();
+    lastfm.set_scrobbling_enabled(
+        persisted_lastfm_settings.enabled && persisted_lastfm_settings.scrobble_enabled,
+    );
+    lastfm.set_love_sync_enabled(
+        persisted_lastfm_settings.enabled && persisted_lastfm_settings.love_sync_enabled,
+    );
+
     let db_jobs = Arc::new(Jobs::new(tokio::runtime::Handle::current(), 64));
     let changes = Arc::new(super::changes::Changes::default());
     let analysis_tasks = super::analysis::tasks::TaskRegistry::new(
@@ -212,6 +240,7 @@ pub(crate) fn create_state(
             intent: Default::default(),
             active_session_id: Mutex::new(None),
             ncm_scrobble: Mutex::new(NcmScrobbleState::default()),
+            lastfm_scrobble: Mutex::new(Default::default()),
             listening: Mutex::new(Default::default()),
         },
         online: OnlineDomainState {
@@ -232,6 +261,9 @@ pub(crate) fn create_state(
             settings: network_settings,
             clients: arc_swap::ArcSwap::from(network_clients),
         },
+        lastfm,
+        lastfm_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 8)),
+        lastfm_settings,
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir
