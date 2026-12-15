@@ -724,9 +724,9 @@ pub struct SharedState {
     pub prefer_default_output_config: AtomicBool,
     pub device_id: std::sync::atomic::AtomicI64,
     pub(super) volume_params: Arc<AtomicVolumeParams>,
-    /// Epoch shared by all persistent lyric-cache writers. Cache clears advance
-    /// it while holding the write guard, so older in-flight requests can be
-    /// rejected after network work completes without locking across I/O.
+    /// Serializes persistent cache writes with clear and limit operations. The
+    /// epoch value invalidates lyric writers after a clear; motion-cover writers
+    /// use the same guard to reject pre-clear work and keep trimming ordered.
     pub(crate) cache_writes: Arc<parking_lot::RwLock<u64>>,
     pub(crate) dsp: DspState,
 

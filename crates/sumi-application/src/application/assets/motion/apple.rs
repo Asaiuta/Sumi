@@ -211,6 +211,7 @@ async fn save(
     let dest = file.to_owned();
     let bytes = bytes.to_vec();
     tokio::task::spawn_blocking(move || {
+        // Serialize with cache clears and limit changes; reject pre-clear work.
         let _write = state.player_shared.cache_writes.write();
         cancel.check()?;
         if state

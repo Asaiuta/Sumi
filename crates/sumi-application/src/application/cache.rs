@@ -78,16 +78,7 @@ impl CacheService {
             };
             let player = &state.player_shared;
             let root = &state.runtime_paths.cache_dir;
-            let _cache_epoch_guard = if matches!(
-                category,
-                ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All
-            ) {
-                let mut guard = player.cache_writes.write();
-                *guard = guard.wrapping_add(1);
-                Some(guard)
-            } else {
-                None
-            };
+            let _cache_epoch_guard = cache_clear_write_guard(&player.cache_writes, category);
             if matches!(category, ClearCache::MotionCovers | ClearCache::All) {
                 state
                     .online
@@ -118,6 +109,7 @@ impl CacheService {
         jobs.spawn_blocking(move |cancel| {
             let root = &state.runtime_paths.cache_dir;
             cancel.check()?;
+            let _cache_write_guard = state.player_shared.cache_writes.write();
             state
                 .online
                 .online_settings
@@ -269,6 +261,25 @@ fn clear_match_entries(directory: &Path, cancel: &Cancellation) -> Result<(), Ap
             Ok(())
         }
     })
+}
+
+fn cache_clear_write_guard(
+    cache_writes: &parking_lot::RwLock<u64>,
+    category: ClearCache,
+) -> Option<parking_lot::RwLockWriteGuard<'_, u64>> {
+    let advances_lyric_epoch = matches!(
+        category,
+        ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All
+    );
+    if !advances_lyric_epoch && category != ClearCache::MotionCovers {
+        return None;
+    }
+
+    let mut guard = cache_writes.write();
+    if advances_lyric_epoch {
+        *guard = guard.wrapping_add(1);
+    }
+    Some(guard)
 }
 
 fn is_amll_search_cache(path: &Path) -> bool {
@@ -440,6 +451,21 @@ mod tests {
         );
         assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn motion_cover_clear_takes_shared_write_guard_without_advancing_lyric_epoch() {
+        let cache_writes = parking_lot::RwLock::new(7);
+
+        let motion_guard = cache_clear_write_guard(&cache_writes, ClearCache::MotionCovers)
+            .expect("motion cache clear must serialize with cache writers");
+        assert_eq!(*motion_guard, 7);
+        assert!(cache_writes.try_read().is_none());
+        drop(motion_guard);
+
+        let lyric_guard = cache_clear_write_guard(&cache_writes, ClearCache::Lyrics)
+            .expect("lyric cache clear must retain its epoch guard");
+        assert_eq!(*lyric_guard, 8);
     }
 
     #[test]
