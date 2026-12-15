@@ -777,6 +777,8 @@ where
                 closing.check()?;
                 control.check()?;
                 track.check(&cache_state)?;
+                #[cfg(test)]
+                control.observe_cache_write();
                 cache::with_cache_epoch(
                     &cache_state.player_shared.cache_writes,
                     cache_epoch,

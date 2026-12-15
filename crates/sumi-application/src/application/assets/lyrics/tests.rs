@@ -1025,55 +1025,21 @@ fn cancellation_terminates_held_provider_and_preserves_responsive_transport() {
 }
 
 #[test]
-fn fetched_lyrics_are_visible_while_the_cache_write_waits_for_a_worker() {
+fn fetched_lyrics_are_visible_while_the_cache_write_is_pending() {
     let f = Fixture::new();
     f.activate("https://media.example.test/held-cache.flac", Some(42), None);
     let control = LyricsRequestControl::default();
-    let (entered, provider_entered) = std::sync::mpsc::channel();
-    let (release_provider, wait) = tokio::sync::oneshot::channel();
-    let ticket = f.read_with(control.clone(), move |_, _| async move {
-        entered.send(()).unwrap();
-        wait.await.unwrap();
+    let (entered, writing) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    control.before_cache_write(move |publication| {
+        let _ = entered.send(publication);
+        let _ = wait.recv_timeout(Duration::from_secs(10));
+    });
+    let ticket = f.read_with(control, move |_, _| async move {
         Ok(read_embedded_lyric_lines("[00:01]publish before caching"))
     });
-    provider_entered
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap();
-
-    let state = f.app.state().unwrap();
-    let (release_workers, held_worker) = crossbeam::channel::unbounded::<()>();
-    let (entered, worker_entered) = std::sync::mpsc::channel();
-    // Occupy the eight blocking threads in the application runtime after preparation.
-    let held: Vec<_> = (0..8)
-        .map(|_| {
-            let entered = entered.clone();
-            let held_worker = held_worker.clone();
-            state
-                .db_jobs
-                .spawn_blocking(move |_| {
-                    entered.send(()).unwrap();
-                    let _ = held_worker.recv();
-                    Ok(())
-                })
-                .unwrap()
-        })
-        .collect();
-    for _ in &held {
-        worker_entered.recv_timeout(Duration::from_secs(2)).unwrap();
-    }
-
-    let (sent, updates) = std::sync::mpsc::channel();
-    let observer = std::thread::spawn(move || {
-        let _ = sent.send(wait_update(&control, 0));
-    });
-    release_provider.send(()).unwrap();
-    let update = updates.recv_timeout(Duration::from_secs(2));
-    drop(release_workers);
-    observer.join().unwrap();
-    for job in held {
-        job.blocking_result().unwrap();
-    }
-    let update = update.unwrap();
+    let update = writing.recv_timeout(Duration::from_secs(10)).unwrap();
+    drop(release);
     assert!(!update.finished);
     assert_eq!(
         update.value.unwrap().lyrics[0].text,

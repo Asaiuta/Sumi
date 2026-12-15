@@ -43,6 +43,9 @@ struct RequestState {
     publication: LyricsUpdate,
 }
 
+#[cfg(test)]
+type CacheWriteObserver = Box<dyn FnOnce(LyricsUpdate) + Send>;
+
 #[derive(Default)]
 struct Request {
     started: AtomicBool,
@@ -50,6 +53,8 @@ struct Request {
     fetch_cancel: Cancellation,
     state: Mutex<RequestState>,
     changed: Notify,
+    #[cfg(test)]
+    before_cache_write: Mutex<Option<CacheWriteObserver>>,
 }
 
 /// Each control belongs to one request and its publications. A local baseline
@@ -59,6 +64,20 @@ struct Request {
 pub struct LyricsRequestControl(Arc<Request>);
 
 impl LyricsRequestControl {
+    #[cfg(test)]
+    pub(super) fn before_cache_write(&self, hook: impl FnOnce(LyricsUpdate) + Send + 'static) {
+        *self.0.before_cache_write.lock() = Some(Box::new(hook));
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe_cache_write(&self) {
+        let observer = self.0.before_cache_write.lock().take();
+        if let Some(hook) = observer {
+            let update = self.0.state.lock().publication.clone();
+            hook(update);
+        }
+    }
+
     pub fn cancel(&self) {
         let _state = self.0.state.lock();
         self.0.cancel.cancel();
