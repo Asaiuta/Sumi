@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-4.md`
-- **Total Sessions**: 225
-- **Last Active**: 2026-12-14
+- **Total Sessions**: 231
+- **Last Active**: 2026-12-15
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-4.md` | ~432 | Active |
+| `journal-4.md` | ~563 | Active |
 | `journal-3.md` | ~1985 | Archived |
 | `journal-2.md` | ~2000 | Archived |
 | `journal-1.md` | ~1973 | Archived |
@@ -32,6 +32,12 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 231 | 2026-12-15 | AppDatabase 打开时一次性升级到 v9 | `19d2da3` | `master` |
+| 230 | 2026-12-15 | Linux移植输出能力归一化 | - | `master` |
+| 229 | 2026-12-15 | Linux移植平台边界 | - | `master` |
+| 228 | 2026-12-14 | QQ 酷狗官方授权路径核查 | - | `master` |
+| 227 | 2026-12-14 | 第二阶段 QQ 酷狗真实联调 | - | `master` |
+| 226 | 2026-12-14 | 保留 AppDatabase v6 到 v7 迁移 | - | `master` |
 | 225 | 2026-12-14 | QQ 译文与酷狗逐字歌词原生接入 | - | `master` |
 | 224 | 2026-12-13 | 网络设置 release 验收 | - | `master` |
 | 223 | 2026-12-13 | 网络设置定向验证收尾 | - | `master` |
