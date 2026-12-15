@@ -40,6 +40,7 @@ mod library_media;
 mod library_roots;
 mod local_playlists;
 mod media_items;
+mod media_servers;
 mod queue;
 
 mod concurrency;

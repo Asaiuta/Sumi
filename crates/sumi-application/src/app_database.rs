@@ -30,6 +30,7 @@ pub use local_playlists::LocalPlaylistMutationError;
 mod local_track_likes;
 mod maintenance;
 mod media_items;
+mod media_servers;
 mod ncm_accounts;
 pub use ncm_accounts::NcmAccountError;
 mod credentials;

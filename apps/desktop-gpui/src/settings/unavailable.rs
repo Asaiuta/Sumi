@@ -124,17 +124,6 @@ const GROUPS: &[Group] = &[
         keys: &["settings.option_ai_model_config"],
     },
     Group {
-        category: Category::MediaSources,
-        title: "settings.group_servers",
-        reason: "settings.requires_servers",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_subsonic_servers",
-            "settings.option_jellyfin_servers",
-            "settings.option_emby_servers",
-        ],
-    },
-    Group {
         category: Category::LocalCache,
         title: "settings.group_server_cache",
         reason: "settings.requires_server_cache",

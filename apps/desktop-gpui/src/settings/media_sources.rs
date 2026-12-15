@@ -158,6 +158,9 @@ impl SettingsView {
                 );
         }
         rows.push(SettingRow::block(settings::CONFIGURED_MEDIA_SOURCES, body));
+        let servers = self
+            .media_servers
+            .update(cx, |model, cx| model.section(self, window, cx));
         vec![
             self.section(
                 "settings.media_sources",
@@ -172,12 +175,17 @@ impl SettingsView {
                 cx,
             ),
             self.section("settings.media_source_management", rows, cx),
-            unavailable::section("settings.group_servers", self, cx),
+            servers,
         ]
     }
 }
 
 describe_settings! {
+    MEDIA_SERVERS = Setting::text(
+        Category::MediaSources,
+        "settings.option_media_servers",
+        "settings.media_servers_help",
+    ).in_group("settings.group_servers");
     TEST_CONNECTION = Setting::text(Category::MediaSources, "settings.option_test_server", "media_sources.test_before_save").with_status(Status::Beta);
     ENABLE_STREAMING = Setting::text(
         Category::MediaSources,
@@ -194,4 +202,20 @@ describe_settings! {
         "settings.configured_media_sources",
         "settings.manage_webdav_connections",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Category, Status, settings};
+
+    #[test]
+    fn media_servers_have_one_active_settings_group_in_media_sources() {
+        let mut servers = crate::settings::descriptors::all()
+            .filter(|setting| setting.group == Some("settings.group_servers"));
+        let entry = servers.next().expect("missing media server settings");
+        assert_eq!(entry.key, settings::MEDIA_SERVERS.key);
+        assert!(matches!(entry.category, Category::MediaSources));
+        assert!(matches!(entry.status, Status::Available));
+        assert!(servers.next().is_none());
+    }
 }

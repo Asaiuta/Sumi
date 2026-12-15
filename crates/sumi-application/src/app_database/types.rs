@@ -676,6 +676,136 @@ pub struct StoredWebDavSource {
     pub updated_at_epoch_secs: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaServerProtocol {
+    Subsonic,
+    Navidrome,
+    Jellyfin,
+    Emby,
+}
+
+impl MediaServerProtocol {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Subsonic => "subsonic",
+            Self::Navidrome => "navidrome",
+            Self::Jellyfin => "jellyfin",
+            Self::Emby => "emby",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> rusqlite::types::FromSqlResult<Self> {
+        match value {
+            "subsonic" => Ok(Self::Subsonic),
+            "navidrome" => Ok(Self::Navidrome),
+            "jellyfin" => Ok(Self::Jellyfin),
+            "emby" => Ok(Self::Emby),
+            _ => Err(rusqlite::types::FromSqlError::Other(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Unknown media server protocol: {value}"),
+                ),
+            ))),
+        }
+    }
+}
+
+impl rusqlite::types::FromSql for MediaServerProtocol {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Self::from_db_str(value.as_str()?)
+    }
+}
+
+impl rusqlite::types::ToSql for MediaServerProtocol {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::Borrowed(
+            rusqlite::types::ValueRef::Text(self.as_db_str().as_bytes()),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MediaServerRecord {
+    pub server_id: String,
+    pub protocol: MediaServerProtocol,
+    pub origin: String,
+    pub display_name: String,
+    pub username: Option<String>,
+    pub is_default: bool,
+    pub revision: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct MediaServerConfig {
+    pub server_id: String,
+    pub protocol: MediaServerProtocol,
+    pub origin: String,
+    pub base_path: String,
+    pub display_name: String,
+    pub username: Option<String>,
+    pub secret: Option<String>,
+    pub is_default: bool,
+    pub revision: u64,
+}
+
+impl std::fmt::Debug for MediaServerConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MediaServerConfig")
+            .field("server_id", &self.server_id)
+            .field("protocol", &self.protocol)
+            .field("origin", &self.origin)
+            .field("base_path", &self.base_path)
+            .field("display_name", &self.display_name)
+            .field("username", &self.username)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("is_default", &self.is_default)
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+
+pub type StoredMediaServerConfig = MediaServerConfig;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MediaServerUpsert {
+    pub server_id: String,
+    pub protocol: MediaServerProtocol,
+    pub origin: String,
+    pub base_path: String,
+    pub display_name: String,
+    pub username: Option<String>,
+    pub secret: Option<String>,
+    pub is_default: bool,
+}
+
+impl std::fmt::Debug for MediaServerUpsert {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MediaServerUpsert")
+            .field("server_id", &self.server_id)
+            .field("protocol", &self.protocol)
+            .field("origin", &self.origin)
+            .field("base_path", &self.base_path)
+            .field("display_name", &self.display_name)
+            .field("username", &self.username)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("is_default", &self.is_default)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum MediaServerError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("Invalid media server input: {0}")]
+    InvalidInput(String),
+    #[error("Media server conflict: {0}")]
+    Conflict(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NcmAccountRecord {
     pub user_id: i64,

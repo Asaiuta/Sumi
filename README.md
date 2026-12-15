@@ -140,7 +140,7 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 | 方向 | 说明 |
 | --- | --- |
 | 高级歌词 | 在线多源优选、注音与逐词音译、背景声部、更多渲染模式 |
-| 媒体服务器 | Subsonic / Navidrome / Jellyfin / Emby 聚合 |
+| 媒体服务器 | Subsonic / Navidrome / Jellyfin / Emby 曲库浏览与聚合 |
 | 灵动岛 / 任务栏歌词 | 外部歌词窗口仍在规划 |
 | 分发 | Windows 安装包已发布（Inno Setup，按用户安装）。新构建的「关于软件」支持手动和启动时检查更新、选择通道并打开 GitHub 发布页。代码签名、应用内安装及 macOS / Linux 构建待做 |
 | AutoMix | 目前是固定 500 ms 交叉淡化；自动选点、节拍对齐、混音组件管理尚未实现 |

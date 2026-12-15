@@ -161,6 +161,7 @@ pub(crate) fn test_app_state_for_analysis(
                 .app_data_dir
                 .join(super::lastfm_settings::FILE_LASTFM_SETTINGS),
         ),
+        media_server_jobs: Arc::new(crate::application::jobs::Jobs::new(job_runtime.clone(), 4)),
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir

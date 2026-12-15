@@ -117,6 +117,10 @@ impl AppServices {
         super::lastfm_service::LastFmService::new(self.clone())
     }
 
+    pub fn media_servers(&self) -> super::media_servers::MediaServerService {
+        super::media_servers::MediaServerService::new(self.clone())
+    }
+
     pub fn downloads(&self) -> super::downloads::DownloadService {
         super::downloads::DownloadService::new(self.clone())
     }
@@ -371,6 +375,7 @@ impl Owned {
         self.state.closing.cancel();
         let _ = self.state.lastfm.shutdown();
         self.state.lastfm_jobs.close();
+        self.state.media_server_jobs.close();
         self.state.tag_jobs.close();
         self.state.recognition_jobs.close();
         self.state.online.jobs.close();
@@ -399,6 +404,9 @@ impl Owned {
                 failure.get_or_insert(error);
             }
             if let Err(error) = self.state.lastfm_jobs.drain().await {
+                failure.get_or_insert(error);
+            }
+            if let Err(error) = self.state.media_server_jobs.drain().await {
                 failure.get_or_insert(error);
             }
             failure

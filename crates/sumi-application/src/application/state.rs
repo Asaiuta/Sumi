@@ -82,6 +82,7 @@ pub struct AppState {
     pub(crate) lastfm: Arc<super::lastfm_integration::LastFmIntegration>,
     pub(crate) lastfm_jobs: Arc<super::jobs::Jobs>,
     pub(crate) lastfm_settings: super::lastfm_settings::Store,
+    pub(crate) media_server_jobs: Arc<super::jobs::Jobs>,
     /// Runtime directories and files, retained for local diagnostics without
     /// exposing their absolute paths.
     pub runtime_paths: RuntimePaths,

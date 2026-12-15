@@ -35,6 +35,7 @@ mod local_lyrics;
 mod lyric_exclusion;
 mod lyric_resolution;
 mod lyrics;
+mod media_servers;
 mod media_sources;
 mod navigation;
 mod network;
@@ -258,6 +259,7 @@ pub struct SettingsView {
     online: Entity<online::OnlineSettings>,
     network: Entity<network::Network>,
     lastfm: Entity<lastfm::LastFm>,
+    media_servers: Entity<media_servers::MediaServers>,
     download: Entity<download::Download>,
     download_picker: Option<Task<()>>,
     pub(crate) update_dialog: Entity<crate::software_update::UpdateDialog>,
@@ -316,6 +318,8 @@ impl SettingsView {
         let online = cx.new(|_| online::OnlineSettings::new(client.clone()));
         let network = cx.new(|cx| network::Network::new(client.services.clone(), window, cx));
         let lastfm = cx.new(|cx| lastfm::LastFm::new(client.services.clone(), cx));
+        let media_servers =
+            cx.new(|cx| media_servers::MediaServers::new(client.services.clone(), window, cx));
         let input =
             cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
@@ -410,6 +414,11 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
+            cx.observe(&media_servers, |this, _, cx| {
+                if this.open && this.category == Category::MediaSources {
+                    cx.notify();
+                }
+            }),
             cx.observe(&update_dialog, |this, _, cx| {
                 if this.open && this.category == Category::About {
                     cx.notify();
@@ -477,6 +486,7 @@ impl SettingsView {
             online,
             network,
             lastfm,
+            media_servers,
             download,
             download_picker: None,
             update_dialog,
@@ -511,6 +521,7 @@ impl SettingsView {
         self.network
             .update(cx, |model, cx| model.refresh(window, cx));
         self.lastfm.update(cx, |model, cx| model.refresh(cx));
+        self.media_servers.update(cx, |model, cx| model.refresh(cx));
         self.download.update(cx, |model, cx| model.refresh(cx));
         self.restore_focus.capture(window, cx);
         self.open = true;

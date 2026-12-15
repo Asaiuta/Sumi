@@ -264,6 +264,7 @@ pub(crate) fn create_state(
         lastfm,
         lastfm_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 8)),
         lastfm_settings,
+        media_server_jobs: Arc::new(Jobs::new(tokio::runtime::Handle::current(), 4)),
         download_settings: super::settings_file::SettingsFile::load(
             runtime_paths
                 .app_data_dir
