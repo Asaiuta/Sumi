@@ -121,7 +121,7 @@ pub(crate) fn test_app_state_for_analysis(
             queue_source_refresh_attempt: Mutex::new(None),
             queue_load_autoplay: std::sync::atomic::AtomicBool::new(false),
             jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 8),
-            intent: AtomicU64::new(0),
+            intent: Default::default(),
             active_session_id: Mutex::new(None),
             ncm_scrobble: Mutex::new(NcmScrobbleState::default()),
             listening: Mutex::new(Default::default()),

@@ -109,7 +109,7 @@ pub(super) fn restore_playback(
     remember_progress: bool,
 ) -> Result<(), AppError> {
     state.closing.check()?;
-    if !(autoplay || remember_progress) || state.playback.intent.load(Ordering::Acquire) != 0 {
+    if !(autoplay || remember_progress) || !state.playback.is_intent_initial() {
         return Ok(());
     }
     let Some(id) = state.player_shared.current_queue_entry_id() else {

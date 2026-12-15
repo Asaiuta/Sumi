@@ -169,7 +169,7 @@ impl PlaybackService {
                 // Fill intentionally drops the playback intent. Pause/seek may retire
                 // this next-track load, but never its useful account-bound refill.
                 let mut refill_context = context.clone();
-                refill_context.playback_intent = None;
+                refill_context.clear_playback_intent();
                 fill(&refill_context, generation).await?;
                 let candidate = context
                     .commit(move |state| {
@@ -362,7 +362,7 @@ pub(crate) fn schedule_refill(state: &Arc<AppState>) {
 
 pub(crate) fn exit(state: &Arc<AppState>) {
     if state.playback.radio.exit() {
-        state.playback.intent.fetch_add(1, Ordering::AcqRel);
+        state.playback.advance_intent();
         {
             let player = state.player.lock();
             player.cancel_preload();

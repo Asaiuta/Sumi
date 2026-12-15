@@ -85,7 +85,7 @@ impl QueueService {
         let state = self.0.state()?;
         let owned = state.clone();
         state.control.submit(move || {
-            owned.playback.intent.fetch_add(1, Ordering::AcqRel);
+            owned.playback.advance_intent();
             owned
                 .app_db
                 .set_heartbeat_user(None)

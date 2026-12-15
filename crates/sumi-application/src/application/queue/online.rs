@@ -9,11 +9,11 @@ use crate::{
         jobs::Cancellation,
         ncm::{queue_resolver::QueueSession, types::NcmAccountIdentity},
         playback::load,
-        state::AppState,
+        state::{AppState, PlaybackIntentToken},
     },
 };
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -56,7 +56,7 @@ pub struct QueueTrack {
 struct Preparation {
     state: Arc<AppState>,
     deadline: Instant,
-    intent: Option<u64>,
+    intent: Option<PlaybackIntentToken>,
     ncm: Option<QueueSession>,
 }
 
@@ -68,7 +68,7 @@ impl Preparation {
         }
         if self
             .intent
-            .is_some_and(|intent| self.state.playback.intent.load(Ordering::Acquire) != intent)
+            .is_some_and(|intent| !self.state.playback.is_intent_current(intent))
         {
             return Err(AppError::Conflict(
                 "Playback changed while preparing queue entry".into(),
@@ -155,7 +155,7 @@ impl QueueService {
                 let intent = action
                     .start()
                     .is_some()
-                    .then(|| admission.playback.intent.fetch_add(1, Ordering::AcqRel) + 1);
+                    .then(|| admission.playback.advance_intent());
                 let ncm = if needs_ncm {
                     Some(QueueSession::capture(
                         &admission, account, None, intent, deadline,
@@ -199,10 +199,10 @@ impl QueueService {
     }
 
     /// The caller's playback supervisor owns admission and lifetime.
-    pub(crate) async fn prepare_queue_entry(
+    pub(in crate::application) async fn prepare_queue_entry(
         &self,
         entry: QueueEntryRecord,
-        intent: u64,
+        intent: PlaybackIntentToken,
     ) -> Result<QueueEntryRecord, AppError> {
         let online = entry
             .source

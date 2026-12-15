@@ -4,13 +4,13 @@ use crate::app_database::{QueueEntryRecord, QueueEntryStatus};
 use crate::application::{
     jobs::Ticket,
     playback::{PlaybackSnapshot, lifecycle, load, queue_order, source_access},
-    state::AppState,
+    state::{AppState, PlaybackIntentToken},
 };
 use crate::player::ShuffleMode;
 use std::sync::{Arc, atomic::Ordering};
 struct NextPreparation {
     entry: QueueEntryRecord,
-    playback_intent: u64,
+    playback_intent: PlaybackIntentToken,
     load_generation: u64,
 }
 
@@ -213,7 +213,7 @@ impl QueueService {
                     "Gapless transition is already claimed".into(),
                 ));
             }
-            state.playback.intent.fetch_add(1, Ordering::AcqRel);
+            state.playback.advance_intent();
             Ok(())
         })
     }
@@ -292,7 +292,7 @@ impl QueueService {
             &state.control,
             move || {
                 let entry = select(&prepare)?;
-                let intent = prepare.playback.intent.fetch_add(1, Ordering::AcqRel) + 1;
+                let intent = prepare.playback.advance_intent();
                 Ok((entry, intent))
             },
             move |receive| async move {
@@ -308,7 +308,7 @@ impl QueueService {
                 owned
                     .control
                     .submit_wait(move || {
-                        if commit.playback.intent.load(Ordering::Acquire) != intent {
+                        if !commit.playback.is_intent_current(intent) {
                             return Err(AppError::Conflict(
                                 "Playback changed while preparing queue entry".into(),
                             ));
@@ -337,7 +337,7 @@ fn admit_next(state: &Arc<AppState>) -> Result<NextPreparation, AppError> {
         .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
     let shared = &state.player_shared;
     shared.release_armed_manual_promote();
-    let intent = state.playback.intent.fetch_add(1, Ordering::AcqRel) + 1;
+    let intent = state.playback.advance_intent();
     Ok(NextPreparation {
         entry,
         playback_intent: intent,
@@ -359,7 +359,7 @@ async fn run_next(owned: Arc<AppState>, prepared: NextPreparation) -> Result<Que
 async fn prepare_next_entry(
     owned: &Arc<AppState>,
     entry: QueueEntryRecord,
-    intent: u64,
+    intent: PlaybackIntentToken,
 ) -> Result<QueueEntryRecord, AppError> {
     let entry = if entry.source.is_pending() {
         QueueService::new(AppServices::from_state(owned))
@@ -385,7 +385,7 @@ async fn prepare_next_entry(
 async fn request_next_promotion(
     owned: &Arc<AppState>,
     entry: &QueueEntryRecord,
-    intent: u64,
+    intent: PlaybackIntentToken,
     generation: u64,
 ) -> Result<load::ManualPromoteOutcome, AppError> {
     let prepare = owned.clone();
@@ -425,7 +425,7 @@ async fn request_next_promotion(
 async fn commit_next_entry(
     owned: &Arc<AppState>,
     entry: QueueEntryRecord,
-    intent: u64,
+    intent: PlaybackIntentToken,
     generation: u64,
     promote_outcome: load::ManualPromoteOutcome,
 ) -> Result<QueueStart, AppError> {

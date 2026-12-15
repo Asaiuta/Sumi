@@ -148,7 +148,7 @@ fn ab_seek_admission_does_not_write_history_sessions_or_transport_intent() {
     *state.playback.active_session_id.lock() = Some(session);
     let sessions_before =
         serde_json::to_value(state.app_db.recent_playback_sessions(10).unwrap()).unwrap();
-    let intent = state.playback.intent.load(Ordering::Acquire);
+    let intent = state.playback.current_intent();
     let revision = shared.diagnostics.seek_revision.load(Ordering::Acquire);
     for tick in 0..3 {
         shared
@@ -178,7 +178,7 @@ fn ab_seek_admission_does_not_write_history_sessions_or_transport_intent() {
             .revision,
         revision
     );
-    assert_eq!(state.playback.intent.load(Ordering::Acquire), intent);
+    assert!(state.playback.is_intent_current(intent));
     assert!(
         state
             .app_db
@@ -213,7 +213,7 @@ fn ab_pending_seek_has_one_request_and_timeout_disables_with_visible_error() {
         revision,
         started: now,
     });
-    let intent = state.playback.intent.load(Ordering::Acquire);
+    let intent = state.playback.current_intent();
     for tick in 1..10 {
         supervise_tick(state, now + Duration::from_millis(tick * 50), false);
     }
@@ -221,7 +221,7 @@ fn ab_pending_seek_has_one_request_and_timeout_disables_with_visible_error() {
         shared.diagnostics.seek_revision.load(Ordering::Acquire),
         revision
     );
-    assert_eq!(state.playback.intent.load(Ordering::Acquire), intent);
+    assert!(state.playback.is_intent_current(intent));
     supervise_tick(state, now + SEEK_TIMEOUT, false);
     let snapshot = state.player.lock().ab_loop_snapshot();
     assert!(!snapshot.enabled);

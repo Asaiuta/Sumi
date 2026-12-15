@@ -2,7 +2,7 @@ use super::load::{load_queue_entry, load_queue_entry_at};
 use super::queue_order::emit_queue_updated_from_shared;
 use super::queue_preload::queue_next_from_persistent_queue;
 use crate::app_database::QueueEntryRecord;
-use crate::application::state::AppState;
+use crate::application::state::{AppState, PlaybackIntentToken};
 use crate::player::{PlayerState, SharedState};
 use std::future::Future;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QueuePreparationId {
     pub entry_id: i64,
-    pub playback_intent: u64,
+    pub(in crate::application) playback_intent: crate::application::state::PlaybackIntentToken,
     pub load_generation: u64,
 }
 
@@ -110,7 +110,7 @@ fn refresh_failed_queue_source_with<F, Fut>(
         return;
     };
     let generation = shared.loading.load_generation.load(Ordering::Acquire);
-    let intent = data.playback.intent.load(Ordering::Acquire);
+    let intent = data.playback.current_intent();
     let Ok(Some(entry)) = data.app_db.queue_entry_by_id("active", entry_id) else {
         return;
     };
@@ -236,10 +236,10 @@ fn queue_source_refresh_is_current(
     data: &AppState,
     shared: &SharedState,
     source_path: &str,
-    intent: u64,
+    intent: PlaybackIntentToken,
     attempt: QueueSourceRefreshId,
 ) -> bool {
-    data.playback.intent.load(Ordering::Acquire) == intent
+    data.playback.is_intent_current(intent)
         && shared.loading.load_generation.load(Ordering::Acquire) == attempt.load_generation
         && shared.current_queue_entry_id() == Some(attempt.entry_id)
         && shared.track_identity().current_path.as_deref() == Some(source_path)
@@ -266,7 +266,7 @@ pub(super) fn schedule_online_entry(
     entry: QueueEntryRecord,
     playback: Option<(PlayerState, f64)>,
 ) -> Result<(), super::AppError> {
-    let intent = data.playback.intent.load(Ordering::Acquire);
+    let intent = data.playback.current_intent();
     let shared = Arc::clone(&data.player_shared);
     let generation = shared.loading.load_generation.load(Ordering::Acquire);
     let identity = QueuePreparationId {
@@ -295,7 +295,7 @@ pub(super) fn schedule_online_entry(
             owned
                 .control
                 .submit_wait(move || {
-                    if commit.playback.intent.load(Ordering::Acquire) != intent
+                    if !commit.playback.is_intent_current(intent)
                         || shared.loading.load_generation.load(Ordering::Acquire) != generation
                     {
                         return Err(super::AppError::Conflict(
@@ -399,7 +399,9 @@ mod tests {
         shared.set_current_queue_entry_id(Some(entry.entry_id));
         shared.test_track_identity().current_path = Some(expired_path.clone());
         shared.loading.load_generation.store(4, Ordering::Release);
-        data.playback.intent.store(10, Ordering::Release);
+        for _ in 0..10 {
+            data.playback.advance_intent();
+        }
         data.playback
             .queue_load_autoplay
             .store(true, Ordering::Release);
@@ -421,7 +423,10 @@ mod tests {
         shared.test_track_identity().current_path =
             Some("https://music.example.test/old.mp3".into());
         shared.loading.load_generation.store(4, Ordering::Release);
-        data.playback.intent.store(10, Ordering::Release);
+        for _ in 0..10 {
+            data.playback.advance_intent();
+        }
+        let intent = data.playback.current_intent();
         *data.playback.queue_source_refresh_attempt.lock() = Some(QueueSourceRefreshId {
             entry_id: 7,
             load_generation: 4,
@@ -431,18 +436,18 @@ mod tests {
             &data,
             &shared,
             "https://music.example.test/old.mp3",
-            10,
+            intent,
             QueueSourceRefreshId {
                 entry_id: 7,
                 load_generation: 4
             },
         ));
-        data.playback.intent.fetch_add(1, Ordering::AcqRel);
+        data.playback.advance_intent();
         assert!(!queue_source_refresh_is_current(
             &data,
             &shared,
             "https://music.example.test/old.mp3",
-            10,
+            intent,
             QueueSourceRefreshId {
                 entry_id: 7,
                 load_generation: 4
@@ -597,7 +602,7 @@ mod tests {
         });
         let request = request_ready.await.unwrap();
         assert_eq!(request.as_deref(), Some(expired_path.as_str()));
-        data.playback.intent.fetch_add(1, Ordering::AcqRel);
+        data.playback.advance_intent();
         release.send(()).unwrap();
         data.playback.jobs.drain().await.unwrap();
 

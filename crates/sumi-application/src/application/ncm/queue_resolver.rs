@@ -1,6 +1,9 @@
 //! Account capture and stream resolution for NetEase queue sources.
 use super::{AppError, RequestContext, resolution, types::NcmAccountIdentity};
-use crate::{app_database::OnlineQueueTrack, application::state::AppState};
+use crate::{
+    app_database::OnlineQueueTrack,
+    application::state::{AppState, PlaybackIntentToken},
+};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Instant,
@@ -10,11 +13,11 @@ pub(crate) struct QueueSession(RequestContext);
 
 impl QueueSession {
     /// Called on the control lane, only for operations containing NetEase tracks.
-    pub(crate) fn capture(
+    pub(in crate::application) fn capture(
         state: &Arc<AppState>,
         expected: Option<NcmAccountIdentity>,
         owner: Option<u64>,
-        intent: Option<u64>,
+        intent: Option<PlaybackIntentToken>,
         deadline: Instant,
     ) -> Result<Self, AppError> {
         let mut context = RequestContext::capture_account(state.clone(), deadline, false)?;

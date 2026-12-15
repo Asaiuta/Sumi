@@ -172,13 +172,7 @@ impl QueueService {
             move || {
                 Ok(match mode {
                     PlaylistLoadMode::ParseOnly => None,
-                    _ => Some(
-                        prepare
-                            .playback
-                            .intent
-                            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                            + 1,
-                    ),
+                    _ => Some(prepare.playback.advance_intent()),
                 })
             },
             move |prepared| async move {
@@ -202,14 +196,7 @@ impl QueueService {
                         if commit.closing.is_cancelled() {
                             return Err(AppError::Closing);
                         }
-                        if intent
-                            != Some(
-                                commit
-                                    .playback
-                                    .intent
-                                    .load(std::sync::atomic::Ordering::Acquire),
-                            )
-                        {
+                        if intent.is_some_and(|intent| !commit.playback.is_intent_current(intent)) {
                             return Err(AppError::Conflict(
                                 "Playlist request was superseded".into(),
                             ));

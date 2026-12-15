@@ -11,7 +11,10 @@ use crate::app_database::{QueueEntryRecord, QueueEntryStatus};
 use crate::application::state_view::{
     RawPlaybackSnapshot, capture_player_state, enrich_player_state, playback_runtime_snapshot,
 };
-use crate::application::{AppError, state::AppState};
+use crate::application::{
+    AppError,
+    state::{AppState, PlaybackIntentToken},
+};
 use crate::player::{
     GaplessCompletion, PendingPromotionReadiness, PlayerState, SharedState,
     pending_promotion_readiness,
@@ -86,7 +89,7 @@ pub(crate) fn load_queue_entry_at(
     start_position: f64,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     let autoplay = playback_state == PlayerState::Playing;
-    data.playback.intent.fetch_add(1, Ordering::AcqRel);
+    data.playback.advance_intent();
     if entry.source.is_pending() {
         schedule_online_entry(data, entry, Some((playback_state, start_position)))?;
         let (snapshot, shared) = {
@@ -127,7 +130,7 @@ pub(crate) fn restore_queue_entry(
     position: f64,
 ) -> Result<(), AppError> {
     if entry.source.online().is_some() {
-        data.playback.intent.fetch_add(1, Ordering::AcqRel);
+        data.playback.advance_intent();
         schedule_online_entry(data, entry, Some((state, position)))
     } else {
         load_queue_entry_at(data, entry, state, position).map(|_| ())
@@ -149,11 +152,11 @@ pub(crate) struct ManualPromoteWait {
     receipt: tokio::sync::watch::Receiver<(u64, u64)>,
 }
 
-pub(crate) fn request_manual_promote_for_playback(
+pub(in crate::application) fn request_manual_promote_for_playback(
     data: &AppState,
     entry_id: i64,
     expected_path: &str,
-    intent: u64,
+    intent: PlaybackIntentToken,
     load_generation: u64,
 ) -> Result<Option<ManualPromoteWait>, AppError> {
     let shared = &data.player_shared;
@@ -162,7 +165,7 @@ pub(crate) fn request_manual_promote_for_playback(
         .unwrap_or_else(|| shared.gapless_published_generation());
     let already_published =
         shared.gapless_generation_published(swap_generation, Some((expected_path, entry_id)));
-    if (data.playback.intent.load(Ordering::Acquire) != intent && !already_published)
+    if (!data.playback.is_intent_current(intent) && !already_published)
         || shared.loading.load_generation.load(Ordering::Acquire) != load_generation
     {
         return Err(AppError::Conflict(
@@ -197,10 +200,10 @@ pub(crate) fn request_manual_promote_for_playback(
         }))
 }
 
-pub(crate) async fn wait_for_manual_promote(
+pub(in crate::application) async fn wait_for_manual_promote(
     data: &Arc<AppState>,
     shared: &Arc<SharedState>,
-    intent: u64,
+    intent: PlaybackIntentToken,
     request: ManualPromoteWait,
 ) -> Result<ManualPromoteOutcome, AppError> {
     let ManualPromoteWait {
@@ -219,7 +222,7 @@ pub(crate) async fn wait_for_manual_promote(
         let shared = shared.clone();
         data.control
             .submit_wait(move || {
-                if owned.playback.intent.load(Ordering::Acquire) != intent
+                if !owned.playback.is_intent_current(intent)
                     || shared.loading.load_generation.load(Ordering::Acquire) != load_generation
                 {
                     return Ok(Some(ManualPromoteOutcome::Stale));
@@ -326,7 +329,7 @@ pub(crate) fn publish_gapless_swap_for_playback(
             return Ok(GaplessPublication::NotReady);
         }
     };
-    data.playback.intent.fetch_add(1, Ordering::AcqRel);
+    data.playback.advance_intent();
     let previous_entry_id = publication.previous_entry_id;
     let next_entry_id = publication.next_entry_id;
     let manual = publication.manual;
@@ -366,15 +369,15 @@ pub(crate) enum ManualNextCommit {
     ColdLoaded(PlaybackSnapshot),
 }
 
-pub(crate) fn commit_manual_next_for_playback(
+pub(in crate::application) fn commit_manual_next_for_playback(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
-    intent: u64,
+    intent: PlaybackIntentToken,
     load_generation: u64,
     promote_outcome: ManualPromoteOutcome,
 ) -> Result<ManualNextCommit, AppError> {
     let shared = &data.player_shared;
-    let current_intent = data.playback.intent.load(Ordering::Acquire);
+    let current_intent = data.playback.current_intent();
     let swap_generation = shared
         .gapless_swap_generation()
         .unwrap_or_else(|| shared.gapless_published_generation());
@@ -588,7 +591,7 @@ fn load_resolved_media_source_for_playback(
     autoplay: bool,
     history_kind: &'static str,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
-    data.playback.intent.fetch_add(1, Ordering::AcqRel);
+    data.playback.advance_intent();
     let path = resolved.path;
     let identity_path = resolved.identity_path;
 

@@ -750,8 +750,7 @@ mod tests {
     async fn edits_that_keep_the_successor_keep_its_staged_preload() {
         let staged = stage_next_entry(&["first.wav", "second.wav", "third.wav"]);
         let services = crate::application::AppServices::from_state(&staged.state);
-        let intent = &staged.state.playback.intent;
-        let before = intent.load(std::sync::atomic::Ordering::Acquire);
+        let before = staged.state.playback.current_intent();
 
         services
             .queue()
@@ -764,7 +763,7 @@ mod tests {
         let (preload, next) = staged.staged_and_next();
         assert_eq!(preload, Some(staged.entries[1].entry_id));
         assert_eq!(preload, next);
-        assert!(intent.load(std::sync::atomic::Ordering::Acquire) > before);
+        assert!(!staged.state.playback.is_intent_current(before));
         staged.close();
     }
 

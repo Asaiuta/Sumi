@@ -115,12 +115,12 @@ fn timer_pauses_once_and_paused_expiry_has_no_extra_transport_intent() {
     ] {
         fixture.app().player_shared.state.store(initial);
         let (revision, deadline) = fixture.arm(false);
-        let intent = fixture.app().playback.intent.load(Ordering::Acquire);
+        let intent = fixture.app().playback.current_intent();
         expire(fixture.app(), revision, deadline).unwrap();
         expire(fixture.app(), revision, deadline).unwrap();
         assert_eq!(
-            fixture.app().playback.intent.load(Ordering::Acquire),
-            intent + u64::from(initial == PlayerState::Playing)
+            fixture.app().playback.is_intent_current(intent),
+            initial != PlayerState::Playing
         );
         assert!(!fixture.app().playback.sleep_timer.snapshot().enabled);
         assert_eq!(

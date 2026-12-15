@@ -13,7 +13,10 @@ use crate::{
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use sumi_ncm_api::NcmScrobbleSourceKind;
@@ -89,6 +92,42 @@ pub(crate) struct AnalysisState {
     pub(crate) runtime: Arc<AnalysisRuntime>,
 }
 
+/// Opaque generation captured by asynchronous playback work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::application) struct PlaybackIntentToken(u64);
+
+/// Atomic playback generation. The counter never leaves this module; callers
+/// can only capture an opaque token and ask whether it is still current.
+pub(in crate::application) struct PlaybackIntent {
+    value: AtomicU64,
+}
+
+impl Default for PlaybackIntent {
+    fn default() -> Self {
+        Self {
+            value: AtomicU64::new(0),
+        }
+    }
+}
+
+impl PlaybackIntent {
+    fn advance(&self) -> PlaybackIntentToken {
+        PlaybackIntentToken(self.value.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    fn current(&self) -> PlaybackIntentToken {
+        PlaybackIntentToken(self.value.load(Ordering::Acquire))
+    }
+
+    fn is_current(&self, token: PlaybackIntentToken) -> bool {
+        self.value.load(Ordering::Acquire) == token.0
+    }
+
+    fn is_initial(&self) -> bool {
+        self.value.load(Ordering::Acquire) == 0
+    }
+}
+
 /// Playback-domain state that is shared by handlers and the playback supervisor.
 pub struct PlaybackDomainState {
     pub(crate) radio: playback::radio::Radio,
@@ -100,12 +139,30 @@ pub struct PlaybackDomainState {
         Mutex<Option<playback::queue_source::QueueSourceRefreshId>>,
     pub(crate) queue_load_autoplay: std::sync::atomic::AtomicBool,
     pub(crate) jobs: super::jobs::Jobs,
-    pub(crate) intent: AtomicU64,
+    pub(in crate::application) intent: PlaybackIntent,
     /// Active playback session id in the domain database
     pub active_session_id: Mutex<Option<i64>>,
     /// Backend-owned NCM scrobble session accumulator
     pub ncm_scrobble: Mutex<NcmScrobbleState>,
     pub(crate) listening: Mutex<playback::listening::ListeningState>,
+}
+
+impl PlaybackDomainState {
+    pub(in crate::application) fn advance_intent(&self) -> PlaybackIntentToken {
+        self.intent.advance()
+    }
+
+    pub(in crate::application) fn current_intent(&self) -> PlaybackIntentToken {
+        self.intent.current()
+    }
+
+    pub(in crate::application) fn is_intent_current(&self, token: PlaybackIntentToken) -> bool {
+        self.intent.is_current(token)
+    }
+
+    pub(in crate::application) fn is_intent_initial(&self) -> bool {
+        self.intent.is_initial()
+    }
 }
 
 #[derive(Default)]

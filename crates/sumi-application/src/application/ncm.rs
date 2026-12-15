@@ -1,6 +1,6 @@
 //! Account-bound typed provider operations. Upstream JSON stops at the parser.
 use super::lyrics::OnlineLyricFormat;
-use super::{AppError, AppServices, changes::Domain, jobs::Ticket};
+use super::{AppError, AppServices, changes::Domain, jobs::Ticket, state::PlaybackIntentToken};
 use std::{
     future::Future,
     sync::{Arc, atomic::Ordering},
@@ -120,7 +120,7 @@ pub(in crate::application) struct RequestContext {
     cookie: Option<String>,
     user_id: Option<i64>,
     pub(in crate::application) revision: u64,
-    pub(in crate::application) playback_intent: Option<u64>,
+    playback_intent: Option<PlaybackIntentToken>,
     deadline: std::time::Instant,
 }
 
@@ -133,8 +133,7 @@ impl RequestContext {
     ) -> Result<Self, AppError> {
         // Read identity and credentials under one database lock.
         let account = state.app_db.active_ncm_account().map_err(AppError::from)?;
-        let playback_intent = advance_playback_intent
-            .then(|| state.playback.intent.fetch_add(1, Ordering::AcqRel) + 1);
+        let playback_intent = advance_playback_intent.then(|| state.playback.advance_intent());
         Ok(Self {
             client: state.online.ncm_client.clone(),
             user_id: account.as_ref().map(|account| account.user_id),
@@ -168,9 +167,7 @@ impl RequestContext {
                         "NCM account changed while request was running".into(),
                     ));
                 }
-                if intent.is_some_and(|expected| {
-                    state.playback.intent.load(Ordering::Acquire) != expected
-                }) {
+                if intent.is_some_and(|expected| !state.playback.is_intent_current(expected)) {
                     return Err(AppError::Conflict(
                         "Playback changed while resolving online track".into(),
                     ));
@@ -180,6 +177,10 @@ impl RequestContext {
             .await?
             .result()
             .await
+    }
+
+    pub(in crate::application) fn clear_playback_intent(&mut self) {
+        self.playback_intent = None;
     }
 }
 

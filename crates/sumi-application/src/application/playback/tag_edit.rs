@@ -1,13 +1,17 @@
 //! Short control operations around file I/O; a later user intent always wins.
 use super::{Transport, apply_transport, load, source_access};
-use crate::application::{AppError, state::AppState, state_view};
+use crate::application::{
+    AppError,
+    state::{AppState, PlaybackIntentToken},
+    state_view,
+};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
 pub(crate) struct Resume {
-    intent: u64,
+    intent: PlaybackIntentToken,
     path: String,
     position: f64,
     playing: bool,
@@ -46,7 +50,7 @@ pub(crate) async fn suspend(state: &Arc<AppState>, id: String) -> Result<Option<
             }
             Ok(Some((
                 Resume {
-                    intent: owned.playback.intent.load(Ordering::Acquire),
+                    intent: owned.playback.current_intent(),
                     path,
                     position: snapshot.current_time,
                     playing: snapshot.is_playing,
@@ -79,7 +83,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
     let loaded = state
         .control
         .submit_wait(move || {
-            if owned.playback.intent.load(Ordering::Acquire) != resume.intent {
+            if owned.playback.current_intent() != resume.intent {
                 return Ok(None);
             }
             let (_, shared) = load::load_validated_path_for_playback(
@@ -90,7 +94,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
                 "tag_edit",
             )?;
             shared.set_current_queue_entry_id(resume.queue_entry);
-            let intent = owned.playback.intent.load(Ordering::Acquire);
+            let intent = owned.playback.current_intent();
             Ok(Some((resume, shared, intent)))
         })
         .await?
@@ -101,9 +105,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
     };
     let ready = async {
         while shared.loading.is_loading.load(Ordering::Acquire) {
-            if state.closing.is_cancelled()
-                || state.playback.intent.load(Ordering::Acquire) != intent
-            {
+            if state.closing.is_cancelled() || !state.playback.is_intent_current(intent) {
                 return Ok(false);
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -123,7 +125,7 @@ pub(crate) async fn restore(state: &Arc<AppState>, resume: Resume) -> Result<(),
     state
         .control
         .submit_wait(move || {
-            if owned.playback.intent.load(Ordering::Acquire) != intent {
+            if owned.playback.current_intent() != intent {
                 return Ok(());
             }
             let mut player = owned.player.lock();
