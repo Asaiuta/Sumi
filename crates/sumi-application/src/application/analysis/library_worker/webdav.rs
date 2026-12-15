@@ -58,10 +58,8 @@ pub(in crate::application::analysis) fn scan_webdav_library(
         ));
     }
 
-    let source_access = crate::player::MediaSourceAccess::trusted_origin(
-        &webdav_cfg.normalized_origin().map_err(|error| {
-            AppError::Failed(format!("Invalid WebDAV source '{}': {}", source_key, error))
-        })?,
+    let source_access = crate::player::MediaSourceAccess::trusted_source(
+        &webdav_cfg.base_url,
         webdav_cfg.http_credentials(),
     )
     .map_err(AppError::Failed)?;
@@ -90,12 +88,13 @@ pub(in crate::application::analysis) fn scan_webdav_library(
 
             scanned += 1;
             cancel_token.check()?;
-            match crate::decoder::StreamingDecoder::open_with_credentials_and_cancel(
+            match crate::decoder::StreamingDecoder::open_with_policy_and_credentials_and_cancel(
                 source_access
                     .media_location(&entry.url)
                     .map_err(AppError::Failed)?,
                 source_access.credentials(),
                 Some(cancel_token.decode_token()),
+                source_access.http_policy(),
             ) {
                 Ok(decoder) => {
                     let info = decoder.info().clone();

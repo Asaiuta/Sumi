@@ -130,14 +130,11 @@ fn configured_source_access(
                 stored.source_key, error
             ))
         })?;
-    let origin = stored.config.normalized_origin().map_err(|error| {
-        AppError::InvalidInput(format!(
-            "Invalid WebDAV source '{}': {}",
-            stored.source_key, error
-        ))
-    })?;
-    let access = MediaSourceAccess::trusted_origin(&origin, stored.config.http_credentials())
-        .map_err(AppError::InvalidInput)?;
+    let access = MediaSourceAccess::trusted_source(
+        &stored.config.base_url,
+        stored.config.http_credentials(),
+    )
+    .map_err(AppError::InvalidInput)?;
     Ok(ResolvedMediaSource {
         path,
         identity_path: raw_path.to_string(),

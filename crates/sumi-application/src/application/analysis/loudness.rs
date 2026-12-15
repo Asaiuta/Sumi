@@ -55,10 +55,11 @@ pub(crate) fn analyze_track_loudness(
     let location = source_access
         .media_location(&path)
         .map_err(AppError::Failed)?;
-    let opened = crate::decoder::OpenedMediaSource::open_with_credentials_and_cancel(
+    let opened = crate::decoder::OpenedMediaSource::open_with_policy_and_credentials_and_cancel(
         location.clone(),
         source_access.credentials(),
         Some(cancel_token.decode_token()),
+        source_access.http_policy(),
     )
     .map_err(decoder_error)?;
     let mut builder =

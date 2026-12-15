@@ -191,10 +191,6 @@ impl WebDavConfig {
         )
     }
 
-    pub(crate) fn normalized_origin(&self) -> Result<String, WebDavError> {
-        Ok(self.normalized_base_url()?.origin().ascii_serialization())
-    }
-
     fn normalize_href(&self, href: &str) -> Result<NormalizedWebDavUrl, WebDavError> {
         reject_unsafe_raw_path(href, WebDavError::InvalidHref)?;
         let base = self.normalized_base_url()?;

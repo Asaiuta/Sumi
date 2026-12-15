@@ -213,14 +213,18 @@ impl StreamSourceFactory for RemoteHttpSourceFactory {
             return Err(StreamSourceError::IdentityMismatch);
         }
         let path = request.path.to_string_lossy();
-        let validated_path =
-            crate::source_policy::validate_path(&path).map_err(StreamSourceError::OpenRemote)?;
+        let validated_path = request
+            .source_access
+            .validate_path(&path)
+            .map_err(StreamSourceError::OpenRemote)?;
         let location = MediaLocation::http(&validated_path)
             .map_err(|error| StreamSourceError::OpenRemote(error.to_string()))?;
-        let source = OpenedMediaSource::open_with_credentials_and_cancel(
+        let request_auth = request.source_access.request_authentication();
+        let source = OpenedMediaSource::open_with_policy_and_auth_and_cancel(
             location,
-            request.source_access.credentials(),
+            request_auth.as_ref(),
             Some(request.cancel.clone()),
+            request.source_access.http_policy(),
         )
         .map_err(|error| {
             if request.cancel.is_cancelled() {
