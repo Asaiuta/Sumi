@@ -986,8 +986,10 @@ mod tests {
 
     #[test]
     fn loaded_exclusive_mode_is_gated_by_platform() {
-        let mut settings = EngineSettings::default();
-        settings.exclusive_mode = true;
+        let settings = EngineSettings {
+            exclusive_mode: true,
+            ..EngineSettings::default()
+        };
         let player = AudioPlayer::new(settings).expect("player initialization");
         let expected = SUPPORTS_WASAPI_EXCLUSIVE_OUTPUT;
         let request = *player.shared_state.settings_runtime.output_requested.read();

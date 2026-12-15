@@ -1493,7 +1493,7 @@ mod tests {
             next_attempt_at_unix_secs: 0,
         };
         *integration.outbox.lock() = vec![pending.clone()];
-        write_outbox(&integration.outbox_path, &[pending.clone()]).unwrap();
+        write_outbox(&integration.outbox_path, std::slice::from_ref(&pending)).unwrap();
         let before = unix_epoch_secs();
 
         assert_eq!(
@@ -1504,7 +1504,7 @@ mod tests {
         );
         let stored = read_outbox(&integration.outbox_path).unwrap();
         assert_eq!(stored[0].retry_attempts, 1);
-        assert!(stored[0].next_attempt_at_unix_secs >= before + 1);
+        assert!(stored[0].next_attempt_at_unix_secs > before);
         assert!(stored[0].next_attempt_at_unix_secs <= before + 2);
         fs::remove_dir_all(directory).unwrap();
     }
