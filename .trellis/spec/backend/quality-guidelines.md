@@ -22,12 +22,13 @@ Judge a refactor by ownership and behavior, not field counts or file lengths.
 Extract shared behavior only when its invariants match; do not create wrappers
 for speculative reuse or move unchanged coupling behind cosmetic field groups.
 
-Backward compatibility is out of scope. Update active callers and delete obsolete
-code in the same change; do not retain old database migrations, media-identity
+Keep one current runtime format. AppDatabase may automatically upgrade the
+[documented input versions](database-guidelines.md) once at open. Keep that
+conversion isolated from runtime queries and avoid chains of historical schemas.
+Update active callers and delete obsolete code together. Do not retain media-identity
 repair paths, configuration aliases, field/struct defaults for older documents, or
-parallel implementations. The owner explicitly reaffirmed this on 2026-12-09;
-older topic-specific descriptions do not authorize exceptions. Current optional
-inputs and partial-update semantics are not old-version compatibility. A derived cache
+parallel implementations. Current optional inputs and
+partial-update semantics are not old-version compatibility. A derived cache
 requires one authoritative version, complete invalidation and stale-race coverage.
 Keep side effects/failures with their owner and domain decisions out of UI/persistence.
 Validate external inputs once into typed values. Do not add defenses against
@@ -38,9 +39,11 @@ clear responsibilities and boundaries, root-cause fixes, and removal of replaced
 implementations without compatibility layers or stacked patches. 2026-12-03 reaffirmed clean
 ownership before the shared-state/settings refactor and this NCM client migration,
 direct caller migration, removal of replaced dependencies, and no compatibility or
-duplicate transport layers; 2026-12-01 confirmed that unsuitable documented rules
-are also subject to design review. Update the owning spec with code; a confirmed
-future policy is not implemented behavior. These are constraints, not completion claims.
+duplicate transport layers. On 2026-12-15 the owner preferred automatic database
+upgrade without ongoing compatibility. This supersedes the v6-to-v7-only
+exception from 2026-12-14. Unsuitable documented rules remain subject to design
+review. Update the owning spec with code; a confirmed future policy is not implemented
+behavior. These are constraints, not completion claims.
 
 Review algorithmic cost, data movement, allocation/copying, nested scans, repeated
 sorting/serialization, N+1 queries, transaction time, bounded admission/caches and

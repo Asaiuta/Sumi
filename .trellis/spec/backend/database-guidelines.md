@@ -39,18 +39,25 @@ belongs to [application services](application-services.md), not database modules
 ## AppDatabase current schema
 
 `crates/sumi-application/src/app_database/schema.sql` is the canonical schema;
-`PRAGMA user_version` is currently 6. Register `MEDIA_PATH` before initialization.
+`PRAGMA user_version` is currently 9. Register `MEDIA_PATH` before initialization.
 The writer enables foreign keys and WAL; in-memory connections use
 that same schema without WAL.
 
 A fresh version-0 database with no application objects initializes atomically.
-Only the current version opens; every other nonzero version and unversioned
-database with existing objects fails explicitly, without migration or automatic
-deletion. Update the current SQL, queries and tests together. See the
-[no-compatibility policy](quality-guidelines.md). `LoudnessDatabase` owns its
-separate schema initialization. Media writes use the current canonical identity;
-they do not rename or merge historical IDs. Batch scan errors are isolated per
-record using the same writer, without an alternate identity-repair path.
+At open, `schema/upgrade.rs` imports versions 6, 7 and 8 directly into v9 in
+one immediate transaction. Use the current SQL definitions for the queue and
+its indexes. Create the media server table for v6 and v7 and preserve v8
+server records. Preserve queue IDs, state, WebDAV identity and the AUTOINCREMENT
+high-water mark. For v6, convert pending empty paths to NULL, freeze `infer` as
+public regardless of later library membership, and fill missing display metadata
+without replacing existing values. Check foreign keys before publishing v9.
+On failure roll back the whole upgrade. Versions 1–5, future versions and
+unversioned databases with existing objects fail explicitly and are never deleted.
+All application queries use only the current schema. Keep the upgrade fixtures
+in sync with the canonical schema. `LoudnessDatabase` owns its separate schema
+initialization. Media writes use the current canonical identity; they do not rename
+or merge historical IDs. Batch scan errors are isolated per record using the same
+writer, without an alternate identity-repair path.
 
 `app_database::schema::tests` owns layout/index/foreign-key checks, repeated
 initialization and rejected layouts. Entry-point tests cover constructor wiring

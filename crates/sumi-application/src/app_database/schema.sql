@@ -229,15 +229,36 @@ CREATE TABLE playback_queue_entries (
     source_path      TEXT CHECK (source_path IS NULL OR length(source_path) > 0),
     source_key       TEXT REFERENCES webdav_sources(source_key) ON DELETE SET NULL,
     source_identity  TEXT NOT NULL DEFAULT 'public'
-                     CHECK (source_identity IN ('public', 'webdav')),
+                     CHECK (source_identity IN ('public', 'webdav', 'media_server')),
     media_id         TEXT,
     track_id         TEXT,
+    media_server_id  TEXT,
+    media_server_item_id TEXT,
+    media_server_revision INTEGER,
     status           TEXT NOT NULL DEFAULT 'queued',
     added_at         INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL
 , online_user_id INTEGER, online_title TEXT, online_artist TEXT, online_album TEXT, online_duration REAL, online_artwork TEXT, online_provider_metadata TEXT,
-    CHECK (source_path IS NOT NULL OR (track_id IS NOT NULL AND source_identity = 'public' AND source_key IS NULL)),
-    CHECK (source_identity = 'webdav' OR source_key IS NULL));
+    CHECK (source_path IS NOT NULL OR (
+        (track_id IS NOT NULL AND source_identity = 'public' AND source_key IS NULL)
+        OR (source_identity = 'media_server' AND track_id IS NULL)
+    )),
+    CHECK (source_identity = 'webdav' OR source_key IS NULL),
+    CHECK (
+        (source_identity = 'media_server'
+            AND source_path IS NULL
+            AND track_id IS NULL
+            AND media_server_id IS NOT NULL
+            AND length(media_server_id) > 0
+            AND media_server_item_id IS NOT NULL
+            AND length(media_server_item_id) > 0
+            AND media_server_revision > 0)
+        OR
+        (source_identity <> 'media_server'
+            AND media_server_id IS NULL
+            AND media_server_item_id IS NULL
+            AND media_server_revision IS NULL)
+    ));
 
 CREATE TABLE playback_queue_state (
     queue_key            TEXT PRIMARY KEY,
@@ -275,6 +296,21 @@ CREATE TABLE webdav_sources (
     is_default   INTEGER NOT NULL DEFAULT 0,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE media_servers (
+    server_id          TEXT PRIMARY KEY,
+    protocol           TEXT NOT NULL CHECK (protocol IN ('subsonic', 'navidrome', 'jellyfin', 'emby')),
+    origin             TEXT NOT NULL,
+    base_path          TEXT NOT NULL DEFAULT '',
+    display_name       TEXT NOT NULL,
+    username           TEXT,
+    secret_ciphertext  BLOB NOT NULL DEFAULT X'' CHECK (typeof(secret_ciphertext) = 'blob'),
+    is_default         INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    UNIQUE (protocol, origin, base_path)
 );
 
 CREATE INDEX idx_analysis_tasks_updated_at
@@ -356,6 +392,13 @@ CREATE INDEX idx_queue_online_owner ON playback_queue_entries(online_user_id)
 
 CREATE INDEX idx_webdav_sources_default_updated
     ON webdav_sources(is_default, updated_at DESC);
+
+CREATE INDEX idx_media_servers_default_updated
+    ON media_servers(is_default, updated_at DESC);
+
+CREATE UNIQUE INDEX idx_media_servers_single_default
+    ON media_servers(is_default)
+    WHERE is_default = 1;
 
 CREATE INDEX local_track_likes_order ON local_track_likes(liked_order DESC, media_id);
 
@@ -535,5 +578,5 @@ BEGIN
     UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
 END;
 
-PRAGMA user_version = 7;
+PRAGMA user_version = 9;
 COMMIT;
