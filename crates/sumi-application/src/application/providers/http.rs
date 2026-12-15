@@ -53,7 +53,6 @@ async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Ve
     Ok(body)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::{MAX_RESPONSE_BYTES, decode_json};

@@ -132,6 +132,8 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 - **Library and player details** — row menus, multi-DPI scaling, keyboard focus and audio device switching are being aligned item by item.
 - **Live spectrum** — it already renders; performance baselines and visual calibration across scaling factors are in progress.
 - **QQ / Kugou playback** — Sumi can request streams anonymously. Playback and downloads depend on provider authorization and have yet to pass live verification.
+- QQ / Kugou lyrics passed live checks against public anonymous samples with the current release. QQ translations remain dependent on what the provider returns for each song.
+- **Official playback authorization** — QQ Connect OAuth provides QQ identity authorization, not a public QQ Music playback API. Kugou's open platform exposes mini-program / H5 and open playback components that require developer review and issued app credentials, with online-only usage rules. Sumi has no approved desktop credentials or Windows applicability confirmation yet; it will not extract web cookies, reuse private login protocols, or intercept audio requests.
 
 ### Roadmap (TODO)
 

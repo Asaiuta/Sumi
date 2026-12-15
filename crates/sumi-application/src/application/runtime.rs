@@ -91,6 +91,12 @@ impl AppServices {
         super::catalog::PublicCatalogService::new(self.clone())
     }
 
+    /// Provider-issued authorization seam. QQ/Kugou remain unavailable here
+    /// until an approved desktop adapter and credential contract exist.
+    pub fn authorized_catalog(&self) -> super::catalog::AuthorizedCatalogService {
+        super::catalog::AuthorizedCatalogService::new(self.clone())
+    }
+
     pub fn catalog(&self) -> super::catalog::CatalogService {
         super::catalog::CatalogService::new(self.clone())
     }

@@ -996,6 +996,20 @@ QQ full filenames use the quality prefix, song MID, media MID (or the song MID
 again if absent) and extension. Accept only matching filenames and URL basenames,
 reject conflicting track IDs, failed results and preview rows, and retain the
 provider HTTPS host policy.
+
+QQ/Kugou public catalog and stream services remain anonymous until a provider
+issues a documented application authorization suitable for this desktop product.
+QQ Connect OAuth is an identity API and does not grant QQ Music playback rights.
+Kugou's open platform requires an approved app, provider-issued credentials and
+ticket flow; its documented playback components are online-only and do not grant
+download or cache rights. Do not store provider web cookies, replay private login
+protocols, intercept player requests or turn an unofficial client endpoint into an
+"official" account adapter. An authenticated adapter may be added only after the
+provider confirms the desktop target, permitted regions/content, credential
+storage, playback transport and queue/download terms in writing. It must use a
+request-scoped secret, a provider-qualified account revision and a self-contained
+authorized playback result; it must not widen `PublicCatalogService` or the NCM
+account revision path.
 Shared provider metadata types live in `track_metadata`, used directly by
 catalog, queue, storage and adapters without an application-layer re-export.
 

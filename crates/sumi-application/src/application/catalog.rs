@@ -5,6 +5,7 @@
 //! Request cancellation and response normalization stay at this application
 //! boundary; callers receive normalized metadata rather than provider payloads.
 
+mod capability;
 mod collection_service;
 mod collections;
 mod kugou_variants;
@@ -15,6 +16,10 @@ mod service;
 pub(crate) mod stream;
 mod types;
 
+pub use capability::{
+    AuthorizedCatalogService, AuthorizedStreamRequest, ProviderAccountIdentity,
+    ProviderCapabilities,
+};
 pub use collections::{
     CatalogCollectionPage, CollectionContinuation, CollectionPageRequest, CollectionQuery,
     CollectionSection,
