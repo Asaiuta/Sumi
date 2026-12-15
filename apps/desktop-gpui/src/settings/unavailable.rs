@@ -106,19 +106,6 @@ const GROUPS: &[Group] = &[
     },
     Group {
         category: Category::Services,
-        title: "settings.group_lastfm",
-        reason: "settings.requires_lastfm",
-        status: Status::Unavailable,
-        keys: &[
-            "settings.option_lastfm_enabled",
-            "settings.option_lastfm_account",
-            "settings.option_lastfm_scrobble",
-            "settings.option_lastfm_now_playing",
-            "settings.option_lastfm_love_sync",
-        ],
-    },
-    Group {
-        category: Category::Services,
         title: "settings.group_remote",
         reason: "settings.requires_remote",
         status: Status::Unavailable,

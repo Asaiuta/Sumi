@@ -633,6 +633,7 @@
       "evidence": "tmp/gpui-rewrite/continuation-qa, tmp/settings-controls-20261202/131005/result.json, tmp/wallpaper-image-acceptance-02-20261215/result.json, .trellis/research/11-12-advanced-lyrics/research/acceptance-20261208.md",
       "remaining": [
         "Other provider integrations, AI model management, remaining unimplemented player/lyrics modes, plugins and other categories",
+        "Last.fm 429 Retry-After handling, real desktop and authorization-path validation, Love Sync event delivery, and paired visual acceptance remain open.",
         "in-app update installation and rollback",
         "additional main-window layouts",
         "navigation to the track's playback source and the physical shortcut/IME matrix",
@@ -670,6 +671,7 @@
         "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration",
         "Lyrics settings expose SPlayer-matched source preference labels, source order, lyric-format priority, automatic format upgrade, parenthetical background-vocal recognition, CJK conversion including Ruby annotations, and optional AMLL TTML lookup/server configuration; the source-order modal is visually close to SPlayer, while the format-order modal has 6 online formats versus 8 in SPlayer, KRC is not implemented, and local sidecar ordering remains fixed",
         "Audio settings remember volume by uniquely identified device and pause on manual or followed-default output changes; default-device observation polls at about one-second intervals",
+        "Last.fm playback capture, Now Playing submission and thresholded Scrobble are wired; Scrobble uses an account-isolated durable outbox. Services settings persist preferences and provide generation-scoped browser authorization, cancel, status and confirmed disconnect. Authorization requires SUMI_LASTFM_API_KEY and SUMI_LASTFM_SHARED_SECRET at build time.",
         "General settings register the Orpheus URI for Windows and route song/play, album and playlist intents through the single-instance owner queue; Windows registry and two-process runtime acceptance remain pending"
       ]
     },

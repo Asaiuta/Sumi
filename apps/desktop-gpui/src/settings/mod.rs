@@ -30,6 +30,7 @@ mod font_field;
 mod fonts;
 mod general;
 mod hotkeys;
+mod lastfm;
 mod local_lyrics;
 mod lyric_exclusion;
 mod lyric_resolution;
@@ -256,6 +257,7 @@ pub struct SettingsView {
     devices: Entity<audio::DeviceList>,
     online: Entity<online::OnlineSettings>,
     network: Entity<network::Network>,
+    lastfm: Entity<lastfm::LastFm>,
     download: Entity<download::Download>,
     download_picker: Option<Task<()>>,
     pub(crate) update_dialog: Entity<crate::software_update::UpdateDialog>,
@@ -313,6 +315,7 @@ impl SettingsView {
         let download = cx.new(|_| download::Download::new(client.clone()));
         let online = cx.new(|_| online::OnlineSettings::new(client.clone()));
         let network = cx.new(|cx| network::Network::new(client.services.clone(), window, cx));
+        let lastfm = cx.new(|cx| lastfm::LastFm::new(client.services.clone(), cx));
         let input =
             cx.new(|cx| crate::text_input::localized_state("settings.search_settings", window, cx));
         let custom_color = cx.new(|cx| color::ColorField::new(color::Target::Theme, window, cx));
@@ -402,6 +405,11 @@ impl SettingsView {
                 }
             }),
             cx.observe(&ai, |_, _, cx| cx.notify()),
+            cx.observe(&lastfm, |this, _, cx| {
+                if this.open && this.category == Category::Services {
+                    cx.notify();
+                }
+            }),
             cx.observe(&update_dialog, |this, _, cx| {
                 if this.open && this.category == Category::About {
                     cx.notify();
@@ -468,6 +476,7 @@ impl SettingsView {
             devices,
             online,
             network,
+            lastfm,
             download,
             download_picker: None,
             update_dialog,
@@ -501,6 +510,7 @@ impl SettingsView {
         self.online.update(cx, |model, cx| model.refresh(cx));
         self.network
             .update(cx, |model, cx| model.refresh(window, cx));
+        self.lastfm.update(cx, |model, cx| model.refresh(cx));
         self.download.update(cx, |model, cx| model.refresh(cx));
         self.restore_focus.capture(window, cx);
         self.open = true;
@@ -896,7 +906,8 @@ impl Render for SettingsView {
                             && !self.ai.read(cx).is_open()
                             && !self.lyric_rules.read(cx).is_open()
                             && !self.lyric_repository.read(cx).is_open()
-                            && !self.lyric_resolution.read(cx).is_open(),
+                            && !self.lyric_resolution.read(cx).is_open()
+                            && !self.lastfm.read(cx).is_confirming(),
                     )
                     .focus_handle(self.focus.clone())
                     .request_close(move |_, window, cx| {
@@ -913,6 +924,7 @@ impl Render for SettingsView {
             .child(self.usage.clone())
             .child(self.data_settings.clone())
             .child(self.ai.clone())
+            .child(self.lastfm.clone())
             .child(self.source_editor.clone())
             .into_any_element()
     }
