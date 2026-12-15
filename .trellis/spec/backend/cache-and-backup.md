@@ -25,7 +25,10 @@ profile lease before services begin. Keep pending intents after any partial fail
 The portable v3 document contains `format`, `version`, `preferences`, `audio`, `online` and `search_history`. Accept version 3 only. Clear the machine-local wallpaper path on both export and restore. Cap the serialized document at 512 KiB. `PortableSettings` owns the audio allowlist, audio/online validation and merge onto the receiving machine's settings. Device ID, target sample rate, exclusive mode, accounts and media source credentials stay local.
 
 `preferences.json` must deserialize the complete current preference shape.
-Missing fields reject that prerelease document, and `JsonStore` logs the error
+The supported Preview.3 document is completed once during startup before
+`JsonStore` opens it. The migration fills only fields introduced after
+Preview.3, preserves existing values, and leaves no backup or compatibility
+reader. Other missing fields reject the document, and `JsonStore` logs the error
 and starts from `Preferences::default()`. Emit `track_sorts` even when empty so
 the current shape remains round-trippable without missing-field defaults.
 

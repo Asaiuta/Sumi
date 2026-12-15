@@ -143,7 +143,7 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
     }
     let pending = data.join(PENDING);
     let Some(action) = json_store::read_optional(&pending, LIMIT)? else {
-        return Ok(());
+        return super::upgrade::prepare(&data);
     };
     match action {
         Action::Restore(backup) => {
@@ -151,6 +151,7 @@ pub fn prepare(paths: &mut RuntimePaths) -> Result<()> {
             backup.apply(paths)?;
         }
         Action::ChangeCache(selected) => {
+            super::upgrade::prepare(&data)?;
             if custom != selected {
                 let next = target(&data, selected.as_deref())?;
                 if let Some(path) = &next {

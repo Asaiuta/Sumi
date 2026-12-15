@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-const MAX_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_BYTES: u64 = 64 * 1024;
 const WRITE_QUIET_PERIOD: Duration = Duration::from_millis(250);
 
 pub struct JsonStore<T> {

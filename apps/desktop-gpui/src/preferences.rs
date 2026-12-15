@@ -9,6 +9,7 @@ mod desktop_lyric;
 mod dynamic_island;
 pub mod maintenance;
 mod taskbar_lyric;
+mod upgrade;
 pub use color::Color;
 pub mod fonts;
 mod invalidation;
