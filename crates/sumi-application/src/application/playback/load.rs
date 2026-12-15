@@ -89,6 +89,16 @@ pub(crate) fn load_queue_entry_at(
     playback_state: PlayerState,
     start_position: f64,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    load_queue_entry_at_pre_resolved(data, entry, playback_state, start_position, None)
+}
+
+pub(crate) fn load_queue_entry_at_pre_resolved(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    playback_state: PlayerState,
+    start_position: f64,
+    prepared_source: Option<ResolvedMediaSource>,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     let autoplay = playback_state == PlayerState::Playing;
     data.playback.advance_intent();
     if entry.source.is_pending() {
@@ -99,7 +109,11 @@ pub(crate) fn load_queue_entry_at(
         };
         return Ok((enrich_player_state(data, snapshot), shared));
     }
-    let resolved = resolve_queue_media_source(&data.app_db, &entry)?;
+    super::source_access::validate_queue_media_server_revision(&data.app_db, &entry)?;
+    let resolved = match prepared_source {
+        Some(source) => source,
+        None => resolve_queue_media_source(&data.app_db, &entry)?,
+    };
     data.playback
         .queue_load_autoplay
         .store(autoplay, Ordering::Release);
@@ -124,12 +138,95 @@ pub(crate) fn load_queue_entry_at(
     finish_queue_entry_playback_start(data, &entry, autoplay, state_response, shared_state, true)
 }
 
+pub(crate) fn schedule_media_server_queue_load(
+    data: &Arc<AppState>,
+    entry: QueueEntryRecord,
+    expected_current_entry_id: Option<i64>,
+    playback_state: PlayerState,
+    start_position: f64,
+    advance_intent: bool,
+) -> Result<(), AppError> {
+    let intent = if advance_intent {
+        data.playback.advance_intent()
+    } else {
+        data.playback.current_intent()
+    };
+    let load_generation = data
+        .player_shared
+        .loading
+        .load_generation
+        .load(Ordering::Acquire);
+    let owned = Arc::clone(data);
+    data.media_server_jobs.spawn(async move {
+        let result = async {
+            let prepared = super::source_access::resolve_queue_media_source_async(&owned, &entry)
+                .await?
+                .ok_or_else(|| {
+                    AppError::Conflict("Media-server queue source was not prepared".into())
+                })?;
+            let commit = Arc::clone(&owned);
+            owned
+                .control
+                .submit_wait(move || {
+                    if !commit.playback.is_intent_current(intent)
+                        || commit
+                            .player_shared
+                            .loading
+                            .load_generation
+                            .load(Ordering::Acquire)
+                            != load_generation
+                    {
+                        return Err(AppError::Conflict(
+                            "Playback changed while preparing media-server queue entry".into(),
+                        ));
+                    }
+                    if let Some(cursor) = expected_current_entry_id {
+                        let next = commit
+                            .app_db
+                            .peek_next_queue_entry("active", Some(cursor))?;
+                        if next.as_ref().map(|candidate| candidate.entry_id) != Some(entry.entry_id)
+                        {
+                            return Err(AppError::Conflict(
+                                "Queue cursor changed while preparing media-server entry".into(),
+                            ));
+                        }
+                    }
+                    load_queue_entry_at_pre_resolved(
+                        &commit,
+                        entry,
+                        playback_state,
+                        start_position,
+                        Some(prepared),
+                    )
+                    .map(|_| ())
+                })
+                .await?
+                .result()
+                .await
+        }
+        .await;
+        if let Err(error) = result
+            && !matches!(error, AppError::Closing | AppError::Cancelled)
+        {
+            log::warn!("Deferred media-server playback did not start: {error}");
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub(crate) fn restore_queue_entry(
     data: &Arc<AppState>,
     entry: QueueEntryRecord,
     state: PlayerState,
     position: f64,
 ) -> Result<(), AppError> {
+    if matches!(
+        &entry.source,
+        crate::app_database::QueueEntrySource::MediaServer { .. }
+    ) {
+        return schedule_media_server_queue_load(data, entry, None, state, position, false);
+    }
     if entry.source.online().is_some() {
         data.playback.advance_intent();
         schedule_online_entry(data, entry, Some((state, position)))
@@ -177,11 +274,13 @@ pub(in crate::application) fn request_manual_promote_for_playback(
         .app_db
         .queue_entry_by_id("active", entry_id)?
         .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
-    let readiness = pending_promotion_readiness(
-        shared,
-        entry.source.require_path().map_err(AppError::Failed)?,
-        Some(entry.entry_id),
-    );
+    let entry_identity = super::source_access::queue_identity_path(&entry)?;
+    if entry_identity != expected_path {
+        return Err(AppError::Conflict(
+            "Queue entry identity changed while preparing next track".into(),
+        ));
+    }
+    let readiness = pending_promotion_readiness(shared, &entry_identity, Some(entry.entry_id));
     if matches!(
         readiness,
         PendingPromotionReadiness::Mismatch | PendingPromotionReadiness::Unavailable
@@ -295,7 +394,7 @@ fn finish_promoted_queue_entry_for_playback(
     };
     log::info!(
         "Promoted windowed preload for manual next: '{}' (entry {})",
-        entry.source.require_path().map_err(AppError::Conflict)?,
+        super::source_access::queue_identity_path(&entry)?,
         entry.entry_id
     );
     finish_queue_entry_playback_start(data, &entry, true, state_response, shared_state, false)
@@ -376,18 +475,17 @@ pub(in crate::application) fn commit_manual_next_for_playback(
     intent: PlaybackIntentToken,
     load_generation: u64,
     promote_outcome: ManualPromoteOutcome,
+    prepared_source: Option<ResolvedMediaSource>,
 ) -> Result<ManualNextCommit, AppError> {
     let shared = &data.player_shared;
     let current_intent = data.playback.current_intent();
     let swap_generation = shared
         .gapless_swap_generation()
         .unwrap_or_else(|| shared.gapless_published_generation());
+    let expected_identity = super::source_access::queue_identity_path(&entry)?;
     let already_published = shared.gapless_generation_published(
         swap_generation,
-        Some((
-            entry.source.require_path().map_err(AppError::Failed)?,
-            entry.entry_id,
-        )),
+        Some((expected_identity.as_str(), entry.entry_id)),
     );
     if already_published {
         if shared.loading.load_generation.load(Ordering::Acquire) != load_generation {
@@ -412,6 +510,7 @@ pub(in crate::application) fn commit_manual_next_for_playback(
         .app_db
         .queue_entry_by_id("active", entry.entry_id)?
         .ok_or_else(|| AppError::NotFound("Next queue entry not found".into()))?;
+    let current_identity = super::source_access::queue_identity_path(&current)?;
 
     if (promote_outcome == ManualPromoteOutcome::Activated
         || shared.gapless_completion(load_generation, shared.preload_generation())
@@ -423,10 +522,7 @@ pub(in crate::application) fn commit_manual_next_for_playback(
             shared,
             load_generation,
             phase_generation,
-            Some((
-                current.source.require_path().map_err(AppError::Failed)?,
-                current.entry_id,
-            )),
+            Some((current_identity.as_str(), current.entry_id)),
         )? {
             GaplessPublication::Committed | GaplessPublication::AlreadyCommitted => {
                 let raw = capture_player_state(&data.player.lock());
@@ -447,7 +543,7 @@ pub(in crate::application) fn commit_manual_next_for_playback(
         ));
     }
 
-    load_queue_entry_for_playback(data, current, true)
+    load_queue_entry_at_pre_resolved(data, current, PlayerState::Playing, 0.0, prepared_source)
         .map(|(snapshot, _)| ManualNextCommit::ColdLoaded(snapshot))
 }
 
@@ -491,7 +587,15 @@ fn finish_queue_entry_playback_start(
     shared_state: Arc<SharedState>,
     publish_queue_identity: bool,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
-    let source_path = entry.source.require_path().map_err(AppError::Conflict)?;
+    let track_identity = shared_state.track_identity();
+    let source_path = entry
+        .source
+        .path()
+        .or(track_identity.file_path.as_deref())
+        .ok_or_else(|| AppError::Conflict("Queue source has not been resolved".into()))?
+        .to_owned();
+    drop(track_identity);
+
     data.playback
         .queue_load_autoplay
         .store(autoplay, Ordering::Release);
@@ -506,7 +610,7 @@ fn finish_queue_entry_playback_start(
     let runtime_snapshot = playback_runtime_snapshot(&raw_state);
     let state_response = enrich_player_state(data, raw_state);
 
-    let media_id = data.app_db.record_media_stub(source_path);
+    let media_id = data.app_db.record_media_stub(&source_path);
     if let Err(e) = &media_id {
         log::warn!(
             "Failed to ensure media item for queued '{}': {}",
@@ -525,12 +629,12 @@ fn finish_queue_entry_playback_start(
     };
     let session_id =
         data.app_db
-            .start_playback_session(source_path, session_status, &runtime_snapshot)?;
+            .start_playback_session(&source_path, session_status, &runtime_snapshot)?;
     *data.playback.active_session_id.lock() = Some(session_id);
     begin_ncm_scrobble_session(
         data,
         session_id,
-        source_path,
+        &source_path,
         &state_response,
         state_response.is_playing && !state_response.is_loading,
     );
@@ -544,12 +648,11 @@ fn finish_queue_entry_playback_start(
         data,
         &shared_state,
         Some(session_id),
-        source_path,
+        &source_path,
         "load_requested",
         runtime_snapshot.position_secs,
         Some(&payload),
     )?;
-
     if publish_queue_identity {
         data.app_db
             .mark_queue_entry_playing("active", entry.entry_id)?;

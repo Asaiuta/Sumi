@@ -143,6 +143,21 @@ pub(crate) fn queue_next_from_persistent_queue(
     }
     emit_queue_updated_from_shared(&shared_state);
 
+    if matches!(
+        &entry.source,
+        crate::app_database::QueueEntrySource::MediaServer { .. }
+    ) {
+        schedule_media_server_preload(
+            data,
+            data.playback.current_intent(),
+            entry.clone(),
+            Arc::clone(&shared_state),
+            load_generation,
+            shared_state.preload_generation(),
+        )?;
+        return Ok(Some(format!("media-server-entry:{}", entry.entry_id)));
+    }
+
     let resolved = match resolve_queue_media_source(&data.app_db, &entry) {
         Ok(resolved) => resolved,
         Err(error) => {
@@ -172,13 +187,7 @@ pub(crate) fn queue_next_from_persistent_queue(
         Ok(()) => {
             sync_queue_snapshot_from_shared(data, &shared_state);
             emit_queue_updated_from_shared(&shared_state);
-            Ok(Some(
-                entry
-                    .source
-                    .require_path()
-                    .map_err(super::AppError::Conflict)?
-                    .to_owned(),
-            ))
+            Ok(Some(resolved.path.clone()))
         }
         Err(e) => {
             let _ = data
@@ -189,6 +198,107 @@ pub(crate) fn queue_next_from_persistent_queue(
             Err(super::AppError::Failed(e))
         }
     }
+}
+
+fn schedule_media_server_preload(
+    data: &Arc<AppState>,
+    playback_intent: crate::application::state::PlaybackIntentToken,
+    entry: crate::app_database::QueueEntryRecord,
+    shared_state: Arc<SharedState>,
+    load_generation: u64,
+    preload_generation: u64,
+) -> Result<(), super::AppError> {
+    let owned = Arc::clone(data);
+    data.media_server_jobs.spawn(async move {
+        let result = async {
+            let resolved = super::source_access::resolve_queue_media_source_async(&owned, &entry)
+                .await?
+                .ok_or_else(|| {
+                    super::AppError::Conflict("Queue server source was not resolved".into())
+                })?;
+            let committed = Arc::clone(&owned);
+            let entry_id = entry.entry_id;
+            owned
+                .control
+                .submit_wait(move || {
+                    if committed
+                        .player_shared
+                        .loading
+                        .load_generation
+                        .load(Ordering::Acquire)
+                        != load_generation
+                        || committed.playback.current_intent() != playback_intent
+                    {
+                        if committed
+                            .app_db
+                            .requeue_preloading_entry("active", entry_id)
+                            .map_err(super::AppError::Database)?
+                        {
+                            sync_queue_snapshot_from_shared(&committed, &committed.player_shared);
+                            emit_queue_updated_from_shared(&committed.player_shared);
+                        }
+                        return Ok(());
+                    }
+                    let current = committed.app_db.queue_entry_by_id("active", entry_id)?;
+                    let Some(current) = current else {
+                        return Ok(());
+                    };
+                    if current.status != QueueEntryStatus::Preloading {
+                        return Ok(());
+                    }
+                    super::source_access::validate_queue_media_server_revision(
+                        &committed.app_db,
+                        &current,
+                    )?;
+                    let (queue_result, shared) = {
+                        let player = committed.player.lock();
+                        let result = player.queue_next_with_source_identity_and_range(
+                            &resolved.path,
+                            &resolved.identity_path,
+                            &resolved.access,
+                            resolved.cue_range_ticks,
+                            Some(entry_id),
+                        );
+                        (result, player.shared_state())
+                    };
+                    match queue_result {
+                        Ok(()) => {
+                            sync_queue_snapshot_from_shared(&committed, &shared);
+                            emit_queue_updated_from_shared(&shared);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = committed
+                                .app_db
+                                .requeue_preloading_entry("active", entry_id);
+                            shared.report_preload_failure(
+                                load_generation,
+                                preload_generation,
+                                Some(entry_id),
+                            );
+                            emit_queue_updated_from_shared(&shared);
+                            Err(super::AppError::Failed(error))
+                        }
+                    }
+                })
+                .await?
+                .result()
+                .await
+        }
+        .await;
+        if let Err(error) = result
+            && !matches!(error, super::AppError::Closing | super::AppError::Cancelled)
+        {
+            shared_state.report_preload_failure(
+                load_generation,
+                preload_generation,
+                Some(entry.entry_id),
+            );
+            log::warn!("Media-server queue preload failed: {error}");
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 pub(crate) fn resume_preload(state: &Arc<AppState>) {

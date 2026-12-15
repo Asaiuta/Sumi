@@ -64,6 +64,41 @@ pub(crate) fn resolve_queue_media_source(
     app_db: &AppDatabase,
     entry: &QueueEntryRecord,
 ) -> Result<ResolvedMediaSource, AppError> {
+    if let QueueEntrySource::MediaServer {
+        access:
+            QueueSourceAccess::MediaServer {
+                server_id,
+                item_id,
+                revision,
+            },
+    } = &entry.source
+    {
+        let config = app_db
+            .load_media_server_config(server_id)
+            .map_err(map_media_server_error)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "Queue entry {} lost its configured media server",
+                    entry.entry_id
+                ))
+            })?;
+        if config.revision != *revision {
+            return Err(AppError::Conflict(format!(
+                "Queue entry {} belongs to an older media-server configuration",
+                entry.entry_id
+            )));
+        }
+        if !matches!(
+            config.protocol,
+            crate::app_database::MediaServerProtocol::Subsonic
+                | crate::app_database::MediaServerProtocol::Navidrome
+        ) {
+            return Err(AppError::Conflict(
+                "Jellyfin/Emby queue sources require asynchronous authentication".into(),
+            ));
+        }
+        return resolve_subsonic_queue_source(config, server_id, item_id, *revision);
+    }
     let QueueEntrySource::Path { path, access, .. } = &entry.source else {
         return Err(AppError::Conflict(format!(
             "Queue entry {} has not been resolved",
@@ -83,6 +118,225 @@ pub(crate) fn resolve_queue_media_source(
             "Queue entry {} lost its configured WebDAV source",
             entry.entry_id
         ))),
+        QueueSourceAccess::MediaServer { .. } => Err(AppError::InvalidInput(
+            "Media-server access identity requires a media-server queue row".into(),
+        )),
+    }
+}
+
+pub(crate) fn queue_identity_path(entry: &QueueEntryRecord) -> Result<String, AppError> {
+    match &entry.source {
+        QueueEntrySource::Path { path, .. } => Ok(path.clone()),
+        QueueEntrySource::MediaServer {
+            access:
+                QueueSourceAccess::MediaServer {
+                    server_id,
+                    item_id,
+                    revision,
+                },
+        } => Ok(format!("media-server:{server_id}:{revision}:{item_id}")),
+        _ => Err(AppError::Conflict(format!(
+            "Queue entry {} has no resolved playback identity",
+            entry.entry_id
+        ))),
+    }
+}
+
+pub(crate) fn validate_queue_media_server_revision(
+    app_db: &AppDatabase,
+    entry: &QueueEntryRecord,
+) -> Result<(), AppError> {
+    if let QueueEntrySource::MediaServer {
+        access:
+            QueueSourceAccess::MediaServer {
+                server_id,
+                revision,
+                ..
+            },
+    } = &entry.source
+    {
+        let current = app_db
+            .queue_entry_by_id("active", entry.entry_id)?
+            .ok_or_else(|| AppError::NotFound("Queue entry no longer exists".into()))?;
+        if current.source != entry.source {
+            return Err(AppError::Conflict(
+                "Queue entry identity changed during server authentication".into(),
+            ));
+        }
+        let config = app_db
+            .load_media_server_config(server_id)
+            .map_err(map_media_server_error)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "Queue entry {} lost its configured media server",
+                    entry.entry_id
+                ))
+            })?;
+        if config.revision != *revision {
+            return Err(AppError::Conflict(format!(
+                "Queue entry {} belongs to an older media-server configuration",
+                entry.entry_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn resolve_queue_media_source_async(
+    state: &std::sync::Arc<crate::application::state::AppState>,
+    entry: &QueueEntryRecord,
+) -> Result<Option<ResolvedMediaSource>, AppError> {
+    let QueueEntrySource::MediaServer {
+        access:
+            QueueSourceAccess::MediaServer {
+                server_id,
+                item_id,
+                revision,
+            },
+    } = &entry.source
+    else {
+        return Ok(None);
+    };
+    let id = server_id.clone();
+    let owner = std::sync::Arc::clone(state);
+    let config = state
+        .db_jobs
+        .clone()
+        .spawn_blocking(move |cancel| {
+            cancel.check()?;
+            owner
+                .app_db
+                .load_media_server_config(&id)
+                .map_err(map_media_server_error)
+        })?
+        .result()
+        .await?
+        .ok_or_else(|| {
+            AppError::NotFound(format!(
+                "Queue entry {} lost its configured media server",
+                entry.entry_id
+            ))
+        })?;
+    if config.revision != *revision {
+        return Err(AppError::Conflict(format!(
+            "Queue entry {} belongs to an older media-server configuration",
+            entry.entry_id
+        )));
+    }
+    let resolved = match config.protocol {
+        crate::app_database::MediaServerProtocol::Subsonic
+        | crate::app_database::MediaServerProtocol::Navidrome => {
+            resolve_subsonic_queue_source(config, server_id, item_id, *revision)?
+        }
+        crate::app_database::MediaServerProtocol::Jellyfin => {
+            let api = crate::application::media_servers::configured_jellyfin_api(&config)?;
+            let username = config.username.as_deref().ok_or_else(|| {
+                AppError::Unauthorized("Media server credentials are missing".into())
+            })?;
+            let password = config.secret.as_deref().ok_or_else(|| {
+                AppError::Unauthorized("Media server credentials are missing".into())
+            })?;
+            let session = api
+                .authenticate(username, password)
+                .await
+                .map_err(|_| AppError::Upstream("Jellyfin authentication failed".into()))?;
+            let stream_url = api.stream_url(item_id).map_err(|_| {
+                AppError::Upstream("Jellyfin stream request could not be prepared".into())
+            })?;
+            let auth = session.stream_authentication().map_err(|_| {
+                AppError::Upstream("Jellyfin stream authentication could not be prepared".into())
+            })?;
+            resolved_server_stream(config, server_id, item_id, *revision, stream_url, auth)?
+        }
+        crate::app_database::MediaServerProtocol::Emby => {
+            let api = crate::application::media_servers::configured_emby_api(&config)?;
+            let username = config.username.as_deref().ok_or_else(|| {
+                AppError::Unauthorized("Media server credentials are missing".into())
+            })?;
+            let password = config.secret.as_deref().ok_or_else(|| {
+                AppError::Unauthorized("Media server credentials are missing".into())
+            })?;
+            let session = api
+                .authenticate(username, password)
+                .await
+                .map_err(|_| AppError::Upstream("Emby authentication failed".into()))?;
+            let stream_url = api.stream_url(item_id).map_err(|_| {
+                AppError::Upstream("Emby stream request could not be prepared".into())
+            })?;
+            let auth = session.stream_authentication().map_err(|_| {
+                AppError::Upstream("Emby stream authentication could not be prepared".into())
+            })?;
+            resolved_server_stream(config, server_id, item_id, *revision, stream_url, auth)?
+        }
+    };
+    Ok(Some(resolved))
+}
+
+fn resolved_server_stream(
+    config: crate::app_database::MediaServerConfig,
+    server_id: &str,
+    item_id: &str,
+    revision: u64,
+    mut stream_url: reqwest::Url,
+    authentication: crate::decoder::HttpRequestAuth,
+) -> Result<ResolvedMediaSource, AppError> {
+    stream_url.set_query(None);
+    stream_url.set_fragment(None);
+    let configured_scope = crate::application::media_servers::subsonic_endpoint(&config)?;
+    let access = MediaSourceAccess::trusted_server_source(&configured_scope, authentication)
+        .map_err(AppError::InvalidInput)?;
+    Ok(ResolvedMediaSource {
+        path: stream_url.to_string(),
+        identity_path: format!("media-server:{server_id}:{revision}:{item_id}"),
+        cue_range_ticks: None,
+        cue_range_frames: None,
+        source_key: None,
+        access,
+    })
+}
+
+fn resolve_subsonic_queue_source(
+    config: crate::app_database::MediaServerConfig,
+    server_id: &str,
+    item_id: &str,
+    revision: u64,
+) -> Result<ResolvedMediaSource, AppError> {
+    let api = crate::application::media_servers::configured_subsonic_api(&config)?;
+    let ephemeral = api
+        .stream_url(item_id)
+        .map_err(|_| AppError::Upstream("Subsonic stream request could not be prepared".into()))?;
+    let mut stream_url = reqwest::Url::parse(ephemeral.as_str())
+        .map_err(|_| AppError::Upstream("Subsonic stream request could not be prepared".into()))?;
+    let authentication = crate::decoder::HttpRequestAuth::query_parameters(
+        stream_url
+            .query_pairs()
+            .map(|(name, value)| (name.into_owned(), value.into_owned())),
+    )
+    .map_err(|_| {
+        AppError::Upstream("Subsonic stream authentication could not be prepared".into())
+    })?;
+    stream_url.set_query(None);
+    stream_url.set_fragment(None);
+    let configured_scope = crate::application::media_servers::subsonic_endpoint(&config)?;
+    let access = MediaSourceAccess::trusted_server_source(&configured_scope, authentication)
+        .map_err(AppError::InvalidInput)?;
+    Ok(ResolvedMediaSource {
+        path: stream_url.to_string(),
+        identity_path: format!("media-server:{server_id}:{revision}:{item_id}"),
+        cue_range_ticks: None,
+        cue_range_frames: None,
+        source_key: None,
+        access,
+    })
+}
+
+fn map_media_server_error(error: crate::app_database::MediaServerError) -> AppError {
+    match error {
+        crate::app_database::MediaServerError::Database(error) => AppError::Database(error),
+        crate::app_database::MediaServerError::InvalidInput(message) => {
+            AppError::InvalidInput(message)
+        }
+        crate::app_database::MediaServerError::Conflict(message) => AppError::Conflict(message),
     }
 }
 
@@ -152,8 +406,217 @@ pub(crate) fn same_media_identity(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_database::{QueueEntryError, QueueEntryInput, QueueSourceSelection};
+    use crate::app_database::{
+        MediaServerProtocol, MediaServerUpsert, QueueEntryError, QueueEntryInput,
+        QueueSourceSelection,
+    };
     use crate::webdav::WebDavConfig;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+
+    fn tiny_wav() -> Vec<u8> {
+        let samples = [0_i16, 8000, 16000, 24000, 16000, 8000, 0, -8000];
+        let data_len = (samples.len() * std::mem::size_of::<i16>()) as u32;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn five_second_wav() -> Vec<u8> {
+        let samples = vec![0_i16; 40_000];
+        let data_len = (samples.len() * std::mem::size_of::<i16>()) as u32;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn serve_range_audio(
+        body: Vec<u8>,
+    ) -> (
+        String,
+        mpsc::Receiver<String>,
+        mpsc::Sender<()>,
+        thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local stream fixture");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking local stream fixture");
+        let address = listener.local_addr().expect("stream fixture address");
+        let endpoint = format!("http://{address}/dav/");
+        let (request_tx, request_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            loop {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                let (mut socket, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("accept stream fixture request: {error}"),
+                };
+                socket
+                    .set_nonblocking(false)
+                    .expect("blocking accepted stream socket");
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .expect("set stream fixture request timeout");
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let count = socket
+                        .read(&mut chunk)
+                        .expect("read stream fixture request");
+                    if count == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..count]);
+                }
+                let request = String::from_utf8(request).expect("ASCII HTTP request");
+                request_tx
+                    .send(request.clone())
+                    .expect("capture stream fixture request");
+                let range = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                    .expect("Core must use Range requests")
+                    .split_once(':')
+                    .unwrap()
+                    .1
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .expect("byte range unit");
+                let (start, end) = range.split_once('-').expect("range bounds");
+                let start = start.parse::<usize>().expect("range start");
+                let end = end.parse::<usize>().expect("range end");
+                assert!(start <= end && end < body.len());
+                let range_body = &body[start..=end];
+                write!(
+                socket,
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len(),
+                range_body.len()
+            )
+            .expect("write partial response headers");
+                socket
+                    .write_all(range_body)
+                    .expect("write partial response body");
+            }
+        });
+        (endpoint, request_rx, stop_tx, server)
+    }
+
+    fn serve_jellyfin_audio(
+        body: Vec<u8>,
+    ) -> (
+        String,
+        mpsc::Receiver<String>,
+        mpsc::Sender<()>,
+        thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/dav/", listener.local_addr().unwrap());
+        let (request_tx, request_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            loop {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                let (mut socket, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("accept auth fixture: {error}"),
+                };
+                socket.set_nonblocking(false).unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let count = socket.read(&mut chunk).unwrap();
+                    if count == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..count]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                request_tx.send(request.clone()).unwrap();
+                if request.contains("/Users/AuthenticateByName") {
+                    let response = b"{\"AccessToken\":\"fixture-token\",\"User\":{\"Id\":\"u\"}}";
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        response.len()
+                    )
+                    .unwrap();
+                    socket.write_all(response).unwrap();
+                    continue;
+                }
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-emby-token: fixture-token")
+                );
+                let range = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                    .unwrap()
+                    .split_once(':')
+                    .unwrap()
+                    .1
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .unwrap();
+                let (start, end) = range.split_once('-').unwrap();
+                let start = start.parse::<usize>().unwrap();
+                let end = end.parse::<usize>().unwrap();
+                let range_body = &body[start..=end];
+                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len(), range_body.len()).unwrap();
+                socket.write_all(range_body).unwrap();
+            }
+        });
+        (endpoint, request_rx, stop_tx, server)
+    }
 
     #[test]
     fn same_media_identity_normalizes_windows_paths() {
@@ -483,5 +946,367 @@ mod tests {
                 .map(|credentials| &credentials.username),
             Some(&"second-user".to_string())
         );
+    }
+
+    #[test]
+    fn subsonic_media_server_queue_opens_core_range_stream_with_ephemeral_auth() {
+        let (endpoint, requests, stop_server, server) = serve_range_audio(tiny_wav());
+        let parsed_endpoint = reqwest::Url::parse(&endpoint).unwrap();
+        let origin = parsed_endpoint.origin().ascii_serialization();
+        let db = AppDatabase::in_memory().unwrap();
+        let config = MediaServerUpsert {
+            server_id: "library".into(),
+            protocol: MediaServerProtocol::Navidrome,
+            origin: origin.clone(),
+            base_path: "/dav".into(),
+            display_name: "Fixture Navidrome".into(),
+            username: Some("fixture-user".into()),
+            secret: Some("fixture-password".into()),
+            is_default: true,
+        };
+        let saved = db.upsert_media_server(&config).unwrap();
+        db.append_queue_entry_with_source(
+            "active",
+            &QueueEntryInput::media_server("library", "song-42", saved.revision),
+        )
+        .unwrap();
+        let entry = db.list_queue_entries("active").unwrap().remove(0);
+        let resolved = resolve_queue_media_source(&db, &entry).unwrap();
+        let source_url = reqwest::Url::parse(&resolved.path).unwrap();
+        assert_eq!(source_url.origin().ascii_serialization(), origin);
+        assert_eq!(source_url.path(), "/dav/rest/stream");
+        assert!(source_url.query().is_none());
+        assert!(resolved.identity_path.contains("library"));
+        assert!(resolved.identity_path.contains("song-42"));
+        assert!(!resolved.identity_path.contains("fixture-password"));
+
+        let authentication = resolved.access.request_authentication().unwrap();
+        assert!(!format!("{authentication:?}").contains("fixture-password"));
+        let decoder = crate::decoder::StreamingDecoder::open_with_policy_and_auth_and_cancel(
+            crate::decoder::MediaLocation::http(&resolved.path).unwrap(),
+            Some(&authentication),
+            None,
+            resolved.access.http_policy(),
+        )
+        .unwrap();
+        assert_eq!(decoder.info().sample_rate, 8_000);
+        stop_server.send(()).unwrap();
+        server.join().unwrap();
+
+        let request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+        let target = request.split_whitespace().nth(1).unwrap();
+        assert!(target.starts_with("/dav/rest/stream?"));
+        assert!(target.contains("u=fixture-user"));
+        assert!(target.contains("id=song-42"));
+        assert!(target.contains("&t="));
+        assert!(target.contains("&s="));
+        assert!(!request.contains("fixture-password"));
+    }
+
+    #[test]
+    fn jellyfin_media_server_queue_opens_core_range_stream_with_header_auth() {
+        let (endpoint, requests, stop_server, server) = serve_jellyfin_audio(five_second_wav());
+        let origin = reqwest::Url::parse(&endpoint)
+            .unwrap()
+            .origin()
+            .ascii_serialization();
+        let directory =
+            std::env::temp_dir().join(format!("jellyfin-queue-range-{}", rand::random::<u64>()));
+        let (owner, services) = crate::application::AppRuntime::start(
+            crate::application::AppOptions::in_directory(&directory),
+        )
+        .unwrap();
+        let state = services.state().unwrap();
+        let saved = state
+            .app_db
+            .upsert_media_server(&MediaServerUpsert {
+                server_id: "jellyfin".into(),
+                protocol: MediaServerProtocol::Jellyfin,
+                origin,
+                base_path: "/dav".into(),
+                display_name: "Fixture Jellyfin".into(),
+                username: Some("user".into()),
+                secret: Some("password".into()),
+                is_default: true,
+            })
+            .unwrap();
+        state
+            .app_db
+            .append_queue_entry_with_source(
+                "active",
+                &QueueEntryInput::media_server("jellyfin", "song-7", saved.revision),
+            )
+            .unwrap();
+        state
+            .app_db
+            .append_queue_entry_with_source(
+                "active",
+                &QueueEntryInput::media_server("jellyfin", "song-8", saved.revision),
+            )
+            .unwrap();
+
+        state
+            .app_db
+            .append_queue_entry_with_source(
+                "active",
+                &QueueEntryInput::media_server("jellyfin", "song-9", saved.revision),
+            )
+            .unwrap();
+
+        state
+            .app_db
+            .append_queue_entry_with_source(
+                "active",
+                &QueueEntryInput::media_server("jellyfin", "song-10", saved.revision),
+            )
+            .unwrap();
+
+        let entries = state.app_db.list_queue_entries("active").unwrap();
+        let entry = entries[0].clone();
+        let next = entries[1].clone();
+        let restore = entries[2].clone();
+        let manual_next = entries[3].clone();
+
+        let snapshot = services
+            .queue()
+            .play(Some(entry.entry_id), None)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let expected_identity = format!("media-server:jellyfin:{}:song-7", saved.revision);
+        assert_eq!(
+            snapshot.file_path.as_deref(),
+            Some(expected_identity.as_str())
+        );
+        assert_eq!(
+            state.player_shared.current_queue_entry_id(),
+            Some(entry.entry_id)
+        );
+        let load_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while state
+            .player_shared
+            .loading
+            .is_loading
+            .load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < load_deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        services
+            .queue()
+            .preload(
+                crate::application::queue::QueueSource {
+                    path: expected_identity,
+                    source_key: None,
+                },
+                Some(next.entry_id),
+            )
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let mut captured = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            match requests.recv_timeout(Duration::from_millis(50)) {
+                Ok(request) => {
+                    let preloaded_range = request
+                        .to_ascii_lowercase()
+                        .contains("x-emby-token: fixture-token")
+                        && request.contains("/dav/Audio/song-8/stream")
+                        && request.to_ascii_lowercase().contains("range: bytes=");
+                    captured.push(request);
+                    if preloaded_range {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        crate::application::playback::load::restore_queue_entry(
+            &state,
+            restore.clone(),
+            crate::player::PlayerState::Paused,
+            0.0,
+        )
+        .unwrap();
+        let restore_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let current = state.player_shared.current_queue_entry_id();
+            let loading = state
+                .player_shared
+                .loading
+                .is_loading
+                .load(std::sync::atomic::Ordering::Acquire);
+            if current == Some(restore.entry_id) && !loading {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < restore_deadline,
+                "media-server restore did not commit"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            state.player_shared.state.load(),
+            crate::player::PlayerState::Paused
+        );
+        let mut restore_range_seen = false;
+        let restore_request_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < restore_request_deadline {
+            match requests.recv_timeout(Duration::from_millis(50)) {
+                Ok(request) => {
+                    restore_range_seen |= request.contains("/dav/Audio/song-9/stream")
+                        && request
+                            .to_ascii_lowercase()
+                            .contains("x-emby-token: fixture-token")
+                        && request.to_ascii_lowercase().contains("range: bytes=");
+                    captured.push(request);
+                    if restore_range_seen {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(
+            restore_range_seen,
+            "startup-style restore did not open authenticated Range stream"
+        );
+
+        let next_result = services.queue().next().unwrap().blocking_result().unwrap();
+        assert!(!next_result.from_preload);
+        assert_eq!(
+            next_result.snapshot.file_path.as_deref(),
+            Some(format!("media-server:jellyfin:{}:song-10", saved.revision).as_str())
+        );
+        assert_eq!(
+            state.player_shared.current_queue_entry_id(),
+            Some(manual_next.entry_id)
+        );
+        let mut manual_next_range_seen = false;
+        let manual_next_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < manual_next_deadline {
+            match requests.recv_timeout(Duration::from_millis(50)) {
+                Ok(request) => {
+                    manual_next_range_seen |= request.contains("/dav/Audio/song-10/stream")
+                        && request
+                            .to_ascii_lowercase()
+                            .contains("x-emby-token: fixture-token")
+                        && request.to_ascii_lowercase().contains("range: bytes=");
+                    captured.push(request);
+                    if manual_next_range_seen {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        stop_server.send(()).unwrap();
+        server.join().unwrap();
+        assert!(
+            manual_next_range_seen,
+            "manual-next fallback omitted authenticated Range open"
+        );
+
+        assert!(
+            captured
+                .iter()
+                .any(|request| request.contains("AuthenticateByName"))
+        );
+        assert!(captured.iter().any(|request| {
+            request
+                .to_ascii_lowercase()
+                .contains("x-emby-token: fixture-token")
+                && request.contains("/dav/Audio/song-7/stream")
+                && request.to_ascii_lowercase().contains("range: bytes=")
+        }));
+        assert!(captured.iter().any(|request| {
+            request
+                .to_ascii_lowercase()
+                .contains("x-emby-token: fixture-token")
+                && request.contains("/dav/Audio/song-8/stream")
+                && request.to_ascii_lowercase().contains("range: bytes=")
+        }));
+
+        drop(state);
+        drop(services);
+        owner.shutdown().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn media_server_queue_resolver_fails_closed_on_deleted_or_changed_config() {
+        let db = AppDatabase::in_memory().unwrap();
+        let upsert = |display_name: &str| MediaServerUpsert {
+            server_id: "library".into(),
+            protocol: MediaServerProtocol::Subsonic,
+            origin: "https://music.example.test".into(),
+            base_path: String::new(),
+            display_name: display_name.into(),
+            username: Some("alice".into()),
+            secret: Some("fixture-secret".into()),
+            is_default: false,
+        };
+        let initial = db.upsert_media_server(&upsert("Music")).unwrap();
+        db.append_queue_entry_with_source(
+            "active",
+            &QueueEntryInput::media_server("library", "song-42", initial.revision),
+        )
+        .unwrap();
+        let entry = db.list_queue_entries("active").unwrap().remove(0);
+        assert_eq!(
+            queue_identity_path(&entry).unwrap(),
+            format!("media-server:library:{}:song-42", initial.revision)
+        );
+        let resolved = resolve_queue_media_source(&db, &entry).unwrap();
+        let stream_url = reqwest::Url::parse(&resolved.path).unwrap();
+        assert_eq!(stream_url.path(), "/rest/stream");
+        assert!(stream_url.query().is_none());
+        assert_eq!(
+            resolved.identity_path,
+            format!("media-server:library:{}:song-42", initial.revision)
+        );
+        let authentication = resolved.access.request_authentication().unwrap();
+        assert!(!format!("{authentication:?}").contains("fixture-secret"));
+        assert!(!resolved.identity_path.contains("token"));
+
+        db.upsert_media_server(&upsert("Music Renamed")).unwrap();
+        let stale_error = resolve_queue_media_source(&db, &entry).err().unwrap();
+        assert!(matches!(
+            stale_error,
+            AppError::Conflict(message) if message.contains("older media-server configuration")
+        ));
+
+        db.delete_media_server("library").unwrap();
+        let missing_error = resolve_queue_media_source(&db, &entry).err().unwrap();
+        assert!(matches!(
+            missing_error,
+            AppError::NotFound(message) if message.contains("lost its configured media server")
+        ));
+
+        let jellyfin = MediaServerUpsert {
+            server_id: "jellyfin".into(),
+            protocol: MediaServerProtocol::Jellyfin,
+            origin: "https://media.example.test".into(),
+            base_path: String::new(),
+            display_name: "Jellyfin".into(),
+            username: Some("alice".into()),
+            secret: Some("fixture-secret".into()),
+            is_default: false,
+        };
+        let revision = db.upsert_media_server(&jellyfin).unwrap().revision;
+        db.append_queue_entry_with_source(
+            "jellyfin-test",
+            &QueueEntryInput::media_server("jellyfin", "movie-1", revision),
+        )
+        .unwrap();
+        let jellyfin_entry = db.list_queue_entries("jellyfin-test").unwrap().remove(0);
+        assert!(matches!(
+            resolve_queue_media_source(&db, &jellyfin_entry),
+            Err(AppError::Conflict(message)) if message.contains("asynchronous authentication")
+        ));
     }
 }

@@ -489,6 +489,9 @@ pub enum QueueEntrySource {
     OnlinePending {
         online: QueueOnlineIdentity,
     },
+    MediaServer {
+        access: QueueSourceAccess,
+    },
     Path {
         path: String,
         access: QueueSourceAccess,
@@ -502,6 +505,11 @@ pub enum QueueSourceAccess {
     Public,
     WebDav {
         source_key: String,
+    },
+    MediaServer {
+        server_id: String,
+        item_id: String,
+        revision: u64,
     },
     /// The configured source was deleted; never infer different credentials.
     MissingWebDav,
@@ -519,7 +527,7 @@ impl QueueEntrySource {
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::Path { path, .. } => Some(path),
-            Self::OnlinePending { .. } => None,
+            Self::OnlinePending { .. } | Self::MediaServer { .. } => None,
         }
     }
 
@@ -527,6 +535,7 @@ impl QueueEntrySource {
         match self {
             Self::Path { online, .. } => online.as_ref(),
             Self::OnlinePending { online } => Some(online),
+            Self::MediaServer { .. } => None,
         }
     }
 
@@ -542,11 +551,6 @@ impl QueueEntrySource {
             } => Some(source_key),
             _ => None,
         }
-    }
-
-    pub(crate) fn require_path(&self) -> Result<&str, String> {
-        self.path()
-            .ok_or_else(|| "Queue source has not been resolved".into())
     }
 
     pub(crate) fn resolve_to(&mut self, path: String) {
@@ -583,6 +587,11 @@ pub enum QueueSourceSelection {
     Public,
     WebDavInfer,
     WebDavExplicit(String),
+    MediaServer {
+        server_id: String,
+        item_id: String,
+        revision: u64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -642,6 +651,10 @@ impl QueueEntryInput {
 
     pub fn online_track(&self) -> Option<&OnlineQueueTrack> {
         match self {
+            Self::Path {
+                selection: QueueSourceSelection::MediaServer { .. },
+                ..
+            } => None,
             Self::Path { online, .. } => online.as_ref(),
             Self::OnlinePending(track) => Some(track),
         }
@@ -649,8 +662,28 @@ impl QueueEntryInput {
 
     pub fn media_path(&self) -> Option<&str> {
         match self {
+            Self::Path {
+                selection: QueueSourceSelection::MediaServer { .. },
+                ..
+            } => None,
             Self::Path { path, .. } => Some(path),
             Self::OnlinePending(_) => None,
+        }
+    }
+
+    pub fn media_server(
+        server_id: impl Into<String>,
+        item_id: impl Into<String>,
+        revision: u64,
+    ) -> Self {
+        Self::Path {
+            path: String::new(),
+            selection: QueueSourceSelection::MediaServer {
+                server_id: server_id.into(),
+                item_id: item_id.into(),
+                revision,
+            },
+            online: None,
         }
     }
 }

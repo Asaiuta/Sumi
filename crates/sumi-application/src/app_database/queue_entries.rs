@@ -38,9 +38,52 @@ fn resolve_queue_source_access_tx(
     match source {
         QueueEntryInput::OnlinePending(_) => Ok(QueueSourceAccess::Public),
         QueueEntryInput::Path {
+            selection:
+                QueueSourceSelection::MediaServer {
+                    server_id,
+                    item_id,
+                    revision,
+                },
+            online: None,
+            ..
+        } => {
+            validate_media_server_queue_identity(server_id, item_id, *revision)?;
+            let current_revision = conn
+                .query_row(
+                    "SELECT revision FROM media_servers WHERE server_id = ?1",
+                    params![server_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|error| DbError::sqlite("validate queue media server", error))?
+                .ok_or_else(|| {
+                    QueueEntryError::NotFound(format!("Media server '{server_id}' does not exist"))
+                })?;
+            if current_revision <= 0 || current_revision as u64 != *revision {
+                return Err(QueueEntryError::Conflict(format!(
+                    "Media server '{server_id}' changed before queue insertion"
+                )));
+            }
+            Ok(QueueSourceAccess::MediaServer {
+                server_id: server_id.clone(),
+                item_id: item_id.clone(),
+                revision: *revision,
+            })
+        }
+        QueueEntryInput::Path {
+            selection: QueueSourceSelection::MediaServer { .. },
+            online: Some(_),
+            ..
+        } => Err(QueueEntryError::InvalidInput(
+            "Media-server queue identity cannot carry provider metadata".into(),
+        )),
+        QueueEntryInput::Path {
             path, selection, ..
         } => match selection {
             QueueSourceSelection::Public => Ok(QueueSourceAccess::Public),
+            QueueSourceSelection::MediaServer { .. } => Err(QueueEntryError::InvalidInput(
+                "Invalid media-server queue selection".into(),
+            )),
             QueueSourceSelection::WebDavExplicit(source_key) => {
                 let exists = conn
                     .query_row(
@@ -78,12 +121,57 @@ fn resolve_queue_source_access_tx(
     }
 }
 
+fn validate_media_server_queue_identity(
+    server_id: &str,
+    item_id: &str,
+    revision: u64,
+) -> QueueEntryResult<()> {
+    if server_id.is_empty()
+        || server_id.len() > 128
+        || item_id.is_empty()
+        || item_id.len() > 1024
+        || revision == 0
+        || revision > i64::MAX as u64
+        || server_id.chars().any(char::is_control)
+        || item_id.chars().any(char::is_control)
+    {
+        return Err(QueueEntryError::InvalidInput(
+            "Media-server queue identity is invalid".into(),
+        ));
+    }
+    Ok(())
+}
+
+type QueueSourceStorageFields<'a> = (
+    Option<&'a str>,
+    &'static str,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<i64>,
+);
+
 fn queue_source_storage_fields(
     access: &QueueSourceAccess,
-) -> QueueEntryResult<(Option<&str>, &'static str)> {
+) -> QueueEntryResult<QueueSourceStorageFields<'_>> {
     match access {
-        QueueSourceAccess::Public => Ok((None, "public")),
-        QueueSourceAccess::WebDav { source_key } => Ok((Some(source_key), "webdav")),
+        QueueSourceAccess::Public => Ok((None, "public", None, None, None)),
+        QueueSourceAccess::WebDav { source_key } => {
+            Ok((Some(source_key), "webdav", None, None, None))
+        }
+        QueueSourceAccess::MediaServer {
+            server_id,
+            item_id,
+            revision,
+        } => {
+            validate_media_server_queue_identity(server_id, item_id, *revision)?;
+            Ok((
+                None,
+                "media_server",
+                Some(server_id),
+                Some(item_id),
+                Some(*revision as i64),
+            ))
+        }
         QueueSourceAccess::MissingWebDav => Err(QueueEntryError::InvalidInput(
             "A queue entry with a deleted WebDAV source cannot be inserted".into(),
         )),
@@ -145,29 +233,66 @@ fn queue_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntryR
     let path: Option<String> = row.get(4)?;
     let source_key: Option<String> = row.get(5)?;
     let identity: String = row.get(6)?;
+    let media_server_id: Option<String> = row.get(20)?;
+    let media_server_item_id: Option<String> = row.get(21)?;
+    let media_server_revision: Option<i64> = row.get(22)?;
     let access = match (identity.as_str(), source_key) {
-        ("public", None) => QueueSourceAccess::Public,
-        ("webdav", Some(source_key)) => QueueSourceAccess::WebDav { source_key },
-        ("webdav", None) => QueueSourceAccess::MissingWebDav,
+        ("public", None)
+            if media_server_id.is_none()
+                && media_server_item_id.is_none()
+                && media_server_revision.is_none() =>
+        {
+            QueueSourceAccess::Public
+        }
+        ("webdav", Some(source_key))
+            if media_server_id.is_none()
+                && media_server_item_id.is_none()
+                && media_server_revision.is_none() =>
+        {
+            QueueSourceAccess::WebDav { source_key }
+        }
+        ("webdav", None)
+            if media_server_id.is_none()
+                && media_server_item_id.is_none()
+                && media_server_revision.is_none() =>
+        {
+            QueueSourceAccess::MissingWebDav
+        }
+        ("media_server", None) => {
+            let (Some(server_id), Some(item_id), Some(revision)) =
+                (media_server_id, media_server_item_id, media_server_revision)
+            else {
+                return Err(invalid(20, "Incomplete media-server queue identity".into()));
+            };
+            if revision <= 0 {
+                return Err(invalid(22, "Invalid media-server queue revision".into()));
+            }
+            validate_media_server_queue_identity(&server_id, &item_id, revision as u64)
+                .map_err(|error| invalid(20, error.to_string()))?;
+            QueueSourceAccess::MediaServer {
+                server_id,
+                item_id,
+                revision: revision as u64,
+            }
+        }
         _ => return Err(invalid(6, "Invalid queue source access identity".into())),
     };
-    let source = if let Some(path) = path {
-        QueueEntrySource::Path {
-            path,
-            access,
-            online,
+    let source = match (path, &access) {
+        (None, QueueSourceAccess::MediaServer { .. }) if online.is_none() => {
+            QueueEntrySource::MediaServer { access }
         }
-    } else {
-        if access != QueueSourceAccess::Public {
-            return Err(invalid(
-                6,
-                "Pending online queue source must use public access".into(),
-            ));
+        (Some(path), access) if !matches!(access, QueueSourceAccess::MediaServer { .. }) => {
+            QueueEntrySource::Path {
+                path,
+                access: access.clone(),
+                online,
+            }
         }
-        QueueEntrySource::OnlinePending {
+        (None, QueueSourceAccess::Public) => QueueEntrySource::OnlinePending {
             online: online
                 .ok_or_else(|| invalid(17, "Pending queue source has no track identity".into()))?,
-        }
+        },
+        _ => return Err(invalid(6, "Invalid pending queue source identity".into())),
     };
     Ok(QueueEntryRecord {
         source,
@@ -200,7 +325,8 @@ const QUEUE_ENTRY_SELECT_WITH_METADATA: &str = r#"
                LIMIT 1
            ) AS has_cover_art,
            COALESCE(m.external_artwork_url, q.online_artwork), q.track_id, q.online_user_id,
-           q.online_provider_metadata
+           q.online_provider_metadata, q.media_server_id, q.media_server_item_id,
+           q.media_server_revision
     FROM playback_queue_entries q
     LEFT JOIN media_items m ON m.media_id = q.media_id
 "#;
@@ -662,11 +788,21 @@ fn insert_queue_entries_tx(
     let mut entry_ids = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let (source_path, online) = match entry {
+            QueueEntryInput::Path {
+                selection: QueueSourceSelection::MediaServer { .. },
+                ..
+            } => (None, None),
             QueueEntryInput::Path { path, online, .. } => (Some(path.as_str()), online.as_ref()),
             QueueEntryInput::OnlinePending(track) => (None, Some(track)),
         };
         let source_access = resolve_queue_source_access_tx(tx, entry)?;
-        let (source_key, source_identity) = queue_source_storage_fields(&source_access)?;
+        let (
+            source_key,
+            source_identity,
+            media_server_id,
+            media_server_item_id,
+            media_server_revision,
+        ) = queue_source_storage_fields(&source_access)?;
         let media_id = entry.media_path().map(media_id_for_path);
         let provider_metadata = online
             .map(|track| {
@@ -695,13 +831,13 @@ fn insert_queue_entries_tx(
                 (queue_id, position_index, shuffle_index, source_path, source_key,
                  source_identity, media_id, track_id, status, added_at, updated_at,
                  online_user_id, online_title, online_artist, online_album, online_duration, online_artwork,
-                 online_provider_metadata)
+                 online_provider_metadata, media_server_id, media_server_item_id, media_server_revision)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     COALESCE(?9, (SELECT provider || ':' || track_id
                      FROM online_track_sources WHERE media_id = ?7)),
                     'queued', ?8, ?8, COALESCE(?10, (SELECT active_user_id FROM ncm_account_state
                         WHERE state_key = 'active' AND EXISTS (SELECT 1 FROM online_track_sources WHERE media_id = ?7 AND provider = 'ncm'))),
-                    ?11, ?12, ?13, ?14, ?15, ?16)
+                    ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
             "#,
             params![
                 queue_id,
@@ -720,6 +856,9 @@ fn insert_queue_entries_tx(
                 online.map(|track| track.duration_secs),
                 online.and_then(|track| track.artwork_url.as_deref()),
                 provider_metadata,
+                media_server_id,
+                media_server_item_id,
+                media_server_revision,
             ],
         )
         .map_err(|error| DbError::sqlite("insert queue entry", error))?;
@@ -966,6 +1105,16 @@ impl AppDatabase {
                     online: Some(track),
                     ..
                 } => ("track_id", track.track_id.to_string()),
+                QueueEntryInput::Path {
+                    selection:
+                        QueueSourceSelection::MediaServer {
+                            server_id, item_id, ..
+                        },
+                    ..
+                } => (
+                    "length(CAST(media_server_id AS BLOB)) || ':' || media_server_id || ':' || media_server_item_id",
+                    format!("{}:{}:{}", server_id.len(), server_id, item_id),
+                ),
                 QueueEntryInput::Path {
                     path, online: None, ..
                 } => {

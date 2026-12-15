@@ -6,7 +6,7 @@ use super::queue_preload::requeue_failed_preload_candidate;
 use crate::app_database::{PlaybackRuntimeSnapshot, QueueEntryStatus};
 use crate::application::state_view::build_runtime_snapshot;
 use crate::application::{AppError, state::AppState};
-use crate::player::{RepeatMode, SharedState};
+use crate::player::{PlayerState, RepeatMode, SharedState};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -174,6 +174,22 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
     {
         Ok(Some(entry)) => {
             finish_active_session_on_natural_end(data);
+            if matches!(
+                &entry.source,
+                crate::app_database::QueueEntrySource::MediaServer { .. }
+            ) {
+                if let Err(error) = super::load::schedule_media_server_queue_load(
+                    data,
+                    entry,
+                    current_entry_id,
+                    PlayerState::Playing,
+                    0.0,
+                    true,
+                ) {
+                    log::warn!("Failed to schedule media-server natural-end playback: {error}");
+                }
+                return;
+            }
             if let Err(e) = load_queue_entry_for_playback(data, entry, true) {
                 log::warn!("Failed to advance queue after natural end: {}", e);
             }
@@ -191,6 +207,22 @@ pub(crate) fn handle_natural_playback_end(data: &Arc<AppState>) {
             Ok(Some(entry)) => {
                 log::info!("Repeat all wrapping to queue entry {}", entry.entry_id);
                 finish_active_session_on_natural_end(data);
+                if matches!(
+                    &entry.source,
+                    crate::app_database::QueueEntrySource::MediaServer { .. }
+                ) {
+                    if let Err(error) = super::load::schedule_media_server_queue_load(
+                        data,
+                        entry,
+                        None,
+                        PlayerState::Playing,
+                        0.0,
+                        true,
+                    ) {
+                        log::warn!("Failed to schedule media-server repeat-all playback: {error}");
+                    }
+                    return;
+                }
                 if let Err(e) = load_queue_entry_for_playback(data, entry, true) {
                     log::warn!("Failed to wrap repeat-all queue: {}", e);
                 }

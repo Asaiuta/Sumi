@@ -35,6 +35,16 @@ fn entry_label(entry: &QueueEntryRecord) -> String {
             sumi_application::app_database::QueueEntrySource::OnlinePending { online } => {
                 online.track_id.to_string()
             }
+            sumi_application::app_database::QueueEntrySource::MediaServer { access } => {
+                match access {
+                    sumi_application::app_database::QueueSourceAccess::MediaServer {
+                        server_id,
+                        item_id,
+                        ..
+                    } => format!("{server_id}:{item_id}"),
+                    _ => "Media server item".to_owned(),
+                }
+            }
         })
 }
 

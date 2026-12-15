@@ -1252,3 +1252,108 @@ fn failed_preload_requeues_only_an_entry_still_marked_preloading() {
         QueueEntryStatus::Playing
     );
 }
+
+#[test]
+fn media_server_queue_identity_survives_restart_and_preserves_duplicate_entries() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let db_path = std::env::temp_dir().join(format!(
+        "audio-player-media-server-queue-{}-{nonce}.db",
+        std::process::id()
+    ));
+    {
+        let db = AppDatabase::open(&db_path).unwrap();
+        let server = db
+            .upsert_media_server(&MediaServerUpsert {
+                server_id: "library".into(),
+                protocol: MediaServerProtocol::Subsonic,
+                origin: "https://music.example.test".into(),
+                base_path: String::new(),
+                display_name: "Music".into(),
+                username: Some("alice".into()),
+                secret: Some("fixture-secret".into()),
+                is_default: false,
+            })
+            .unwrap();
+        let input = || QueueEntryInput::media_server("library", "song-42", server.revision);
+        db.replace_queue_entries_with_sources("active", &[input(), input()])
+            .unwrap();
+    }
+
+    {
+        let db = AppDatabase::open(&db_path).unwrap();
+        let rows = db.list_queue_entries("active").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].entry_id, rows[1].entry_id);
+        for row in rows {
+            assert!(matches!(
+                row.source,
+                QueueEntrySource::MediaServer {
+                    access: QueueSourceAccess::MediaServer {
+                        ref server_id,
+                        ref item_id,
+                        revision: 1,
+                    },
+                } if server_id == "library" && item_id == "song-42"
+            ));
+        }
+        let conn = db.conn.lock().unwrap();
+        let stored = conn
+            .query_row(
+                "SELECT source_path, media_server_id, media_server_item_id, media_server_revision
+                 FROM playback_queue_entries ORDER BY entry_id LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            stored,
+            (
+                None,
+                Some("library".into()),
+                Some("song-42".into()),
+                Some(1)
+            )
+        );
+    }
+
+    let _ = fs::remove_file(&db_path);
+    let _ = fs::remove_file(db_path.with_extension("db-wal"));
+    let _ = fs::remove_file(db_path.with_extension("db-shm"));
+}
+
+#[test]
+fn media_server_queue_insertion_rejects_missing_or_stale_configuration() {
+    let db = AppDatabase::in_memory().unwrap();
+    let input = |revision| QueueEntryInput::media_server("library", "song-42", revision);
+    assert!(matches!(
+        db.append_queue_entry_with_source("active", &input(1)),
+        Err(QueueEntryError::NotFound(_))
+    ));
+    let server = db
+        .upsert_media_server(&MediaServerUpsert {
+            server_id: "library".into(),
+            protocol: MediaServerProtocol::Navidrome,
+            origin: "https://music.example.test".into(),
+            base_path: String::new(),
+            display_name: "Music".into(),
+            username: None,
+            secret: None,
+            is_default: false,
+        })
+        .unwrap();
+    assert!(matches!(
+        db.append_queue_entry_with_source("active", &input(server.revision + 1)),
+        Err(QueueEntryError::Conflict(_))
+    ));
+    assert!(db.list_queue_entries("active").unwrap().is_empty());
+}

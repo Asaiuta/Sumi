@@ -53,19 +53,26 @@ pub(crate) fn validate_path(path: &str) -> Result<String, String>;
 
 pub struct MediaSourceAccess {
     credentials: Option<HttpCredentials>,
+    request_auth: Option<HttpRequestAuth>,
     http_policy: HttpAccessPolicy,
+    configured_source: bool,
 }
 
 pub(crate) fn resolve_media_source(
     app_db: &AppDatabase,
     raw_path: &str,
     explicit_source_key: Option<&str>,
-) -> Result<ResolvedMediaSource, String>;
+) -> Result<ResolvedMediaSource, AppError>;
 
 pub(crate) fn resolve_queue_media_source(
     app_db: &AppDatabase,
     entry: &QueueEntryRecord,
-) -> Result<ResolvedMediaSource, String>;
+) -> Result<ResolvedMediaSource, AppError>;
+
+pub(crate) async fn resolve_queue_media_source_async(
+    state: &Arc<AppState>,
+    entry: &QueueEntryRecord,
+) -> Result<Option<ResolvedMediaSource>, AppError>;
 
 pub(crate) fn normalize_source_key(source_key: &str) -> Result<String, String>;
 pub(crate) fn validate_browse_path(path: &str) -> Result<(), WebDavError>;
@@ -102,6 +109,7 @@ failures do not retry. These bounds retain the existing 5-second connect,
 | Request-supplied HTTP(S) media URL | Validate through `validate_path` before queue persistence or playback. M3U/PLS entries use the same boundary as direct loads. |
 | Public/NCM/playlist media | Construct `MediaSourceAccess::public_only()` and persist `source_identity = 'public'`; never infer WebDAV authority from a matching URL. Playlist append/replace maps every validated entry through `QueueEntryInput::path(path, QueueSourceSelection::Public)` and uses the source-aware queue APIs. |
 | Playlist WebDAV URL | Reject `webdav://` and `webdavs://`; a playlist has no configured source identity with which to bind credentials. |
+| Configured media server | Queue the server ID, item ID and configuration revision. Resolve the source on demand under the saved server base URL. Keep request authentication out of queue paths and reject missing or changed configurations before playback. |
 | Configured WebDAV source | Require a persisted `source_key`, normalize the media URL against that source's origin and collection path, then construct one `MediaSourceAccess` binding credentials and Core's `HttpAccessPolicy::configured_source` to the saved base URL. Core permits private destinations only for the configured scheme/host/port and collection path; metadata probes, playback, scans and loudness analysis pass the same policy. |
 | Source key omitted for indexed media | Infer from durable `library_root_memberships`; exactly one WebDAV owner grants configured access, no owner stays public-only, and multiple owners fail closed. |
 | Persistent queue replay/preload | Consume `QueueEntryRecord.source`: `OnlinePending` requires provider resolution; `Path` carries `QueueSourceAccess::{Public, WebDav, MissingWebDav}`. Storage decodes nullable paths, identity strings and provider metadata once; WebDavInfer is resolved at insertion (one key freezes that key, no match freezes Public, multiple keys fail). Playback does not infer state from a missing path or choose credentials from process-global defaults. |
@@ -120,9 +128,9 @@ handling layer and claim rebinding protection. The application vendors
 with the R0 `HttpAccessPolicy` change. Legacy decoder APIs remain public-only;
 configured-source APIs accept an explicit opaque policy that binds scheme, host,
 effective port and path subtree through DNS, redirects, Range requests and
-full-download fallback. `MediaSourceAccess` creates that policy only from a
-persisted WebDAV source and carries it through playback, metadata scans and
-loudness analysis. Core explicitly disables ambient proxies; any future typed
+full-download fallback. `MediaSourceAccess` creates that policy from a
+persisted WebDAV source or media server configuration. WebDAV scans and
+loudness analysis use the same policy as playback. Core explicitly disables ambient proxies. A future typed
 proxy API must define how proxy-side target resolution and credentials are
 authorized. `validate_path` owns admission of
 request-supplied URLs.
