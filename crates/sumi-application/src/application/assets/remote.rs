@@ -35,6 +35,16 @@ pub(crate) async fn fetch_range_with_client(
     crate::http_policy::validate_public_destination(&url)
         .await
         .map_err(AppError::InvalidInput)?;
+    request_artwork(client, url, max_bytes, cancellation, range).await
+}
+
+async fn request_artwork(
+    client: reqwest::Client,
+    url: reqwest::Url,
+    max_bytes: usize,
+    cancellation: &Cancellation,
+    range: Option<std::ops::Range<u64>>,
+) -> Result<Option<CoverArt>, AppError> {
     let mut request = client.get(url.clone()).timeout(REQUEST_TIMEOUT);
     let max_bytes = if let Some(range) = &range {
         let length = range
@@ -161,20 +171,19 @@ mod tests {
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .resolve("artwork.example", address)
-            .build()
-            .unwrap();
-        let result = fetch_range_with_client(
-            &format!("http://artwork.example:{}/clip.mp4", address.port()),
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let result = request_artwork(
+            client,
+            format!("http://{address}/clip.mp4").parse().unwrap(),
             1024,
             &Cancellation::default(),
-            client,
             Some(100..104),
         )
         .await;
-        server.await.unwrap();
+        tokio::time::timeout(REQUEST_TIMEOUT, server)
+            .await
+            .expect("artwork fixture received no request")
+            .unwrap();
         result
     }
 
