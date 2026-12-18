@@ -32,6 +32,7 @@ pub struct CatalogLyricsRequest {
 pub struct ResolvedCatalogLyrics {
     pub lines: Vec<LyricLine>,
     pub format: OnlineLyricFormat,
+    pub instrumental: bool,
 }
 
 pub(crate) async fn resolve(
@@ -132,9 +133,17 @@ async fn fetch_qq_lyric(
     };
     let lines =
         lyrics::read_translated_lrc(main, translation.as_deref()).map_err(AppError::Failed)?;
+    if lyrics::is_instrumental_placeholder(&lines) {
+        return Ok(ResolvedCatalogLyrics {
+            lines: Vec::new(),
+            format: OnlineLyricFormat::Lrc,
+            instrumental: true,
+        });
+    }
     Ok(ResolvedCatalogLyrics {
         lines,
         format: OnlineLyricFormat::Lrc,
+        instrumental: false,
     })
 }
 
@@ -262,7 +271,18 @@ fn parse_kugou_lyric(payload: &Value) -> Result<Option<ResolvedCatalogLyrics>, A
     if lines.is_empty() {
         return Ok(None);
     }
-    Ok(Some(ResolvedCatalogLyrics { lines, format }))
+    if lyrics::is_instrumental_placeholder(&lines) {
+        return Ok(Some(ResolvedCatalogLyrics {
+            lines: Vec::new(),
+            format,
+            instrumental: true,
+        }));
+    }
+    Ok(Some(ResolvedCatalogLyrics {
+        lines,
+        format,
+        instrumental: false,
+    }))
 }
 
 fn value_text(value: &Value) -> Option<String> {

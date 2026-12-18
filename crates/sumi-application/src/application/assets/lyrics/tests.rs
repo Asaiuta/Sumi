@@ -689,6 +689,7 @@ fn local_metadata_cache_reuses_matched_id_when_format_order_changes() {
                     song_id,
                     lyrics: read_embedded_lyric_lines(text),
                     source_format: Some(format),
+                    instrumental: false,
                 })
             },
         )

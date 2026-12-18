@@ -137,7 +137,9 @@ async fn fetch_in_source_order<'a>(
     for source in source_order.iter().copied() {
         cancel.check()?;
         match fetch(source, cancel.clone()).await {
-            Ok(Some(candidate)) if !candidate.lines.is_empty() => return Ok(candidate),
+            Ok(Some(candidate)) if !candidate.lines.is_empty() || candidate.instrumental => {
+                return Ok(candidate);
+            }
             Ok(_) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
             Err(error) => last_error = Some(error),
@@ -163,6 +165,7 @@ async fn fetch_in_parallel<'a>(
     let mut last_error = None;
     for result in results {
         match result {
+            Ok(Some(candidate)) if candidate.instrumental => return Ok(candidate),
             Ok(Some(candidate)) if !candidate.lines.is_empty() => candidates.push(candidate),
             Ok(_) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
@@ -262,7 +265,14 @@ async fn fetch_source(
             provider
         }
     };
-    let (candidate, provider_error) = candidate_or_error(provider.result, source, "provider")?;
+    let owner_source = context
+        .id
+        .is_some_and(|id| LyricProvider::for_track(id) == source);
+    let (candidate, provider_error) =
+        candidate_or_error(provider.result, source, "provider", owner_source)?;
+    if owner_source && candidate.as_ref().is_some_and(|value| value.instrumental) {
+        return Ok(candidate);
+    }
     let (amll, amll_error) = if let Some(mirror) = selection.amll_mirror.as_deref() {
         let result = lookup_amll(
             amll,
@@ -273,7 +283,7 @@ async fn fetch_source(
             cancel,
         )
         .await;
-        candidate_or_error(result, source, "AMLL")?
+        candidate_or_error(result, source, "AMLL", false)?
     } else {
         (None, None)
     };
@@ -287,9 +297,15 @@ fn candidate_or_error(
     result: Result<Option<FetchedLyrics>, AppError>,
     source: LyricProvider,
     stage: &str,
+    allow_instrumental: bool,
 ) -> Result<(Option<FetchedLyrics>, Option<AppError>), AppError> {
     match result {
-        Ok(candidate) => Ok((candidate.filter(|value| !value.lines.is_empty()), None)),
+        Ok(candidate) => Ok((
+            candidate.filter(|value| {
+                !value.lines.is_empty() || (allow_instrumental && value.instrumental)
+            }),
+            None,
+        )),
         Err(AppError::Cancelled) => Err(AppError::Cancelled),
         Err(error) => {
             log::debug!("{source:?} {stage} lyric lookup failed: {error}");
@@ -401,13 +417,14 @@ async fn fetch_catalog(
         .map(|payload| {
             Some(FetchedLyrics {
                 lines: payload.lines,
-                format: Some(payload.format),
+                format: (!payload.instrumental).then_some(payload.format),
                 matched_ncm_id: None,
                 source: Some(format!(
                     "{}:{}",
                     id.provider(),
                     super::lyric_format_name(payload.format)
                 )),
+                instrumental: payload.instrumental,
             })
         });
     Ok(Some(ProviderLyrics { result, track }))
@@ -623,7 +640,7 @@ async fn fetch_amll_at(
     }
     let lines = lyrics::read_lyric_lines_from_source(&raw, "ttml").map_err(AppError::Failed)?;
     lyrics::validate_lyric_lines(&lines).map_err(AppError::Failed)?;
-    if lines.is_empty() {
+    if lines.is_empty() || lyrics::is_instrumental_placeholder(&lines) {
         write_ttml_cache_async(
             cache_path.clone(),
             None,
@@ -645,6 +662,7 @@ async fn fetch_amll_at(
         format: Some(OnlineLyricFormat::Ttml),
         matched_ncm_id: id.ncm(),
         source: Some(source),
+        instrumental: false,
     }))
 }
 
@@ -845,7 +863,7 @@ async fn search_amll_ttml_at(
     }
     let lines = lyrics::read_lyric_lines_from_source(content, "ttml").map_err(AppError::Failed)?;
     lyrics::validate_lyric_lines(&lines).map_err(AppError::Failed)?;
-    if lines.is_empty() {
+    if lines.is_empty() || lyrics::is_instrumental_placeholder(&lines) {
         write_ttml_cache_async(
             cache_path.clone(),
             None,
@@ -867,6 +885,7 @@ async fn search_amll_ttml_at(
         format: Some(OnlineLyricFormat::Ttml),
         matched_ncm_id: None,
         source: Some("amll:ttml".into()),
+        instrumental: false,
     }))
 }
 
@@ -891,7 +910,7 @@ fn parse_cached(
     };
     let lines = lyrics::read_lyric_lines_from_source(content, "ttml").map_err(AppError::Failed)?;
     lyrics::validate_lyric_lines(&lines).map_err(AppError::Failed)?;
-    if lines.is_empty() {
+    if lines.is_empty() || lyrics::is_instrumental_placeholder(&lines) {
         return Ok(None);
     }
     Ok(Some(FetchedLyrics {
@@ -899,6 +918,7 @@ fn parse_cached(
         format: Some(OnlineLyricFormat::Ttml),
         matched_ncm_id,
         source: Some(source.into()),
+        instrumental: false,
     }))
 }
 
@@ -1871,6 +1891,7 @@ mod tests {
             format: Some(OnlineLyricFormat::Yrc),
             matched_ncm_id: None,
             source: Some("ncm:yrc".into()),
+            instrumental: false,
         };
         let word_timed_ttml = FetchedLyrics {
             lines: vec![LyricLine {
@@ -1901,6 +1922,7 @@ mod tests {
             format: Some(OnlineLyricFormat::Ttml),
             matched_ncm_id: None,
             source: Some("amll:ttml".into()),
+            instrumental: false,
         };
         let order = [
             OnlineLyricFormat::Yrc,
@@ -1909,5 +1931,81 @@ mod tests {
         ];
         let winner = choose_format(Some(line_only_yrc), Some(word_timed_ttml), &order).unwrap();
         assert_eq!(winner.format, Some(OnlineLyricFormat::Ttml));
+    }
+
+    #[tokio::test]
+    async fn authoritative_instrumental_stops_fallback_in_ordered_and_parallel_fetches() {
+        let called = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ordered_called = called.clone();
+        let ordered = fetch_in_source_order(
+            &[LyricProvider::Ncm, LyricProvider::Qq, LyricProvider::Kugou],
+            Cancellation::default(),
+            move |source, _| {
+                let ordered_called = ordered_called.clone();
+                Box::pin(async move {
+                    ordered_called.lock().unwrap().push(source);
+                    match source {
+                        LyricProvider::Ncm => Ok(Some(FetchedLyrics {
+                            instrumental: true,
+                            ..FetchedLyrics::default()
+                        })),
+                        _ => Ok(Some(FetchedLyrics {
+                            lines: vec![LyricLine {
+                                time: 1.0,
+                                end_time: None,
+                                text: "Wrong vocal cover".into(),
+                                translated: None,
+                                roman: None,
+                                words: None,
+                                speaker: None,
+                                background: Vec::new(),
+                            }],
+                            format: Some(OnlineLyricFormat::Lrc),
+                            ..FetchedLyrics::default()
+                        })),
+                    }
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(ordered.instrumental);
+        assert!(ordered.lines.is_empty());
+        assert_eq!(*called.lock().unwrap(), vec![LyricProvider::Ncm]);
+
+        let parallel = fetch_in_parallel(
+            &[LyricProvider::Ncm, LyricProvider::Qq],
+            &OnlineLyricFormat::DEFAULT_ORDER,
+            None,
+            Cancellation::default(),
+            |source, _| {
+                Box::pin(async move {
+                    match source {
+                        LyricProvider::Ncm => Ok(Some(FetchedLyrics {
+                            instrumental: true,
+                            ..FetchedLyrics::default()
+                        })),
+                        _ => Ok(Some(FetchedLyrics {
+                            lines: vec![LyricLine {
+                                time: 1.0,
+                                end_time: None,
+                                text: "Wrong vocal cover".into(),
+                                translated: None,
+                                roman: None,
+                                words: None,
+                                speaker: None,
+                                background: Vec::new(),
+                            }],
+                            format: Some(OnlineLyricFormat::Lrc),
+                            ..FetchedLyrics::default()
+                        })),
+                    }
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(parallel.instrumental);
+        assert!(parallel.lines.is_empty());
     }
 }

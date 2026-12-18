@@ -9,6 +9,7 @@ use std::{
 };
 
 const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
+const WORD_SPACING_PARSER_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum OnlineLyricKey {
@@ -77,12 +78,28 @@ pub(super) fn metadata_cache_hash(title: &str, artist: &str) -> String {
 
 #[derive(Deserialize, Serialize)]
 struct CacheEntry<T> {
+    #[serde(default)]
+    parser_version: u32,
     selection: OnlineSelection,
     lines: T,
     format: crate::application::lyrics::LyricFormat,
     source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     matched_ncm_id: Option<u64>,
+}
+
+fn is_stale_word_spacing_entry(
+    parser_version: u32,
+    format: crate::application::lyrics::LyricFormat,
+) -> bool {
+    parser_version < WORD_SPACING_PARSER_VERSION
+        && matches!(
+            format,
+            crate::application::lyrics::LyricFormat::Yrc
+                | crate::application::lyrics::LyricFormat::Qrc
+                | crate::application::lyrics::LyricFormat::Lys
+                | crate::application::lyrics::LyricFormat::Eslrc
+        )
 }
 
 pub(super) enum CacheHit {
@@ -106,10 +123,14 @@ pub(super) fn read(
     }
     let entry: CacheEntry<Vec<LyricLine>> = serde_json::from_slice(&bytes).ok()?;
     crate::application::lyrics::validate_lyric_lines(&entry.lines).ok()?;
-    if entry.lines.is_empty() {
+    if entry.lines.is_empty()
+        || crate::application::lyrics::is_instrumental_placeholder(&entry.lines)
+    {
         return None;
     }
-    if entry.selection == *selection {
+    if entry.selection == *selection
+        && !is_stale_word_spacing_entry(entry.parser_version, entry.format)
+    {
         return Some(CacheHit::Lyrics(CurrentLyrics {
             lyrics: entry.lines,
             format: entry.format,
@@ -135,6 +156,7 @@ pub(super) fn write(
     matched_ncm_id: Option<u64>,
 ) {
     if value.lyrics.is_empty()
+        || crate::application::lyrics::is_instrumental_placeholder(&value.lyrics)
         || crate::application::lyrics::validate_lyric_lines(&value.lyrics).is_err()
     {
         return;
@@ -142,6 +164,7 @@ pub(super) fn write(
     let path = key.path(cache_dir);
     let result = (|| -> Result<(), String> {
         let bytes = serde_json::to_vec(&CacheEntry {
+            parser_version: WORD_SPACING_PARSER_VERSION,
             selection: selection.clone(),
             lines: &value.lyrics,
             format: value.format,
@@ -422,6 +445,49 @@ mod tests {
             std::fs::write(key.path(&directory), bytes).unwrap();
             assert!(read(&directory, &key, &selection).is_none());
         }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn stale_unversioned_word_timed_cache_entries_reparse_while_keeping_lrc_and_matched_ids() {
+        let directory =
+            std::env::temp_dir().join(format!("sumi-lyric-spacing-{}", rand::random::<u64>()));
+        let selection = OnlineSelection::from(super::super::LyricResolutionOptions::default());
+        let track = track_key("Because we are tiny in this world");
+        let metadata = OnlineLyricKey::from_metadata(
+            Some("Because we are tiny in this world"),
+            Some("Artist"),
+        )
+        .unwrap();
+
+        let write_legacy = |key: &OnlineLyricKey, format: &str, matched_ncm_id: Option<u64>| {
+            let path = key.path(&directory);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let entry = serde_json::json!({
+                "selection": selection,
+                "lines": [{"time": 1.0, "end_time": 2.0, "text": "Becausewearetinyinthisworld"}],
+                "format": format,
+                "source": "ncm:yrc",
+                "matched_ncm_id": matched_ncm_id,
+            });
+            std::fs::write(path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        };
+
+        write_legacy(&track, "yrc", None);
+        assert!(read(&directory, &track, &selection).is_none());
+
+        write_legacy(&metadata, "yrc", Some(99));
+        assert!(matches!(
+            read(&directory, &metadata, &selection),
+            Some(CacheHit::MatchedId(crate::TrackId::Ncm(99)))
+        ));
+
+        write_legacy(&track, "lrc", None);
+        assert!(matches!(
+            read(&directory, &track, &selection),
+            Some(CacheHit::Lyrics(_))
+        ));
+
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

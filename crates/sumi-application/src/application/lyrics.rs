@@ -145,6 +145,155 @@ impl From<OnlineLyricFormat> for LyricFormat {
 pub(crate) struct ParsedLyricPayload {
     pub lines: Vec<LyricLine>,
     pub format: Option<OnlineLyricFormat>,
+    pub instrumental: bool,
+}
+
+const MAX_INSTRUMENTAL_PLACEHOLDER_LINES: usize = 16;
+
+const INSTRUMENTAL_CREDIT_LABELS: &[&str] = &[
+    "词",
+    "曲",
+    "作词",
+    "作曲",
+    "编曲",
+    "演唱",
+    "原唱",
+    "制作",
+    "制作人",
+    "录音",
+    "混音",
+    "母带",
+    "监制",
+    "出品",
+    "发行",
+    "和声",
+    "翻译",
+    "歌手",
+    "专辑",
+    "词曲",
+    "作詞",
+    "編曲",
+    "製作",
+    "錄音",
+    "監製",
+    "發行",
+    "翻譯",
+    "lyrics",
+    "lyricist",
+    "composer",
+    "composed by",
+    "arranger",
+    "arranged by",
+    "artist",
+    "producer",
+    "mixed by",
+    "mastered by",
+    "vocals",
+    "album",
+];
+
+fn is_credit_or_header_line(index: usize, text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Some((prefix, value)) = trimmed.split_once([':', '：']) {
+        let label = prefix.trim().to_ascii_lowercase();
+        if !value.trim().is_empty() && INSTRUMENTAL_CREDIT_LABELS.contains(&label.as_str()) {
+            return true;
+        }
+    }
+    index == 0 && trimmed.contains(" - ")
+}
+
+fn is_instrumental_notice(text: &str) -> bool {
+    let trimmed = text.trim().trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '[' | ']'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+                    | '【'
+                    | '】'
+                    | '~'
+                    | '～'
+                    | '.'
+                    | '。'
+                    | '!'
+                    | '！'
+                    | ','
+                    | '，'
+                    | '·'
+                    | '-'
+            )
+    });
+    if trimmed.is_empty() {
+        return false;
+    }
+    let compact: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = compact.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "纯音乐"
+            | "純音樂"
+            | "暂无歌词"
+            | "暫無歌詞"
+            | "无歌词"
+            | "無歌詞"
+            | "pure music"
+            | "pure music, please enjoy"
+            | "pure music please enjoy"
+            | "instrumental"
+            | "instrumental music"
+            | "no lyrics"
+            | "no lyric"
+    ) {
+        return true;
+    }
+    if trimmed.contains("纯音乐")
+        && (trimmed.contains("请欣赏")
+            || trimmed.contains("请您欣赏")
+            || trimmed.contains("敬请欣赏")
+            || trimmed.contains("没有填词")
+            || trimmed.contains("无歌词")
+            || trimmed.contains("暂无歌词"))
+    {
+        return true;
+    }
+    trimmed.contains("純音樂")
+        && (trimmed.contains("請欣賞")
+            || trimmed.contains("請您欣賞")
+            || trimmed.contains("敬請欣賞")
+            || trimmed.contains("沒有填詞")
+            || trimmed.contains("無歌詞")
+            || trimmed.contains("暫無歌詞"))
+}
+
+/// Returns true when the entire parsed lyric track is only an instrumental/no-lyric
+/// placeholder notice (optionally accompanied by leading title/credit lines).
+pub(crate) fn is_instrumental_placeholder(lines: &[LyricLine]) -> bool {
+    if lines.is_empty() || lines.len() > MAX_INSTRUMENTAL_PLACEHOLDER_LINES {
+        return false;
+    }
+    let mut saw_notice = false;
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if is_instrumental_notice(text) {
+            saw_notice = true;
+            continue;
+        }
+        if is_credit_or_header_line(index, text) {
+            continue;
+        }
+        return false;
+    }
+    saw_notice
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -248,6 +397,17 @@ pub(crate) fn read_lyric_payload(
     format_order: &[OnlineLyricFormat],
 ) -> Result<ParsedLyricPayload, String> {
     let body = payload.get("data").unwrap_or(payload);
+    if body
+        .get("nolyric")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok(ParsedLyricPayload {
+            lines: Vec::new(),
+            format: None,
+            instrumental: true,
+        });
+    }
     let mut budget = Budget::default();
     // Account all payload tracks together before parsing or copying any text.
     for key in [
@@ -321,9 +481,17 @@ pub(crate) fn read_lyric_payload(
                 "Ignoring invalid TTML lyrics in provider payload after using another format: {error}"
             );
         }
+        if is_instrumental_placeholder(&merged) {
+            return Ok(ParsedLyricPayload {
+                lines: Vec::new(),
+                format: None,
+                instrumental: true,
+            });
+        }
         return Ok(ParsedLyricPayload {
             lines: merged,
             format: Some(format),
+            instrumental: false,
         });
     }
 
@@ -332,6 +500,7 @@ pub(crate) fn read_lyric_payload(
         None => Ok(ParsedLyricPayload {
             lines: Vec::new(),
             format: None,
+            instrumental: false,
         }),
     }
 }
@@ -825,5 +994,38 @@ mod budget_tests {
                 .filter(|candidate| (candidate.time - time).abs() <= 1.2);
             assert_eq!(nearest_line(&line, &candidates, 1.2), expected);
         }
+    }
+
+    #[test]
+    fn detects_ncm_nolyric_and_instrumental_placeholder_lines_without_false_positives() {
+        let nolyric = serde_json::json!({
+            "nolyric": true,
+            "lrc": { "lyric": "[99:00.00]纯音乐，请欣赏\n" }
+        });
+        let parsed = read_lyric_payload(&nolyric, &OnlineLyricFormat::DEFAULT_ORDER).unwrap();
+        assert!(parsed.instrumental);
+        assert!(parsed.lines.is_empty());
+
+        let ncm_placeholder = serde_json::json!({
+            "lrc": { "lyric": "[00:00.00]作曲 : 久石让\n[99:00.00]纯音乐，请欣赏\n" }
+        });
+        let parsed =
+            read_lyric_payload(&ncm_placeholder, &OnlineLyricFormat::DEFAULT_ORDER).unwrap();
+        assert!(parsed.instrumental);
+        assert!(parsed.lines.is_empty());
+
+        let qq_placeholder = read_embedded_lyric_lines(
+            "[00:00.00]Summer - 久石让\n[00:00.00]曲：久石让\n[00:00.00]此歌曲为没有填词的纯音乐，请您欣赏",
+        );
+        assert!(is_instrumental_placeholder(&qq_placeholder));
+
+        let real_song = read_embedded_lyric_lines(
+            "[00:00.00]作词：Someone\n[00:05.00]纯音乐，请欣赏\n[00:10.00]真正的歌词开始了",
+        );
+        assert!(!is_instrumental_placeholder(&real_song));
+
+        let credits_only =
+            read_embedded_lyric_lines("[00:00.00]作词：Someone\n[00:01.00]作曲：Other");
+        assert!(!is_instrumental_placeholder(&credits_only));
     }
 }

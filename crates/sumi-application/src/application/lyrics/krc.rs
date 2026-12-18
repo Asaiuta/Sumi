@@ -1,8 +1,8 @@
 //! Kugou KRC lyrics use a masked zlib stream and line-relative word times.
 use super::{
-    LyricLine, LyricWord, MAX_LYRIC_INPUT_BYTES,
+    LyricLine, MAX_LYRIC_INPUT_BYTES,
     budget::Budget,
-    parsers::{join_words, normalize_timed_words, parse_ms_pair_line, sort_lines},
+    parsers::{TimedWordList, join_words, parse_ms_pair_line, sort_lines},
 };
 use flate2::{Decompress, FlushDecompress, Status};
 
@@ -64,7 +64,7 @@ pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, S
         if start < 0.0 || !end.is_finite() || end <= start {
             continue;
         }
-        let mut words: Vec<LyricWord> = Vec::new();
+        let mut words = TimedWordList::default();
         for segment in body.split('<').skip(1) {
             let Some((tag, word)) = segment.split_once('>') else {
                 continue;
@@ -75,30 +75,18 @@ pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, S
             if word.is_empty() || offset >= duration {
                 continue;
             }
-            // A timed space separates adjacent words but has no visible highlight of its own.
-            if word.trim().is_empty() {
-                if let Some(previous) = words.last_mut()
-                    && !previous.text.ends_with(char::is_whitespace)
-                {
-                    budget.text(1)?;
-                    previous.text.push(' ');
-                }
-                continue;
-            }
-            budget.word(word.len())?;
-            words.push(LyricWord {
-                start_time: (start + offset) / 1000.0,
-                end_time: (start + offset + length).min(end) / 1000.0,
-                text: word.to_owned(),
-                roman: None,
-                ruby: None,
-            });
+            words.push(
+                (start + offset) / 1000.0,
+                (start + offset + length).min(end) / 1000.0,
+                word,
+                budget,
+            )?;
         }
+        let words = words.finish();
         if words.is_empty() {
             continue;
         }
         budget.lines(1)?;
-        let words = normalize_timed_words(words);
         lines.push(LyricLine {
             time: start / 1000.0,
             end_time: Some(end / 1000.0),

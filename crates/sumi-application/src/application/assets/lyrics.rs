@@ -178,6 +178,7 @@ struct FetchedLyrics {
     format: Option<OnlineLyricFormat>,
     matched_ncm_id: Option<u64>,
     source: Option<String>,
+    instrumental: bool,
 }
 
 impl From<Vec<LyricLine>> for FetchedLyrics {
@@ -187,6 +188,7 @@ impl From<Vec<LyricLine>> for FetchedLyrics {
             format: None,
             matched_ncm_id: None,
             source: None,
+            instrumental: false,
         }
     }
 }
@@ -201,6 +203,7 @@ impl From<ResolvedNcmTrackLyrics> for FetchedLyrics {
                 || "ncm".into(),
                 |format| format!("ncm:{}", lyric_format_name(format)),
             )),
+            instrumental: payload.instrumental,
         }
     }
 }

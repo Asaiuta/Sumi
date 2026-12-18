@@ -166,7 +166,7 @@ pub(super) fn parse_yrc_lyric_text(
         let Some((line_start_ms, line_duration_ms, body)) = parse_ms_pair_line(raw_line) else {
             continue;
         };
-        let words = normalize_timed_words(parse_yrc_words(body, budget)?);
+        let words = parse_yrc_words(body, budget)?;
         let text = join_words(&words, budget)?;
         if text.is_empty() {
             continue;
@@ -195,7 +195,7 @@ pub(super) fn parse_qrc_lyric_text(
         let Some((line_start_ms, line_duration_ms, body)) = parse_ms_pair_line(raw_line) else {
             continue;
         };
-        let words = normalize_timed_words(parse_qrc_words(body, budget)?);
+        let words = parse_qrc_words(body, budget)?;
         let text = join_words(&words, budget)?;
         if text.is_empty() {
             continue;
@@ -227,7 +227,7 @@ pub(super) fn parse_lys_lyric_text(
         if !raw_line.starts_with('[') || raw_line[1..close].parse::<u64>().is_err() {
             continue;
         }
-        let words = normalize_timed_words(parse_qrc_words(&raw_line[close + 1..], budget)?);
+        let words = parse_qrc_words(&raw_line[close + 1..], budget)?;
         let text = join_words(&words, budget)?;
         let Some(first_word) = words.first() else {
             continue;
@@ -261,24 +261,18 @@ pub(super) fn parse_eslrc_lyric_text(
         if marks.len() < 2 {
             continue;
         }
-        let mut words = Vec::new();
+        let mut words = TimedWordList::default();
         for window in marks.windows(2) {
             let current = &window[0];
             let next = &window[1];
-            let text = raw_line[current.end_index..next.start_index].trim();
-            if text.is_empty() {
-                continue;
-            }
-            budget.word(text.len())?;
-            words.push(LyricWord {
-                start_time: current.time,
-                end_time: next.time,
-                text: text.to_string(),
-                roman: None,
-                ruby: None,
-            });
+            words.push(
+                current.time,
+                next.time,
+                &raw_line[current.end_index..next.start_index],
+                budget,
+            )?;
         }
-        let words = normalize_timed_words(words);
+        let words = words.finish();
         let text = join_words(&words, budget)?;
         let (Some(first), Some(last)) = (words.first(), words.last()) else {
             continue;
@@ -408,69 +402,122 @@ pub(super) fn parse_ms_pair_line(raw_line: &str) -> Option<(f64, f64, &str)> {
     (start.is_finite() && duration.is_finite()).then_some((start, duration, &raw_line[close + 1..]))
 }
 
-fn parse_yrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, String> {
-    let mut words = Vec::new();
-    let mut cursor = 0;
-    while let Some(open_rel) = body[cursor..].find('(') {
-        let open = cursor + open_rel;
-        let Some(close_rel) = body[open + 1..].find(')') else {
-            break;
-        };
-        let close = open + 1 + close_rel;
-        let next_open = body[close + 1..]
-            .find('(')
-            .map(|index| close + 1 + index)
-            .unwrap_or(body.len());
-        if let Some((start_ms, duration_ms)) = parse_word_timing(&body[open + 1..close]) {
-            let text = body[close + 1..next_open].trim();
-            if !text.is_empty() {
-                budget.word(text.len())?;
-                words.push(LyricWord {
-                    start_time: start_ms / 1000.0,
-                    end_time: (start_ms + duration_ms) / 1000.0,
-                    text: text.to_string(),
-                    roman: None,
-                    ruby: None,
-                });
-            }
-        }
-        cursor = next_open;
-    }
-    Ok(words)
+#[derive(Default)]
+pub(super) struct TimedWordList {
+    words: Vec<LyricWord>,
+    pending_space: bool,
 }
 
-fn parse_qrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, String> {
-    let mut words = Vec::new();
-    let mut cursor = 0;
+impl TimedWordList {
+    pub(super) fn push(
+        &mut self,
+        start_time: f64,
+        end_time: f64,
+        raw_text: &str,
+        budget: &mut Budget,
+    ) -> Result<(), super::budget::BudgetExceeded> {
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() {
+            // A timed space separates adjacent words but has no visible highlight of its own.
+            if !raw_text.is_empty() && !self.words.is_empty() {
+                self.pending_space = true;
+            }
+            return Ok(());
+        }
+        let leading_space = raw_text.starts_with(char::is_whitespace);
+        let trailing_space = raw_text.ends_with(char::is_whitespace);
+        let mut text = collapse_whitespace(trimmed);
+        if !self.words.is_empty() && (self.pending_space || leading_space) {
+            text.insert(0, ' ');
+        }
+        self.pending_space = trailing_space;
+        budget.word(text.len())?;
+        self.words.push(LyricWord {
+            start_time,
+            end_time,
+            text,
+            roman: None,
+            ruby: None,
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Vec<LyricWord> {
+        let mut words = normalize_timed_words(self.words);
+        if let Some(first) = words.first_mut()
+            && first.text.starts_with(' ')
+        {
+            first.text.remove(0);
+        }
+        words
+    }
+}
+
+fn find_next_word_timing(body: &str, mut cursor: usize) -> Option<(usize, usize, f64, f64)> {
     while let Some(open_rel) = body[cursor..].find('(') {
         let open = cursor + open_rel;
-        let Some(close_rel) = body[open + 1..].find(')') else {
-            break;
-        };
+        let close_rel = body[open + 1..].find(')')?;
         let close = open + 1 + close_rel;
-        let text = body[cursor..open].trim();
-        if let Some((start_ms, duration_ms)) = parse_word_timing(&body[open + 1..close])
-            && !text.is_empty()
-        {
-            budget.word(text.len())?;
-            words.push(LyricWord {
-                start_time: start_ms / 1000.0,
-                end_time: (start_ms + duration_ms) / 1000.0,
-                text: text.to_string(),
-                roman: None,
-                ruby: None,
-            });
+        let inner = &body[open + 1..close];
+        if let Some(nested_open) = inner.find('(') {
+            cursor = open + 1 + nested_open;
+            continue;
+        }
+        if let Some((start_ms, duration_ms)) = parse_word_timing(inner) {
+            return Some((open, close, start_ms, duration_ms));
         }
         cursor = close + 1;
     }
-    Ok(words)
+    None
+}
+
+fn parse_yrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, String> {
+    let mut words = TimedWordList::default();
+    let Some(mut current) = find_next_word_timing(body, 0) else {
+        return Ok(Vec::new());
+    };
+    loop {
+        let (_, close, start_ms, duration_ms) = current;
+        let next = find_next_word_timing(body, close + 1);
+        let text_end = next.map_or(body.len(), |(open, _, _, _)| open);
+        words.push(
+            start_ms / 1000.0,
+            (start_ms + duration_ms) / 1000.0,
+            &body[close + 1..text_end],
+            budget,
+        )?;
+        match next {
+            Some(tag) => current = tag,
+            None => break,
+        }
+    }
+    Ok(words.finish())
+}
+
+fn parse_qrc_words(body: &str, budget: &mut Budget) -> Result<Vec<LyricWord>, String> {
+    let mut words = TimedWordList::default();
+    let mut cursor = 0;
+    while let Some((open, close, start_ms, duration_ms)) = find_next_word_timing(body, cursor) {
+        words.push(
+            start_ms / 1000.0,
+            (start_ms + duration_ms) / 1000.0,
+            &body[cursor..open],
+            budget,
+        )?;
+        cursor = close + 1;
+    }
+    Ok(words.finish())
 }
 
 fn parse_word_timing(raw: &str) -> Option<(f64, f64)> {
     let mut parts = raw.split(',');
     let start = parse_finite_float(parts.next()?)?;
     let duration = parse_finite_float(parts.next()?)?;
-    (start.is_finite() && duration.is_finite()).then_some((start, duration))
+    let valid_extra = parts
+        .next()
+        .is_none_or(|extra| parse_finite_float(extra).is_some())
+        && parts.next().is_none();
+    (valid_extra && start.is_finite() && duration.is_finite()).then_some((start, duration))
 }
 
 #[derive(Debug)]
@@ -570,5 +617,66 @@ mod tests {
         assert_eq!(parse_clock_timestamp("bad:2:3"), None);
         assert_eq!(parse_clock_timestamp("1:2:3:4"), None);
         assert_eq!(parse_clock_timestamp("1:02.5"), Some(62.5));
+    }
+
+    #[test]
+    fn timed_word_formats_preserve_english_word_spaces_and_parentheses() {
+        let expected = "Because we are tiny in this world";
+        let cases = [
+            (
+                "yrc-trailing",
+                "yrc",
+                "[1000,4000](1000,300,0)Be(1300,300,0)cause (1600,300,0)we (1900,300,0)are (2200,300,0)ti(2500,300,0)ny (2800,300,0)in (3100,300,0)this (3400,600,0)world ",
+            ),
+            (
+                "yrc-standalone-space",
+                "yrc",
+                "[1000,4000](1000,600,0)Because(1600,0,0) (1600,300,0)we(1900,0,0) (1900,300,0)are(2200,300,0) tiny(2500,300,0) in(2800,300,0) this(3100,900,0) world",
+            ),
+            (
+                "qrc",
+                "qrc",
+                "[1000,4000]Be(1000,300)cause (1300,300)we (1600,300)are (1900,300)tiny(2200,600) (2800,0)in (2800,300)this (3100,300)world(3400,600)",
+            ),
+            (
+                "lys",
+                "lys",
+                "[0]Because (1000,600)we (1600,300)are (1900,300)tiny (2200,600)in (2800,300)this (3100,300)world(3400,600)",
+            ),
+            (
+                "eslrc",
+                "eslrc",
+                "[00:01.00]Because [00:01.60]we [00:01.90]are [00:02.20]tiny [00:02.80]in [00:03.10]this [00:03.40]world[00:04.00]",
+            ),
+        ];
+
+        for (name, format, input) in cases {
+            let lines =
+                crate::application::lyrics::read_lyric_lines_from_source(input, format).unwrap();
+            assert_eq!(lines.len(), 1, "{name}");
+            assert_eq!(lines[0].text, expected, "{name}");
+            let joined: String = lines[0]
+                .words
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect();
+            assert_eq!(joined, expected, "{name}");
+        }
+
+        let with_parens_yrc = crate::application::lyrics::read_lyric_lines_from_source(
+            "[1000,2000](1000,500,0)Because (1500,500,0)(oh) (2000,500,0)yeah",
+            "yrc",
+        )
+        .unwrap();
+        assert_eq!(with_parens_yrc[0].text, "Because (oh) yeah");
+
+        let with_parens_qrc = crate::application::lyrics::read_lyric_lines_from_source(
+            "[1000,2000]Because (1000,500)(oh) (1500,500)yeah(2000,500)",
+            "qrc",
+        )
+        .unwrap();
+        assert_eq!(with_parens_qrc[0].text, "Because (oh) yeah");
     }
 }
