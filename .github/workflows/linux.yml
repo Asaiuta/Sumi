@@ -41,10 +41,13 @@ jobs:
         run: cargo build --locked -p sumi-desktop-gpui
 
       - name: Test persisted WASAPI mode normalization
-        run: cargo test --locked -p sumi-application --lib player::tests::loaded_exclusive_mode_is_gated_by_platform -- --test-threads=1
+        run: |
+          cargo test --locked -p sumi-application --lib player::tests::loaded_exclusive_mode_is_gated_by_platform -- --test-threads=1
 
       - name: Test Linux data-directory resolver
-        run: cargo test --locked -p sumi-desktop-gpui platform::paths::tests:: -- --test-threads=1
+        run: |
+          cargo test --locked -p sumi-desktop-gpui platform::paths::tests:: -- --test-threads=1
 
       - name: Test portable artwork ownership
-        run: cargo test --locked -p sumi-desktop-gpui background::portable::tests:: -- --test-threads=1
+        run: |
+          cargo test --locked -p sumi-desktop-gpui background::portable::tests:: -- --test-threads=1
