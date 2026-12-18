@@ -249,9 +249,10 @@ impl Client {
             let app = thumbnail_app.clone();
             async move {
                 if id.starts_with("http://") || id.starts_with("https://") {
+                    let url = thumbnail_remote_url(&id);
                     Ok(app
                         .assets()
-                        .remote_cover(id)
+                        .remote_cover(url)
                         .map_err(anyhow::Error::from)?
                         .result()
                         .await?
@@ -428,6 +429,60 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.request_shutdown();
+    }
+}
+
+fn thumbnail_remote_url(url: &str) -> String {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return url.to_owned();
+    };
+    if rest.contains('?') || rest.contains('#') {
+        return url.to_owned();
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host == "music.126.net" || host.ends_with(".music.126.net") {
+        format!("{url}?param=320y320")
+    } else {
+        url.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thumbnail_remote_url;
+
+    #[test]
+    fn netease_thumbnail_urls_request_320px_variants_without_mutating_signed_or_other_hosts() {
+        assert_eq!(
+            thumbnail_remote_url("https://p1.music.126.net/abc/123.jpg"),
+            "https://p1.music.126.net/abc/123.jpg?param=320y320"
+        );
+        assert_eq!(
+            thumbnail_remote_url("http://P2.MUSIC.126.NET/abc/123.jpg"),
+            "http://P2.MUSIC.126.NET/abc/123.jpg?param=320y320"
+        );
+        assert_eq!(
+            thumbnail_remote_url("https://p1.music.126.net/abc/123.jpg?param=180y180"),
+            "https://p1.music.126.net/abc/123.jpg?param=180y180"
+        );
+        assert_eq!(
+            thumbnail_remote_url("https://p1.music.126.net/abc/123.jpg#frag"),
+            "https://p1.music.126.net/abc/123.jpg#frag"
+        );
+        assert_eq!(
+            thumbnail_remote_url("https://cdn.example.com/music.126.net/cover.jpg"),
+            "https://cdn.example.com/music.126.net/cover.jpg"
+        );
     }
 }
 

@@ -135,6 +135,8 @@ pub(crate) fn test_app_state_for_analysis(
         online: OnlineDomainState {
             stream_qualities: Default::default(),
             motion_cache_epoch: Default::default(),
+            cover_cache_epoch: Default::default(),
+            remote_cover_writes: Default::default(),
             daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
             account_renewal: Default::default(),

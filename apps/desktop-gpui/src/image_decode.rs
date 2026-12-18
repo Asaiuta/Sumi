@@ -36,6 +36,16 @@ fn decode_source(bytes: &[u8]) -> Result<image::DynamicImage> {
     Ok(decoded)
 }
 
+fn scaled_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    if width <= max_edge && height <= max_edge {
+        return (width, height);
+    }
+    let ratio = f64::from(max_edge) / f64::from(width.max(height));
+    let target_w = (f64::from(width) * ratio).round().max(1.) as u32;
+    let target_h = (f64::from(height) * ratio).round().max(1.) as u32;
+    (target_w.min(max_edge), target_h.min(max_edge))
+}
+
 fn thumbnail(decoded: image::DynamicImage, edge: u32) -> image::RgbaImage {
     if decoded.width() > edge || decoded.height() > edge {
         decoded.thumbnail(edge, edge).into_rgba8()
@@ -62,9 +72,8 @@ pub fn decode_with_detail(
     if detail.width() <= base_edge && detail.height() <= base_edge {
         return Ok((detail, None));
     }
-    let base = image::DynamicImage::ImageRgba8(detail.clone())
-        .thumbnail(base_edge, base_edge)
-        .into_rgba8();
+    let (target_w, target_h) = scaled_dimensions(detail.width(), detail.height(), base_edge);
+    let base = image::imageops::thumbnail(&detail, target_w, target_h);
     Ok((base, Some(detail)))
 }
 

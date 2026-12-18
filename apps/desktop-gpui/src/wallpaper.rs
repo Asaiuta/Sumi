@@ -15,6 +15,7 @@ use std::{
 
 const MAX_ENCODED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RASTER_EDGE: u32 = 2048;
+const PREVIEW_DECODE_EDGE: u32 = 256;
 const PREVIEW_WIDTH: u32 = 96;
 const PREVIEW_HEIGHT: u32 = 56;
 const WALLPAPER_DIRECTORY: &str = "wallpaper";
@@ -42,6 +43,7 @@ pub struct Wallpaper {
     appearance_style: crate::preferences::AppearanceStyle,
     preference_path: Option<PathBuf>,
     _preferences: Subscription,
+    _visibility: Vec<Subscription>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +56,7 @@ struct EffectKey {
 }
 
 struct LoadedImage {
-    source: Arc<RenderImage>,
+    source: Option<Arc<RenderImage>>,
     preview: Arc<RenderImage>,
     color: u32,
 }
@@ -74,7 +76,7 @@ enum ImportFailure {
 }
 
 impl Wallpaper {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let preferences = cx.global::<crate::preferences::Preferences>();
         let appearance_style = preferences.appearance_style;
         let preference_path = preferences.image_background.path.clone();
@@ -99,6 +101,13 @@ impl Wallpaper {
                 cx,
                 |this, cx| this.preferences_changed(cx),
             ),
+            _visibility: crate::visibility::observe(window, cx, |this, visible, cx| {
+                if !visible {
+                    this.release_rendered(cx);
+                } else if this.needs_source() {
+                    cx.notify();
+                }
+            }),
         };
 
         cx.on_release(|this, cx| {
@@ -114,7 +123,8 @@ impl Wallpaper {
         .detach();
 
         if let Some(path) = preference_path {
-            this.start_load(path, cx);
+            let include_source = this.needs_source();
+            this.start_load(path, include_source, false, cx);
         } else {
             crate::theme::update_wallpaper(None, cx);
         }
@@ -195,6 +205,10 @@ impl Wallpaper {
         self.source.is_some()
     }
 
+    fn needs_source(&self) -> bool {
+        self.appearance_style == crate::preferences::AppearanceStyle::Image
+    }
+
     fn start_import(&mut self, source_path: PathBuf, generation: u64, cx: &mut Context<Self>) {
         let import_generation = self.import_generation.clone();
         let file_gate = self.file_gate.clone();
@@ -257,9 +271,17 @@ impl Wallpaper {
         cx.notify();
     }
 
-    fn start_load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.clear_images(cx);
-        crate::theme::update_wallpaper(None, cx);
+    fn start_load(
+        &mut self,
+        path: PathBuf,
+        include_source: bool,
+        keep_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !keep_preview {
+            self.clear_images(cx);
+            crate::theme::update_wallpaper(None, cx);
+        }
         let generation = self
             .load_generation
             .fetch_add(1, Ordering::AcqRel)
@@ -268,7 +290,7 @@ impl Wallpaper {
         let load_path = path;
         let work = cx
             .background_executor()
-            .spawn(async move { load_image(&load_path) });
+            .spawn(async move { load_image(&load_path, include_source) });
         self.load = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -276,6 +298,11 @@ impl Wallpaper {
                 if !is_current(&this.load_generation, generation)
                     || this.preference_path.as_ref() != Some(&expected_path)
                 {
+                    if let Ok(loaded) = result {
+                        for image in [loaded.source, Some(loaded.preview)].into_iter().flatten() {
+                            cx.defer(move |cx| cx.drop_image(image, None));
+                        }
+                    }
                     cx.notify();
                     return;
                 }
@@ -311,17 +338,30 @@ impl Wallpaper {
                 self.clear_images(cx);
                 crate::theme::update_wallpaper(None, cx);
                 match path {
-                    Some(path) => self.start_load(path, cx),
+                    Some(path) => {
+                        let include_source = self.needs_source();
+                        self.start_load(path, include_source, false, cx);
+                    }
                     None => self.remove_managed_file(cx),
                 }
             }
-        }
-
-        if style_changed {
-            let color = (style == crate::preferences::AppearanceStyle::Image)
-                .then_some(self.color)
-                .flatten();
-            crate::theme::update_wallpaper(color, cx);
+        } else if style_changed {
+            if self.needs_source() {
+                crate::theme::update_wallpaper(self.color, cx);
+                if self.source.is_none()
+                    && self.load.is_none()
+                    && let Some(path) = self.preference_path.clone()
+                {
+                    self.start_load(path, true, true, cx);
+                }
+            } else {
+                if self.preview.is_some() {
+                    self.invalidate_load();
+                    self.load = None;
+                }
+                self.release_source(cx);
+                crate::theme::update_wallpaper(None, cx);
+            }
         }
 
         cx.notify();
@@ -329,12 +369,24 @@ impl Wallpaper {
 
     fn install_loaded(&mut self, loaded: LoadedImage, path: PathBuf, cx: &mut Context<Self>) {
         self.clear_images(cx);
-        self.source = Some(loaded.source);
+        if self.needs_source() {
+            self.source = loaded.source;
+        } else if let Some(image) = loaded.source {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
         self.preview = Some(loaded.preview);
         self.color = Some(loaded.color);
         self.loaded_path = Some(path);
         self.effect_key = None;
-        crate::theme::update_wallpaper(self.color, cx);
+        let active_color = self.needs_source().then_some(loaded.color);
+        crate::theme::update_wallpaper(active_color, cx);
+    }
+
+    fn release_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(image) = self.source.take() {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+        self.release_rendered(cx);
     }
 
     fn clear_images(&mut self, cx: &mut App) {
@@ -532,7 +584,7 @@ fn stage_import(
         return Err(ImportFailure::Stale);
     }
     let encoded = read_bounded(source_path)?;
-    let loaded = decode_image(&encoded)?;
+    let loaded = decode_image(&encoded, true)?;
     if !is_current(import_generation, generation) {
         return Err(ImportFailure::Stale);
     }
@@ -550,19 +602,24 @@ fn stage_import(
     })
 }
 
-fn load_image(path: &Path) -> Result<LoadedImage, ImportFailure> {
+fn load_image(path: &Path, include_source: bool) -> Result<LoadedImage, ImportFailure> {
     let bytes = read_bounded(path)?;
-    decode_image(&bytes)
+    decode_image(&bytes, include_source)
 }
 
-fn decode_image(bytes: &[u8]) -> Result<LoadedImage, ImportFailure> {
-    let pixels =
-        crate::image_decode::decode(bytes, MAX_RASTER_EDGE).map_err(ImportFailure::InvalidImage)?;
+fn decode_image(bytes: &[u8], include_source: bool) -> Result<LoadedImage, ImportFailure> {
+    let edge = if include_source {
+        MAX_RASTER_EDGE
+    } else {
+        PREVIEW_DECODE_EDGE
+    };
+    let pixels = crate::image_decode::decode(bytes, edge).map_err(ImportFailure::InvalidImage)?;
     let color =
         crate::palette::from_pixels(&pixels).unwrap_or(crate::theme::tokens::DEFAULT_PRIMARY);
     let preview = preview_pixels(&pixels);
+    let source = include_source.then(|| crate::image_decode::render_image(pixels));
     Ok(LoadedImage {
-        source: crate::image_decode::render_image(pixels),
+        source,
         preview: crate::image_decode::render_image(preview),
         color,
     })
@@ -807,5 +864,26 @@ mod tests {
         assert_eq!(fs::read(&managed).unwrap(), b"new image");
         assert!(!staged.exists());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn preview_only_decode_skips_full_source_raster_while_preserving_preview_and_color() {
+        let pixels = image::RgbaImage::from_pixel(1024, 512, image::Rgba([24, 90, 180, 255]));
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        pixels
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+
+        let preview_only = decode_image(encoded.get_ref(), false).unwrap();
+        assert!(preview_only.source.is_none());
+        assert_eq!(preview_only.preview.size(0).width.0, 96);
+        assert_eq!(preview_only.preview.size(0).height.0, 48);
+
+        let full = decode_image(encoded.get_ref(), true).unwrap();
+        assert_eq!(
+            full.source.as_ref().map(|img| img.size(0).width.0),
+            Some(1024)
+        );
+        assert_eq!(preview_only.color, full.color);
     }
 }

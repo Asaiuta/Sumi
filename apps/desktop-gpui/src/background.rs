@@ -10,8 +10,8 @@ use portable::prepare_scene as prepare_for_platform;
 #[cfg(windows)]
 use windows::prepare_scene as prepare_for_platform;
 
-pub(super) const BASE_COVER_EDGE: u32 = 2048;
-const MAX_FULL_COVER_EDGE: u32 = 4096;
+pub(crate) const BASE_COVER_EDGE: u32 = 1024;
+const MAX_FULL_COVER_EDGE: u32 = 2048;
 const FULL_COVER_OVERSAMPLE: f32 = 1.5;
 const FULL_COVER_EDGE_BUCKET: u32 = 256;
 
@@ -74,10 +74,13 @@ mod tests {
 
     #[test]
     fn fullscreen_cover_decode_edge_scales_with_the_viewport_and_stays_bounded() {
-        assert_eq!(fullscreen_cover_decode_edge(1280, 800, 1.), 2048);
-        assert_eq!(fullscreen_cover_decode_edge(2500, 1440, 1.), 2304);
-        assert_eq!(fullscreen_cover_decode_edge(2560, 1440, 1.), 2304);
-        assert_eq!(fullscreen_cover_decode_edge(2560, 1440, 1.5), 3584);
+        assert_eq!(fullscreen_cover_decode_edge(640, 400, 1.), 1024);
+        assert_eq!(fullscreen_cover_decode_edge(1280, 800, 1.), 1280);
+        assert_eq!(fullscreen_cover_decode_edge(1920, 1080, 1.), 1792);
+        assert_eq!(
+            fullscreen_cover_decode_edge(2560, 1440, 1.),
+            MAX_FULL_COVER_EDGE
+        );
         assert_eq!(
             fullscreen_cover_decode_edge(7680, 4320, 2.),
             MAX_FULL_COVER_EDGE

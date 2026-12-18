@@ -49,11 +49,13 @@ impl Usage {
             clear,
             Some(ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All)
         );
+        let invalidate_remote_covers =
+            matches!(clear, Some(ClearCache::RemoteCovers | ClearCache::All));
         let ticket = match clear {
             Some(category) => service.clear(category),
             None => service.usage(),
         };
-        self.receive_with_refresh(ticket, invalidate_lyrics, cx);
+        self.receive_with_refresh(ticket, invalidate_lyrics, invalidate_remote_covers, cx);
     }
 
     fn receive(
@@ -64,7 +66,7 @@ impl Usage {
         >,
         cx: &mut Context<Self>,
     ) {
-        self.receive_with_refresh(ticket, false, cx);
+        self.receive_with_refresh(ticket, false, false, cx);
     }
 
     fn receive_with_refresh(
@@ -74,6 +76,7 @@ impl Usage {
             sumi_application::application::AppError,
         >,
         invalidate_lyrics: bool,
+        invalidate_remote_covers: bool,
         cx: &mut Context<Self>,
     ) {
         self.error = None;
@@ -87,10 +90,15 @@ impl Usage {
                 match result {
                     Ok(usage) => {
                         this.snapshot = Some(usage);
-                        if invalidate_lyrics
+                        if (invalidate_lyrics || invalidate_remote_covers)
                             && let Some(controller) = cx.try_global::<crate::actions::Controller>()
                         {
-                            controller.client.refresh_lyrics();
+                            if invalidate_lyrics {
+                                controller.client.refresh_lyrics();
+                            }
+                            if invalidate_remote_covers {
+                                controller.client.covers.invalidate_remote();
+                            }
                         }
                     }
                     Err(error) => {
@@ -126,6 +134,7 @@ impl Usage {
                     ClearCache::Lyrics => usage.lyric_bytes,
                     ClearCache::Ttml => usage.ttml_bytes,
                     ClearCache::Matches => usage.matched_lyric_bytes,
+                    ClearCache::RemoteCovers => usage.remote_cover_bytes,
                     ClearCache::MotionCovers => usage.motion_cover_bytes,
                     ClearCache::All => usage.total_bytes(),
                 }) == 0
@@ -209,6 +218,11 @@ impl Usage {
                 Icon::Captions,
             ),
             (
+                ClearCache::RemoteCovers,
+                crate::tr!("settings.remote_cover_cache"),
+                Icon::Disc,
+            ),
+            (
                 ClearCache::MotionCovers,
                 crate::tr!("settings.motion_cover_cache"),
                 Icon::Music,
@@ -233,6 +247,10 @@ impl Usage {
                         ClearCache::Lyrics => (
                             usage.lyric_directory.display().to_string(),
                             usage.lyric_bytes,
+                        ),
+                        ClearCache::RemoteCovers => (
+                            usage.remote_cover_directory.display().to_string(),
+                            usage.remote_cover_bytes,
                         ),
                         ClearCache::MotionCovers => (
                             usage.motion_cover_directory.display().to_string(),
@@ -326,6 +344,7 @@ impl Render for Usage {
             Some(ClearCache::Lyrics) => crate::tr!("settings.lyric_cache"),
             Some(ClearCache::Ttml) => crate::tr!("settings.ttml_cache"),
             Some(ClearCache::Matches) => crate::tr!("settings.lyric_match_cache"),
+            Some(ClearCache::RemoteCovers) => crate::tr!("settings.remote_cover_cache"),
             Some(ClearCache::MotionCovers) => crate::tr!("settings.motion_cover_cache"),
             _ => "",
         };

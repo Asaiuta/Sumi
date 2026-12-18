@@ -13,6 +13,7 @@ use sumi_application::application::jobs::Cancellation;
 
 const CAPACITY: usize = 128;
 const PENDING: usize = 24;
+const MAX_CONCURRENT_LOADS: usize = 6;
 const MAX_EDGE: u32 = 320; // Preserve the existing maximum thumbnail resolution.
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const COVER_NAMESPACE: &str = "cover:";
@@ -65,27 +66,74 @@ struct State {
     retired: Vec<Arc<RenderImage>>,
 }
 
+fn is_remote_cache_id(id: &str) -> bool {
+    let source = id
+        .strip_prefix(COVER_NAMESPACE)
+        .or_else(|| id.strip_prefix(ARTIST_NAMESPACE))
+        .unwrap_or(id);
+    source.starts_with("http://") || source.starts_with("https://")
+}
+
 impl State {
-    fn invalidate_artists(&mut self) {
-        let artist_ids = self
+    fn invalidate_matching(&mut self, predicate: impl Fn(&str) -> bool) {
+        let matched = self
             .entries
             .keys()
             .chain(self.waiting_for_worker.iter())
             .chain(self.waiting_for_cache.iter())
-            .filter(|id| id.starts_with(ARTIST_NAMESPACE))
+            .filter(|id| predicate(id))
             .cloned()
             .collect::<HashSet<_>>();
-        for id in &artist_ids {
+        for id in &matched {
             if let Some(mut entry) = self.entries.remove(id) {
                 self.retired.extend(entry.image.take());
             }
             self.changed.insert(id.clone());
         }
-        self.waiting_for_worker
-            .retain(|id| !id.starts_with(ARTIST_NAMESPACE));
-        self.waiting_for_cache
-            .retain(|id| !id.starts_with(ARTIST_NAMESPACE));
-        if !artist_ids.is_empty() {
+        self.waiting_for_worker.retain(|id| !predicate(id));
+        self.waiting_for_cache.retain(|id| !predicate(id));
+        if !matched.is_empty() {
+            self.revision += 1;
+        }
+    }
+
+    fn invalidate_artists(&mut self) {
+        self.invalidate_matching(|id| id.starts_with(ARTIST_NAMESPACE));
+    }
+
+    fn trim_unused(&mut self) {
+        self.readers.retain(|_, readers| {
+            readers.retain(|reader| reader.strong_count() > 0);
+            !readers.is_empty()
+        });
+        let unused: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|id| !self.readers.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in &unused {
+            if let Some(mut entry) = self.entries.remove(id) {
+                self.retired.extend(entry.image.take());
+            }
+            self.waiting_for_worker.remove(id);
+            self.waiting_for_cache.remove(id);
+        }
+        if !unused.is_empty() {
+            self.revision += 1;
+        }
+    }
+
+    fn release_all(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        let had_entries = !entries.is_empty();
+        for (id, entry) in entries {
+            self.changed.insert(id);
+            self.retired.extend(entry.image);
+        }
+        self.waiting_for_worker.clear();
+        self.waiting_for_cache.clear();
+        if had_entries {
             self.revision += 1;
         }
     }
@@ -208,41 +256,58 @@ impl CoverCache {
         });
         let worker_wake = wake.clone();
         workers.spawn_task(async move {
+            let mut in_flight = tokio::task::JoinSet::new();
+            enum Event {
+                Cancel,
+                RetryTick,
+                Completed,
+                Job(Option<(String, String, u64, u32)>),
+            }
             while !cancelled.load(Ordering::Acquire) {
                 let deadline = worker_state.lock().ok().and_then(|mut state| {
-                        let revision = state.revision;
-                        state.expire_failures(Instant::now());
-                        if state.revision != revision {
-                            let _ = worker_wake.try_send(());
-                        }
-                        state
-                            .entries
-                            .values()
-                            .filter_map(|e| match e.load {
-                                Load::Retry(at) => Some(at),
-                                _ => None,
-                            })
-                            .min()
-                    });
-                let next = tokio::select! {
+                    let revision = state.revision;
+                    state.expire_failures(Instant::now());
+                    if state.revision != revision {
+                        let _ = worker_wake.try_send(());
+                    }
+                    state
+                        .entries
+                        .values()
+                        .filter_map(|e| match e.load {
+                            Load::Retry(at) => Some(at),
+                            _ => None,
+                        })
+                        .min()
+                });
+                let event = tokio::select! {
                     biased;
+                    _ = worker_cancellation.cancelled() => Event::Cancel,
                     _ = async {
                         match deadline {
                             Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
                             None => std::future::pending().await,
                         }
-                    } => None,
-                    job = receiver.recv() => job.ok(),
+                    } => Event::RetryTick,
+                    Some(_) = in_flight.join_next(), if !in_flight.is_empty() => Event::Completed,
+                    job = receiver.recv(), if in_flight.len() < MAX_CONCURRENT_LOADS => Event::Job(job.ok()),
                 };
-                let Some((cache_id, source_id, request, edge)) = next else {
-                    if cancelled.load(Ordering::Acquire) {
-                        break;
+                let (cache_id, source_id, request, edge) = match event {
+                    Event::Cancel => break,
+                    Event::RetryTick => {
+                        if let Ok(mut state) = worker_state.lock() {
+                            state.expire_failures(Instant::now());
+                        }
+                        let _ = worker_wake.try_send(());
+                        continue;
                     }
-                    if let Ok(mut state) = worker_state.lock() {
-                        state.expire_failures(Instant::now());
+                    Event::Completed => continue,
+                    Event::Job(None) => {
+                        if cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        continue;
                     }
-                    let _ = worker_wake.try_send(());
-                    continue;
+                    Event::Job(Some(job)) => job,
                 };
                 if let Ok(mut state) = worker_state.lock()
                     && !state.waiting_for_worker.is_empty()
@@ -261,34 +326,43 @@ impl CoverCache {
                 {
                     continue;
                 }
-                let result = tokio::select! {
-                    biased;
-                    _ = worker_cancellation.cancelled() => break,
-                    result = load(source_id) => result,
-                };
-                if cancelled.load(Ordering::Acquire)
-                    || !worker_state.lock().is_ok_and(|s| {
-                        s.entries
-                            .get(&cache_id)
-                            .is_some_and(|entry| entry.request == request)
-                    })
-                {
-                    continue;
-                }
-                let thumbnail = match result {
-                    Ok(bytes) => tokio::task::spawn_blocking(move || {
-                        bytes.map(|bytes| decode_thumbnail(&bytes, edge)).transpose()
-                    })
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .and_then(|result| result),
-                    Err(error) => Err(error),
-                };
-                if let Ok(mut state) = worker_state.lock() {
-                    state.complete(&cache_id, request, thumbnail, Instant::now());
-                }
-                let _ = worker_wake.try_send(());
+                let load_future = load(source_id);
+                let task_state = worker_state.clone();
+                let task_stop = cancelled.clone();
+                let task_cancellation = worker_cancellation.clone();
+                let task_wake = worker_wake.clone();
+                in_flight.spawn(async move {
+                    let result = tokio::select! {
+                        biased;
+                        _ = task_cancellation.cancelled() => return,
+                        result = load_future => result,
+                    };
+                    if task_stop.load(Ordering::Acquire)
+                        || !task_state.lock().is_ok_and(|s| {
+                            s.entries
+                                .get(&cache_id)
+                                .is_some_and(|entry| entry.request == request)
+                        })
+                    {
+                        return;
+                    }
+                    let thumbnail = match result {
+                        Ok(bytes) => tokio::task::spawn_blocking(move || {
+                            bytes.map(|bytes| decode_thumbnail(&bytes, edge)).transpose()
+                        })
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|result| result),
+                        Err(error) => Err(error),
+                    };
+                    if let Ok(mut state) = task_state.lock() {
+                        state.complete(&cache_id, request, thumbnail, Instant::now());
+                    }
+                    let _ = task_wake.try_send(());
+                });
             }
+            in_flight.abort_all();
+            while in_flight.join_next().await.is_some() {}
         });
         Self {
             state,
@@ -324,6 +398,7 @@ impl CoverCache {
                 })
         })
     }
+    #[cfg(test)]
     pub fn invalidate(&self) {
         if let Ok(mut state) = self.state.lock() {
             let entries = std::mem::take(&mut state.entries);
@@ -343,6 +418,37 @@ impl CoverCache {
         let _ = self.wake.try_send(());
     }
 
+    pub fn invalidate_local(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.invalidate_matching(|id| !is_remote_cache_id(id));
+        }
+        let _ = self.wake.try_send(());
+    }
+
+    pub fn invalidate_remote(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.invalidate_matching(is_remote_cache_id);
+        }
+        let _ = self.wake.try_send(());
+    }
+
+    /// Reclaims thumbnails with no live on-screen reader (e.g. when minimized).
+    pub fn trim_unused(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.trim_unused();
+        }
+        let _ = self.wake.try_send(());
+    }
+
+    /// Drops all cached thumbnail rasters after the window stays hidden,
+    /// marking subscribed views dirty so they reload from disk/cache on return.
+    pub fn release_all_while_hidden(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.release_all();
+        }
+        let _ = self.wake.try_send(());
+    }
+
     pub fn observe<T: 'static>(self: &Arc<Self>, window: &Window, cx: &Context<T>) -> Task<()> {
         let cache = self.clone();
         cx.spawn_in(window, async move |_, cx| {
@@ -357,7 +463,7 @@ impl CoverCache {
         })
     }
 
-    fn publish_changes(&self, window: &Window, cx: &mut App) {
+    fn publish_changes(&self, _window: &Window, cx: &mut App) {
         let (views, retired) = self
             .state
             .lock()
@@ -367,11 +473,11 @@ impl CoverCache {
             cx.notify(view);
         }
         if !retired.is_empty() {
-            window.on_next_frame(move |window, _| {
+            // Defer on App rather than window.on_next_frame so textures retired
+            // while hidden/minimized are released immediately instead of waiting for paint.
+            cx.defer(move |cx| {
                 for image in retired {
-                    if let Err(error) = window.drop_image(image) {
-                        log::error!("Cannot release cover texture: {error}");
-                    }
+                    cx.drop_image(image, None);
                 }
             });
         }
@@ -763,7 +869,7 @@ mod tests {
     #[test]
     fn invalidation_skips_queued_io_and_worker_retries_without_view_polling() {
         let (started, observed) = mpsc::channel();
-        let (resume, blocked) = async_channel::bounded::<()>(1);
+        let (resume, blocked) = async_channel::bounded::<()>(MAX_CONCURRENT_LOADS);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let workers = crate::workers::Workers::new(runtime.handle().clone());
         let cache = CoverCache::new(&workers, move |id| {
@@ -771,23 +877,28 @@ mod tests {
             let blocked = blocked.clone();
             async move {
                 started.send(id.to_owned()).unwrap();
-                if id == "running" {
+                if id.starts_with("running-") {
                     blocked.recv().await.unwrap();
                 }
                 anyhow::bail!("fixture failure")
             }
         });
         let events = cache.notifications.clone();
-        cache.get_pixels("running", 64);
-        assert_eq!(
-            observed.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "running"
-        );
+        for index in 0..MAX_CONCURRENT_LOADS {
+            cache.get_pixels(&format!("running-{index}"), 64);
+        }
+        let mut running = HashSet::new();
+        for _ in 0..MAX_CONCURRENT_LOADS {
+            running.insert(observed.recv_timeout(Duration::from_secs(2)).unwrap());
+        }
+        assert_eq!(running.len(), MAX_CONCURRENT_LOADS);
         for index in 0..PENDING {
             cache.get_pixels(&format!("obsolete-{index}"), 64);
         }
         cache.invalidate();
-        resume.try_send(()).unwrap();
+        for _ in 0..MAX_CONCURRENT_LOADS {
+            resume.try_send(()).unwrap();
+        }
         let start = Instant::now();
         loop {
             cache.get_pixels("current", 64);
@@ -819,6 +930,33 @@ mod tests {
             "current"
         );
         assert!(observed.try_recv().is_err());
+        cache.request_shutdown();
+        workers.join().unwrap();
+    }
+
+    #[test]
+    fn concurrent_workers_load_multiple_thumbnails_in_parallel() {
+        let (started, observed) = mpsc::channel();
+        let (_release, blocked) = async_channel::bounded::<()>(1);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let workers = crate::workers::Workers::new(runtime.handle().clone());
+        let cache = CoverCache::new(&workers, move |id| {
+            let started = started.clone();
+            let blocked = blocked.clone();
+            async move {
+                started.send(id).unwrap();
+                let _ = blocked.recv().await;
+                Ok(None)
+            }
+        });
+        for index in 0..4 {
+            cache.get_pixels(&format!("parallel-{index}"), 64);
+        }
+        let mut seen = HashSet::new();
+        for _ in 0..4 {
+            seen.insert(observed.recv_timeout(Duration::from_secs(2)).unwrap());
+        }
+        assert_eq!(seen.len(), 4);
         cache.request_shutdown();
         workers.join().unwrap();
     }
@@ -895,5 +1033,101 @@ mod tests {
         state.expire_failures(now + RETRY_DELAY);
         assert!(state.entries.is_empty());
         assert!(state.revision > failed_revision);
+    }
+
+    #[test]
+    fn local_and_remote_invalidation_only_drop_their_own_entries() {
+        let mut state = State::default();
+        for key in [
+            "cover:local-media-1",
+            "artist:local-artist-1",
+            "cover:https://p1.music.126.net/1.jpg",
+            "artist:http://p2.music.126.net/2.jpg",
+        ] {
+            state.entries.insert(
+                key.into(),
+                Entry {
+                    image: None,
+                    touched: 1,
+                    request: 1,
+                    edge: 64,
+                    load: Load::Ready,
+                },
+            );
+        }
+
+        state.invalidate_matching(|id| !is_remote_cache_id(id));
+        assert!(!state.entries.contains_key("cover:local-media-1"));
+        assert!(!state.entries.contains_key("artist:local-artist-1"));
+        assert!(
+            state
+                .entries
+                .contains_key("cover:https://p1.music.126.net/1.jpg")
+        );
+        assert!(
+            state
+                .entries
+                .contains_key("artist:http://p2.music.126.net/2.jpg")
+        );
+
+        state.invalidate_matching(is_remote_cache_id);
+        assert!(state.entries.is_empty());
+    }
+
+    #[test]
+    fn hidden_window_trim_and_release_reclaim_entries_and_retire_textures() {
+        let (wake, _) = async_channel::bounded(1);
+        let live_reader = Arc::new(Reader {
+            view: 7.into(),
+            wake: wake.clone(),
+        });
+        let dead_reader = Arc::new(Reader {
+            view: 8.into(),
+            wake,
+        });
+        let mut state = State::default();
+        let live_img = crate::image_decode::render_image(image::RgbaImage::new(64, 64));
+        let unused_img = crate::image_decode::render_image(image::RgbaImage::new(64, 64));
+        state
+            .readers
+            .insert("cover:live".into(), vec![Arc::downgrade(&live_reader)]);
+        state
+            .readers
+            .insert("cover:unused".into(), vec![Arc::downgrade(&dead_reader)]);
+        drop(dead_reader);
+        state.entries.insert(
+            "cover:live".into(),
+            Entry {
+                image: Some(live_img.clone()),
+                touched: 1,
+                request: 1,
+                edge: 64,
+                load: Load::Ready,
+            },
+        );
+        state.entries.insert(
+            "cover:unused".into(),
+            Entry {
+                image: Some(unused_img.clone()),
+                touched: 2,
+                request: 2,
+                edge: 64,
+                load: Load::Ready,
+            },
+        );
+
+        state.trim_unused();
+        assert!(state.entries.contains_key("cover:live"));
+        assert!(!state.entries.contains_key("cover:unused"));
+        assert_eq!(state.retired.len(), 1);
+        assert!(Arc::ptr_eq(&state.retired[0], &unused_img));
+
+        state.release_all();
+        assert!(state.entries.is_empty());
+        assert_eq!(state.retired.len(), 2);
+        assert!(Arc::ptr_eq(&state.retired[1], &live_img));
+        let (views, retired) = state.take_changes();
+        assert_eq!(views, HashSet::from([live_reader.view]));
+        assert_eq!(retired.len(), 2);
     }
 }

@@ -39,20 +39,23 @@ impl Worker {
                         return;
                     }
                 };
-                let mut decoder = match decoder::Decoder::open(&bytes) {
+                let decoder = match decoder::Decoder::open(&bytes) {
                     Ok(d) => d,
                     Err(e) => {
                         let _ = first.send(Err(e));
                         return;
                     }
                 };
+                // Drop the source clip once Media Foundation owns its stream so
+                // looping does not hold two copies of up to 20 MiB in memory.
+                drop(bytes);
                 let mut request = first;
                 loop {
                     if !request.is_closed() {
                         let next = decoder.next().and_then(|frame| match frame {
                             Some(frame) => Ok(frame),
                             None => {
-                                decoder = decoder::Decoder::open(&bytes)?;
+                                decoder.rewind()?;
                                 decoder
                                     .next()?
                                     .ok_or_else(|| anyhow::anyhow!("Empty motion cover"))

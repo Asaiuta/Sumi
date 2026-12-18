@@ -83,9 +83,22 @@ pub struct Collection {
 }
 
 #[derive(Default)]
+pub struct MediaIndex(std::collections::HashMap<Box<str>, usize>);
+
+impl MediaIndex {
+    pub fn get(&self, id: &str) -> Option<&usize> {
+        self.0.get(id)
+    }
+
+    pub fn contains_key(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+}
+
+#[derive(Default)]
 pub struct Collections {
     pub search: crate::track_filter::SearchIndex,
-    pub media_indices: std::collections::HashMap<String, usize>,
+    pub media_indices: MediaIndex,
     pub artists: Vec<Collection>,
     pub albums: Vec<Collection>,
     pub folders: crate::folders::Folders,
@@ -132,6 +145,7 @@ impl Collections {
     pub fn build(library: &Library) -> Self {
         fn collect(
             tracks: &[&Track],
+            track_albums: bool,
             groups_for_track: impl Fn(&Track) -> Vec<(String, String)>,
         ) -> Vec<Collection> {
             let mut groups = BTreeMap::<String, Collection>::new();
@@ -150,13 +164,19 @@ impl Collections {
                         .duration_secs
                         .filter(|n| n.is_finite() && *n > 0.)
                         .unwrap_or(0.);
-                    group.albums.insert(album(track).into());
+                    if track_albums {
+                        group.albums.insert(album(track).into());
+                    }
                 }
             }
             groups.into_values().collect()
         }
         let mut tracks_by_key: Vec<_> = library.tracks.iter().collect();
         tracks_by_key.sort_by_key(|track| track.track_key);
+        let mut media_indices = std::collections::HashMap::with_capacity(library.tracks.len());
+        for (i, t) in library.tracks.iter().enumerate() {
+            media_indices.insert(t.media_id.clone().into_boxed_str(), i);
+        }
         Self {
             search: crate::track_filter::SearchIndex::build(library.tracks.iter().enumerate().map(
                 |(i, track)| {
@@ -174,19 +194,14 @@ impl Collections {
                 },
             ))
             .with_values(|i| (&library.tracks[i]).into()),
-            media_indices: library
-                .tracks
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (t.media_id.clone(), i))
-                .collect(),
-            artists: collect(&tracks_by_key, |track| {
+            media_indices: MediaIndex(media_indices),
+            artists: collect(&tracks_by_key, true, |track| {
                 artist_groups(track)
                     .into_iter()
                     .map(|name| (name.clone(), name))
                     .collect()
             }),
-            albums: collect(&tracks_by_key, |track| {
+            albums: collect(&tracks_by_key, false, |track| {
                 vec![(album(track).to_owned(), artist_credit(track).to_owned())]
             }),
             folders: crate::folders::Folders::build(library),

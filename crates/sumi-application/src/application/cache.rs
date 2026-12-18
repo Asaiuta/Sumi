@@ -14,6 +14,9 @@ pub(crate) const LYRIC_DIRECTORY: &str = "online-lyrics";
 pub const MOTION_COVER_LIMITS_MIB: [u16; 4] = [100, 300, 500, 1024];
 pub const DEFAULT_MOTION_COVER_LIMIT_MIB: u16 = 300;
 pub(super) const MOTION_COVER_DIRECTORY: &str = "motion-cover";
+pub(super) const REMOTE_COVER_DIRECTORY: &str = "remote-covers";
+pub(super) const REMOTE_COVER_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const REMOTE_COVER_MAX_ENTRIES: usize = 4096;
 
 pub(crate) fn song_directory(root: &Path, provider: &str) -> PathBuf {
     root.join(format!("{provider}-audio"))
@@ -25,6 +28,7 @@ pub enum ClearCache {
     Lyrics,
     Ttml,
     Matches,
+    RemoteCovers,
     MotionCovers,
     All,
 }
@@ -33,12 +37,14 @@ pub enum ClearCache {
 pub struct CacheUsage {
     pub song_directories: [PathBuf; TrackId::PROVIDERS.len()],
     pub lyric_directory: PathBuf,
+    pub remote_cover_directory: PathBuf,
     pub motion_cover_directory: PathBuf,
     pub cache_directory: PathBuf,
     pub song_bytes: u64,
     pub lyric_bytes: u64,
     pub ttml_bytes: u64,
     pub matched_lyric_bytes: u64,
+    pub remote_cover_bytes: u64,
     pub motion_cover_bytes: u64,
 }
 
@@ -46,6 +52,7 @@ impl CacheUsage {
     pub fn total_bytes(&self) -> u64 {
         self.song_bytes
             .saturating_add(self.lyric_bytes)
+            .saturating_add(self.remote_cover_bytes)
             .saturating_add(self.motion_cover_bytes)
     }
 }
@@ -83,6 +90,12 @@ impl CacheService {
                 state
                     .online
                     .motion_cache_epoch
+                    .fetch_add(1, Ordering::Release);
+            }
+            if matches!(category, ClearCache::RemoteCovers | ClearCache::All) {
+                state
+                    .online
+                    .cover_cache_epoch
                     .fetch_add(1, Ordering::Release);
             }
             if category == ClearCache::Matches {
@@ -160,6 +173,7 @@ fn managed_directories(root: &Path) -> impl Iterator<Item = (PathBuf, ClearCache
                 root.join(LYRIC_DIRECTORY).join("amll-ttml"),
                 ClearCache::Ttml,
             ),
+            (root.join(REMOTE_COVER_DIRECTORY), ClearCache::RemoteCovers),
             (root.join(MOTION_COVER_DIRECTORY), ClearCache::MotionCovers),
         ])
 }
@@ -168,12 +182,14 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
     let mut usage = CacheUsage {
         song_directories: TrackId::PROVIDERS.map(|provider| song_directory(&root, provider)),
         lyric_directory: root.join(LYRIC_DIRECTORY),
+        remote_cover_directory: root.join(REMOTE_COVER_DIRECTORY),
         motion_cover_directory: root.join(MOTION_COVER_DIRECTORY),
         cache_directory: root.clone(),
         song_bytes: 0,
         lyric_bytes: 0,
         ttml_bytes: 0,
         matched_lyric_bytes: 0,
+        remote_cover_bytes: 0,
         motion_cover_bytes: 0,
     };
     for directory in &usage.song_directories {
@@ -206,6 +222,10 @@ fn measure_usage(root: PathBuf, cancel: &Cancellation) -> Result<CacheUsage, App
     })?;
     usage.ttml_bytes = raw_ttml_bytes.saturating_add(selected_ttml_bytes);
     usage.lyric_bytes = direct_lyric_bytes.saturating_add(raw_ttml_bytes);
+    visit_remote_covers(&usage.remote_cover_directory, cancel, |_, size| {
+        usage.remote_cover_bytes = usage.remote_cover_bytes.saturating_add(size);
+        Ok(())
+    })?;
     visit_motion_covers(&usage.motion_cover_directory, cancel, |_, size| {
         usage.motion_cover_bytes = usage.motion_cover_bytes.saturating_add(size);
         Ok(())
@@ -239,6 +259,8 @@ fn clear_managed_cache(
         };
         if selected && kind == ClearCache::MotionCovers {
             visit_motion_covers(&directory, cancel, |path, _| remove(path))?;
+        } else if selected && kind == ClearCache::RemoteCovers {
+            visit_remote_covers(&directory, cancel, |path, _| remove(path))?;
         } else if selected {
             visit_files(&directory, cancel, |path, _| remove(path))?;
         }
@@ -271,7 +293,12 @@ fn cache_clear_write_guard(
         category,
         ClearCache::Lyrics | ClearCache::Ttml | ClearCache::Matches | ClearCache::All
     );
-    if !advances_lyric_epoch && category != ClearCache::MotionCovers {
+    if !advances_lyric_epoch
+        && !matches!(
+            category,
+            ClearCache::MotionCovers | ClearCache::RemoteCovers
+        )
+    {
         return None;
     }
 
@@ -294,8 +321,9 @@ fn clear_ttml_entries(directory: &Path, cancel: &Cancellation) -> Result<(), App
     })
 }
 
-fn visit_motion_covers(
+fn visit_hashed_files(
     directory: &Path,
+    extension: &str,
     cancel: &Cancellation,
     mut visit: impl FnMut(&Path, u64) -> io::Result<()>,
 ) -> Result<(), AppError> {
@@ -306,12 +334,54 @@ fn visit_motion_covers(
             .is_some_and(|stem| {
                 stem.len() == 64 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
-            && path.extension().is_some_and(|ext| ext == "mp4")
+            && path.extension().is_some_and(|ext| ext == extension)
         {
             visit(path, size)?;
         }
         Ok(())
     })
+}
+
+fn visit_motion_covers(
+    directory: &Path,
+    cancel: &Cancellation,
+    visit: impl FnMut(&Path, u64) -> io::Result<()>,
+) -> Result<(), AppError> {
+    visit_hashed_files(directory, "mp4", cancel, visit)
+}
+
+fn visit_remote_covers(
+    directory: &Path,
+    cancel: &Cancellation,
+    visit: impl FnMut(&Path, u64) -> io::Result<()>,
+) -> Result<(), AppError> {
+    visit_hashed_files(directory, "bin", cancel, visit)
+}
+
+pub(super) fn trim_remote_covers(
+    directory: &Path,
+    max_bytes: u64,
+    max_entries: usize,
+    cancel: &Cancellation,
+) -> Result<(), AppError> {
+    let mut files = Vec::new();
+    visit_remote_covers(directory, cancel, |path, size| {
+        files.push((path.metadata()?.modified()?, path.to_path_buf(), size));
+        Ok(())
+    })?;
+    files.sort_unstable_by(|left, right| right.cmp(left));
+    let mut remaining = max_bytes;
+    for (index, (_, path, size)) in files.into_iter().enumerate() {
+        cancel.check()?;
+        if index < max_entries
+            && let Some(bytes) = remaining.checked_sub(size)
+        {
+            remaining = bytes;
+        } else {
+            remove_file(&path).map_err(|error| failed(&path, error))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn trim_motion_covers(
@@ -466,6 +536,66 @@ mod tests {
         let lyric_guard = cache_clear_write_guard(&cache_writes, ClearCache::Lyrics)
             .expect("lyric cache clear must retain its epoch guard");
         assert_eq!(*lyric_guard, 8);
+    }
+
+    #[test]
+    fn remote_cover_trim_and_clear_preserve_files_outside_the_cache_naming_scheme() {
+        let root =
+            std::env::temp_dir().join(format!("sumi-remote-cover-cache-{}", rand::random::<u64>()));
+        let dir = root.join(REMOTE_COVER_DIRECTORY);
+        fs::create_dir_all(&dir).unwrap();
+        let oldest = dir.join(format!("{:064x}.bin", 1));
+        let middle = dir.join(format!("{:064x}.bin", 2));
+        let newest = dir.join(format!("{:064x}.bin", 3));
+        let unrelated = dir.join("personal.bin");
+        let now = std::time::SystemTime::now();
+        for (offset, path) in [(30u64, &oldest), (20, &middle), (10, &newest)] {
+            let file = fs::File::create(path).unwrap();
+            file.set_len(600 * 1024).unwrap();
+            let _ = file.set_modified(now - std::time::Duration::from_secs(offset));
+        }
+        fs::write(&unrelated, b"keep").unwrap();
+        let cancel = Cancellation::default();
+        assert_eq!(
+            measure_usage(root.clone(), &cancel)
+                .unwrap()
+                .remote_cover_bytes,
+            1800 * 1024
+        );
+        // Entry limit trims oldest first even when bytes fit.
+        trim_remote_covers(&dir, 10 * 1024 * 1024, 2, &cancel).unwrap();
+        assert!(!oldest.exists());
+        assert!(middle.exists() && newest.exists());
+        assert_eq!(
+            measure_usage(root.clone(), &cancel)
+                .unwrap()
+                .remote_cover_bytes,
+            1200 * 1024
+        );
+        // Byte budget trims down to newest entry.
+        trim_remote_covers(&dir, 700 * 1024, 10, &cancel).unwrap();
+        assert!(!middle.exists());
+        assert!(newest.exists());
+        clear_managed_cache(&root, ClearCache::RemoteCovers, &cancel, remove_file).unwrap();
+        assert_eq!(
+            measure_usage(root.clone(), &cancel)
+                .unwrap()
+                .remote_cover_bytes,
+            0
+        );
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_cover_clear_takes_shared_write_guard_without_advancing_lyric_epoch() {
+        let cache_writes = parking_lot::RwLock::new(7);
+
+        let cover_guard = cache_clear_write_guard(&cache_writes, ClearCache::RemoteCovers)
+            .expect("remote cover cache clear must serialize with cache writers");
+        assert_eq!(*cover_guard, 7);
+        assert!(cache_writes.try_read().is_none());
+        drop(cover_guard);
     }
 
     #[test]

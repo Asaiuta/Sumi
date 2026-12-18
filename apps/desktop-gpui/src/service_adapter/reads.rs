@@ -297,7 +297,7 @@ impl ReadService {
         let _ = self.0.lyrics_wake.try_send(());
     }
     pub fn tags_changed(&self) {
-        self.0.covers.invalidate();
+        self.0.covers.invalidate_local();
         self.metadata_changed(true);
     }
     pub fn lyric_resolution_changed(
@@ -594,7 +594,7 @@ impl ReadService {
         });
         if new_snapshot || status_changed {
             if new_snapshot {
-                self.0.covers.invalidate();
+                self.0.covers.invalidate_local();
             }
             self.0.updates.publish(CATALOG);
         }

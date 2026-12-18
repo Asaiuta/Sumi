@@ -252,13 +252,32 @@ impl AssetService {
         self.cover_for(CoverSource::LibraryTrack(track_key))
     }
 
-    /// Fetches a public remote image under the application's artwork limits.
+    /// Fetches a public remote image under the application's artwork limits,
+    /// reusing the bounded on-disk remote cover cache when present.
     pub fn remote_cover(&self, url: String) -> Result<Ticket<Option<CoverArt>>, AppError> {
         let state = self.0.state()?;
         let cancellation = state.online.jobs.cancellation();
         let client = state.network.clients.load_full().artwork.clone();
+        let cache_dir = state
+            .runtime_paths
+            .cache_dir
+            .join(super::cache::REMOTE_COVER_DIRECTORY);
+        let epoch = state
+            .online
+            .cover_cache_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let write_state = state.clone();
         state.online.jobs.spawn(async move {
-            remote::fetch(&client, &url, remote::MAX_ARTWORK_BYTES, &cancellation).await
+            remote::fetch_cached(
+                &client,
+                &url,
+                remote::MAX_ARTWORK_BYTES,
+                &cache_dir,
+                write_state,
+                epoch,
+                &cancellation,
+            )
+            .await
         })
     }
 

@@ -151,6 +151,8 @@ pub struct ResolvedNcmTrackLyrics {
     pub lyrics: Vec<LyricLine>,
     #[serde(skip)]
     pub source_format: Option<OnlineLyricFormat>,
+    #[serde(skip)]
+    pub instrumental: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

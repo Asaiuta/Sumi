@@ -15,10 +15,30 @@ use std::sync::{
 
 pub(crate) type IndexRestriction = Arc<dyn Fn(&AtomicBool) -> Option<Vec<usize>> + Send + Sync>;
 
+#[derive(Clone, Default)]
+struct SearchPage {
+    text: String,
+    rows: Vec<SearchRow>,
+}
+
+#[derive(Clone)]
+struct SearchRow {
+    index: usize,
+    start: usize,
+    end: usize,
+    values: Values,
+}
+
+impl SearchPage {
+    fn text_of(&self, row: &SearchRow) -> &str {
+        &self.text[row.start..row.end]
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct SearchIndex {
     // Appending a provider page shares earlier normalized text with an in-flight filter.
-    pages: Vec<Arc<Vec<(usize, String, Values)>>>,
+    pages: Vec<Arc<SearchPage>>,
     all_words: bool,
     order: Option<Arc<Vec<usize>>>,
     album_discs: Option<Arc<std::collections::HashMap<usize, u32>>>,
@@ -28,30 +48,50 @@ impl SearchIndex {
     pub fn build<S: AsRef<str>, const FIELD_COUNT: usize>(
         rows: impl Iterator<Item = (usize, [S; FIELD_COUNT])>,
     ) -> Self {
+        let mut text = String::new();
+        let mut entries = Vec::new();
+        for (index, fields) in rows {
+            let start = text.len();
+            let refs = fields.each_ref().map(AsRef::as_ref);
+            for (field_idx, value) in refs.iter().enumerate() {
+                // Keep fields 0..3 at fixed `\0` slots for Key::new sorting; skip
+                // duplicate trailing search-only fields (e.g. file_name == label).
+                if field_idx >= 3 && (value.is_empty() || refs[..field_idx].contains(value)) {
+                    continue;
+                }
+                if field_idx > 0 {
+                    text.push('\0');
+                }
+                for ch in value.chars() {
+                    for lower in ch.to_lowercase() {
+                        text.push(lower);
+                    }
+                }
+            }
+            let end = text.len();
+            entries.push(SearchRow {
+                index,
+                start,
+                end,
+                values: Values::default(),
+            });
+        }
+        text.shrink_to_fit();
+        entries.shrink_to_fit();
         Self {
             all_words: false,
             order: None,
             album_discs: None,
-            pages: vec![Arc::new(
-                rows.map(|(index, fields)| {
-                    (
-                        index,
-                        fields
-                            .each_ref()
-                            .map(AsRef::as_ref)
-                            .join("\0")
-                            .to_lowercase(),
-                        Values::default(),
-                    )
-                })
-                .collect(),
-            )],
+            pages: vec![Arc::new(SearchPage {
+                text,
+                rows: entries,
+            })],
         }
     }
     pub fn with_values(mut self, mut values: impl FnMut(usize) -> Values) -> Self {
         for page in &mut self.pages {
-            for (index, _, value) in Arc::make_mut(page) {
-                *value = values(*index);
+            for row in &mut Arc::make_mut(page).rows {
+                row.values = values(row.index);
             }
         }
         self
@@ -86,11 +126,11 @@ impl SearchIndex {
         }
         let mut by_index = std::collections::HashMap::new();
         for page in &self.pages {
-            for (index, text, values) in page.iter() {
+            for row in &page.rows {
                 if is_cancelled(cancelled) {
                     return None;
                 }
-                by_index.insert(*index, (text, values));
+                by_index.insert(row.index, (page.text_of(row), &row.values));
             }
         }
         let mut keyed = Vec::with_capacity(base.len());
@@ -98,7 +138,7 @@ impl SearchIndex {
             if is_cancelled(cancelled) {
                 return None;
             }
-            if let Some((text, values)) = by_index.get(&index) {
+            if let Some(&(text, values)) = by_index.get(&index) {
                 keyed.push((index, Key::new(text, values, sort.field), &values.identity));
             }
         }
@@ -167,14 +207,18 @@ impl SearchIndex {
                 .pages
                 .into_iter()
                 .map(|page| {
-                    Arc::new(
-                        Arc::unwrap_or_clone(page)
-                            .into_iter()
-                            .filter_map(|(old, text, values)| {
-                                index(old).map(|new| (new, text, values))
+                    let mut owned = Arc::unwrap_or_clone(page);
+                    owned.rows = owned
+                        .rows
+                        .into_iter()
+                        .filter_map(|mut row| {
+                            index(row.index).map(|new| {
+                                row.index = new;
+                                row
                             })
-                            .collect(),
-                    )
+                        })
+                        .collect();
+                    Arc::new(owned)
                 })
                 .collect(),
         }
@@ -194,12 +238,12 @@ impl SearchIndex {
         let wanted: std::collections::HashSet<_> = indices.iter().copied().collect();
         let mut discs = std::collections::HashMap::with_capacity(indices.len());
         for page in &self.pages {
-            for (index, _, values) in page.iter() {
+            for row in &page.rows {
                 if is_cancelled(cancelled) {
                     return None;
                 }
-                if wanted.contains(index) {
-                    discs.insert(*index, values.disc.unwrap_or(1).max(1));
+                if wanted.contains(&row.index) {
+                    discs.insert(row.index, row.values.disc.unwrap_or(1).max(1));
                 }
             }
         }
@@ -244,17 +288,18 @@ impl SearchIndex {
             return None;
         }
         for page in &self.pages {
-            for (index, text, _) in page.iter() {
+            for row in &page.rows {
                 if is_cancelled(cancelled) {
                     return None;
                 }
+                let text = page.text_of(row);
                 let matches = if self.all_words {
                     query.split_whitespace().all(|word| text.contains(word))
                 } else {
                     query.is_empty() || text.contains(query)
                 };
                 if matches {
-                    visit(*index);
+                    visit(row.index);
                 }
             }
         }
@@ -598,11 +643,11 @@ mod tests {
                 .enumerate()
                 .map(|(i, title)| (i, [title.as_str(), "ARTIST", "ALBUM"])),
         );
-        let storage = index.pages[0].as_ptr();
+        let storage = index.pages[0].text.as_ptr();
         for _ in 0..50 {
             assert_eq!(index.matching("song 09999"), [9999]);
             assert_eq!(index.matching("artist").len(), 10_000);
-            assert_eq!(index.pages[0].as_ptr(), storage);
+            assert_eq!(index.pages[0].text.as_ptr(), storage);
         }
     }
     #[test]

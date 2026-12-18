@@ -229,6 +229,7 @@ pub(super) async fn resolve_ncm_track_lyrics(
                 song_id: request.song_id,
                 lyrics: parsed.lines,
                 source_format: parsed.format,
+                instrumental: parsed.instrumental,
             })
         }
         Err(err) => {
@@ -303,6 +304,7 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
                 song_id,
                 lyrics: parsed.lines,
                 source_format: parsed.format,
+                instrumental: parsed.instrumental,
             }))
         }
         Err(err) => {

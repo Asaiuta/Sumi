@@ -134,6 +134,8 @@ struct Desktop {
     _lyric_exclusion: Subscription,
     _lyric_resolution: Subscription,
     _lyric_processing: Subscription,
+    covers: Arc<cover_cache::CoverCache>,
+    hidden_cover_trim: Option<Task<()>>,
     _covers: Task<()>,
     focus: FocusHandle,
     _bounds: Subscription,
@@ -279,6 +281,7 @@ impl Desktop {
                 cx.refresh_windows();
             }
         });
+        let cover_cache = client.covers.clone();
         let covers = client.covers.observe(window, cx);
         let errors = cx.global::<window_state::WindowState>().errors();
         let placement_errors = cx.spawn(async move |this, cx| {
@@ -308,7 +311,23 @@ impl Desktop {
             _lyric_exclusion: lyric_exclusion,
             _lyric_resolution: lyric_resolution,
             _lyric_processing: lyric_processing,
-            _visibility: visibility::observe(window, cx, |_, _, cx| cx.notify()),
+            _visibility: visibility::observe(window, cx, |this, visible, cx| {
+                if visible {
+                    this.hidden_cover_trim = None;
+                } else {
+                    this.covers.trim_unused();
+                    this.hidden_cover_trim = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(30))
+                            .await;
+                        let _ = this.update(cx, |this, _| {
+                            this.hidden_cover_trim = None;
+                            this.covers.release_all_while_hidden();
+                        });
+                    }));
+                }
+                cx.notify();
+            }),
             _appearance: appearance,
             _wallpaper: wallpaper_subscription,
             _external_preferences: vec![
@@ -326,6 +345,8 @@ impl Desktop {
                     cx.notify();
                 }),
             ],
+            covers: cover_cache,
+            hidden_cover_trim: None,
             _covers: covers,
             focus: cx.focus_handle(),
             _bounds: cx.observe_window_bounds(window, |_, window, cx| {

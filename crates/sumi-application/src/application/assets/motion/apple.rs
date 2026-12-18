@@ -201,7 +201,7 @@ pub(super) async fn cached(file: &Path) -> Option<Arc<[u8]>> {
     (bytes.len() as u64 == size && bytes.get(4..8) == Some(b"ftyp")).then(|| bytes.into())
 }
 
-async fn save(
+pub(super) async fn save(
     file: &Path,
     bytes: &[u8],
     state: Arc<AppState>,

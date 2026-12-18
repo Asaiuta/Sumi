@@ -246,6 +246,8 @@ pub(crate) fn create_state(
         online: OnlineDomainState {
             stream_qualities: Default::default(),
             motion_cache_epoch: AtomicU64::new(0),
+            cover_cache_epoch: AtomicU64::new(0),
+            remote_cover_writes: AtomicU64::new(0),
             daily: Default::default(),
             account_revision: std::sync::atomic::AtomicU64::new(0),
             account_renewal: Default::default(),

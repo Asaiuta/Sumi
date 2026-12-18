@@ -1,7 +1,7 @@
 use super::Scene;
 use crate::preferences::FluidRenderer;
 use gpui_kit::{RenderImage, rgb};
-use image::{Rgb, RgbImage, Rgba, RgbaImage, imageops};
+use image::{Rgb, RgbImage, RgbaImage, imageops};
 use std::sync::Arc;
 
 const TEXTURE_EDGE: u32 = 24;
@@ -30,30 +30,82 @@ impl Texture {
         let (sine, cosine) = (phase * 0.16).sin_cos();
         let sample = |x, y| bilinear(texture, x, y);
         let pigments = ISOLATION_CENTERS.map(|(x, y)| sample(x + 0.5, y + 0.5));
-        let pixels = RgbaImage::from_fn(width, height, |x, y| {
-            let x = x as f32 / width as f32 - 0.5;
-            let y = y as f32 / height as f32 - 0.5;
-            let color = match scene.options.renderer {
-                FluidRenderer::Mesh => {
-                    let stretch = 1. - 0.16 * bass;
-                    let u = x * stretch + 0.2 * (y * 4. + sine * 2.).sin() + 0.13 * sine;
-                    let v = y * stretch + 0.2 * (x * 4. + cosine * 2.).cos() + 0.13 * cosine;
-                    sample(u * 0.78 + 0.5, v * 0.78 + 0.5).map(|c| c * (1. + bass * 0.28))
+        let inv_w = 1. / width as f32;
+        let inv_h = 1. / height as f32;
+        let xs: Vec<f32> = (0..width).map(|x| x as f32 * inv_w - 0.5).collect();
+        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+        match scene.options.renderer {
+            FluidRenderer::Mesh => {
+                let stretch = 1. - 0.16 * bass;
+                let brightness = (1. + bass * 0.28) * 0.47;
+                let x_terms: Vec<(f32, f32)> = xs
+                    .iter()
+                    .map(|&x| {
+                        (
+                            x * stretch + 0.13 * sine,
+                            0.2 * (x * 4. + cosine * 2.).cos(),
+                        )
+                    })
+                    .collect();
+                for y_idx in 0..height as usize {
+                    let y = y_idx as f32 * inv_h - 0.5;
+                    let y_wave = 0.2 * (y * 4. + sine * 2.).sin();
+                    let v_base = y * stretch + 0.13 * cosine;
+                    let row =
+                        &mut pixels[y_idx * width as usize * 4..(y_idx + 1) * width as usize * 4];
+                    for (x_idx, &(u_base, x_wave)) in x_terms.iter().enumerate() {
+                        let color = sample(
+                            (u_base + y_wave) * 0.78 + 0.5,
+                            (v_base + x_wave) * 0.78 + 0.5,
+                        );
+                        write_bgra(
+                            &mut row[x_idx * 4..x_idx * 4 + 4],
+                            color.map(|c| c * brightness),
+                        );
+                    }
                 }
-                FluidRenderer::Isolation => isolation_color(x, y, sine, cosine, pigments),
-                FluidRenderer::RotatingTexture => {
-                    let u = x * cosine - y * sine;
-                    let v = x * sine + y * cosine;
-                    let a = sample(0.5 + u * 0.67, 0.5 + v * 0.67);
-                    let b = sample(0.5 + v * 0.70, 0.5 - u * 0.70);
-                    std::array::from_fn(|index| a[index] * 0.68 + b[index] * 0.32)
+            }
+            FluidRenderer::Isolation => {
+                for y_idx in 0..height as usize {
+                    let y = y_idx as f32 * inv_h - 0.5;
+                    let row =
+                        &mut pixels[y_idx * width as usize * 4..(y_idx + 1) * width as usize * 4];
+                    for (x_idx, &x) in xs.iter().enumerate() {
+                        let color = isolation_color(x, y, sine, cosine, pigments);
+                        write_bgra(&mut row[x_idx * 4..x_idx * 4 + 4], color.map(|c| c * 0.47));
+                    }
                 }
-            };
-            let [r, g, b] = color.map(|channel| (channel * 0.47).clamp(0., 255.) as u8);
-            Rgba([r, g, b, 255])
-        });
-        crate::image_decode::render_image(pixels)
+            }
+            FluidRenderer::RotatingTexture => {
+                for y_idx in 0..height as usize {
+                    let y = y_idx as f32 * inv_h - 0.5;
+                    let y_sine = y * sine;
+                    let y_cosine = y * cosine;
+                    let row =
+                        &mut pixels[y_idx * width as usize * 4..(y_idx + 1) * width as usize * 4];
+                    for (x_idx, &x) in xs.iter().enumerate() {
+                        let u = x * cosine - y_sine;
+                        let v = x * sine + y_cosine;
+                        let a = sample(0.5 + u * 0.67, 0.5 + v * 0.67);
+                        let b = sample(0.5 + v * 0.70, 0.5 - u * 0.70);
+                        let color =
+                            std::array::from_fn(|index| (a[index] * 0.68 + b[index] * 0.32) * 0.47);
+                        write_bgra(&mut row[x_idx * 4..x_idx * 4 + 4], color);
+                    }
+                }
+            }
+        }
+        let image = RgbaImage::from_raw(width, height, pixels).expect("fluid pixel buffer");
+        Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
     }
+}
+
+#[inline]
+fn write_bgra(dst: &mut [u8], rgb: [f32; 3]) {
+    dst[0] = rgb[2].clamp(0., 255.) as u8;
+    dst[1] = rgb[1].clamp(0., 255.) as u8;
+    dst[2] = rgb[0].clamp(0., 255.) as u8;
+    dst[3] = 255;
 }
 
 fn isolation_color(x: f32, y: f32, sine: f32, cosine: f32, pigments: [[f32; 3]; 4]) -> [f32; 3] {
@@ -132,6 +184,7 @@ fn bilinear(texture: &RgbImage, u: f32, v: f32) -> [f32; 3] {
 mod tests {
     use super::*;
     use gpui_kit::{px, size};
+    use image::Rgba;
 
     #[test]
     fn fluid_modes_move_and_scale_while_only_mesh_responds_to_bass() {
