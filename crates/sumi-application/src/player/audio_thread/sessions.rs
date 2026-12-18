@@ -34,6 +34,7 @@ struct PendingSessionInstall {
     generation: u64,
     preload_generation: u64,
     metadata: crate::decoder::TrackMetadata,
+    cached_loudness: Option<CachedLoudness>,
     session: PersistentStreamingSession,
 }
 
@@ -51,6 +52,7 @@ pub(super) struct StreamingSessions {
     autoplay_pending: bool,
     ready_generation: u64,
     settings_revision: u64,
+    applied_loudness_revision: u64,
 }
 
 impl StreamingSessions {
@@ -74,23 +76,35 @@ impl StreamingSessions {
             autoplay_pending: false,
             ready_generation: 0,
             settings_revision: 0,
+            applied_loudness_revision: 0,
         }
     }
 
     pub(super) fn needs_polling(&self) -> bool {
+        let active_loudness_pending = self.active.as_ref().is_some_and(|session| {
+            let revision = session.rt.measured_loudness_revision();
+            revision != self.applied_loudness_revision
+                || (self.applied_loudness_revision == 0
+                    && matches!(
+                        session.rt.producer().decode_state,
+                        crate::player::streaming::rt_view::StreamingDecodeState::Loading
+                            | crate::player::streaming::rt_view::StreamingDecodeState::Ready
+                    ))
+        });
         self.deferred_active.is_some()
             || self.deferred_pending.is_some()
             || self.has_pending_clear()
+            || active_loudness_pending
             || (self.active.is_some()
                 && (self.shared_state.state.load() == PlayerState::Playing
                     || self.shared_state.loading.is_loading.load(Ordering::Acquire)
                     || self.autoplay_pending))
     }
 
-    pub(super) fn reconcile_callback(&mut self) {
-        self.sync_pending_swap();
+    pub(super) fn reconcile_callback(&mut self, target_lufs: f64) {
+        self.sync_pending_swap(target_lufs);
         self.shared_state.publish_gapless_owner_receipt();
-        self.drain_abandoned_pending_streaming();
+        self.drain_abandoned_pending_streaming(target_lufs);
     }
 
     pub(super) fn handle_command(
@@ -118,7 +132,7 @@ impl StreamingSessions {
                     cached_loudness,
                     session: *session,
                 };
-                if self.clear_pending_streaming(true) {
+                if self.clear_pending_streaming(true, target_lufs) {
                     self.install_streaming_session(install, target_lufs);
                 } else {
                     self.defer_streaming_install(install);
@@ -129,25 +143,30 @@ impl StreamingSessions {
                 generation,
                 preload_generation,
                 metadata,
+                cached_loudness,
                 session,
             } => {
                 self.discard_deferred_pending_install();
-                self.install_pending_streaming_session(PendingSessionInstall {
-                    generation,
-                    preload_generation,
-                    metadata,
-                    session: *session,
-                });
-                self.drain_abandoned_pending_streaming();
+                self.install_pending_streaming_session(
+                    PendingSessionInstall {
+                        generation,
+                        preload_generation,
+                        metadata,
+                        cached_loudness,
+                        session: *session,
+                    },
+                    target_lufs,
+                );
+                self.drain_abandoned_pending_streaming(target_lufs);
                 SessionCommand::Handled
             }
             AudioCommand::CancelPendingWindowedSession => {
                 self.discard_deferred_pending_install();
-                self.clear_pending_streaming(true);
+                self.clear_pending_streaming(true, target_lufs);
                 SessionCommand::Handled
             }
             AudioCommand::SetAbLoopRegion(command) => {
-                self.sync_pending_swap();
+                self.sync_pending_swap(target_lufs);
                 let shared = Arc::clone(&self.shared_state);
                 if let Some(_publication) = shared.lock_load_publication(command.load_generation)
                     && let Some(session) = self.active.as_ref()
@@ -185,14 +204,14 @@ impl StreamingSessions {
         }
     }
 
-    pub(super) fn retire_for_new_load(&mut self) {
+    pub(super) fn retire_for_new_load(&mut self, target_lufs: f64) {
         // Stop keeps the loaded track seekable; StopForLoad must retire it even
         // when the replacement uses a full buffer and never installs a session.
-        self.clear_streaming_sessions(true);
+        self.clear_streaming_sessions(true, target_lufs);
     }
 
     pub(super) fn shutdown_after_output_stopped(&mut self, target_lufs: f64) {
-        self.clear_streaming_sessions(false);
+        self.clear_streaming_sessions(false, target_lufs);
         while self.has_pending_clear() {
             self.shared_state
                 .drain_retired_audio_resources_after_quiescence();
@@ -248,12 +267,15 @@ impl StreamingSessions {
                 identity.metadata = active.metadata.clone();
                 identity.cached_loudness = cached_loudness.clone();
             }
+            let live_loudness = active.rt.measured_loudness();
+            self.applied_loudness_revision = live_loudness.map_or(0, |measured| measured.revision);
             crate::player::track_loudness::apply_loaded_track_loudness(
                 &self.shared_state,
                 &self.loudness_state,
                 crate::player::track_loudness::LoadedTrackLoudness {
                     metadata: &active.metadata,
                     cached_loudness: cached_loudness.as_ref(),
+                    live_loudness,
                     sample_rate: active.output_sample_rate,
                     target_lufs,
                     replaygain_reference_lufs: self.replaygain_reference_lufs,
@@ -288,16 +310,22 @@ impl StreamingSessions {
         }
     }
 
-    fn install_pending_streaming_session(&mut self, install: PendingSessionInstall) {
+    fn install_pending_streaming_session(
+        &mut self,
+        install: PendingSessionInstall,
+        target_lufs: f64,
+    ) {
         let PendingSessionInstall {
             generation,
             preload_generation,
             metadata,
+            cached_loudness,
             session,
         } = install;
         let shared = Arc::clone(&self.shared_state);
         let mut incoming = Some(session);
         let mut incoming_metadata = Some(metadata);
+        let mut incoming_cached_loudness = Some(cached_loudness);
         let Some(_publication) = shared.lock_preload_owner_install(preload_generation) else {
             self.retire_streaming_session(incoming.take().expect("pending session"));
             return;
@@ -327,6 +355,7 @@ impl StreamingSessions {
                     .pending
                     .replace(incoming.take().expect("pending session"));
                 *shared.pending_metadata.write() = incoming_metadata.take();
+                *shared.pending_cached_loudness.write() = incoming_cached_loudness.take().flatten();
                 let pending = self
                     .pending
                     .as_ref()
@@ -340,6 +369,9 @@ impl StreamingSessions {
                 metadata: incoming_metadata
                     .take()
                     .expect("unpublished metadata remains owned"),
+                cached_loudness: incoming_cached_loudness
+                    .take()
+                    .expect("unpublished cached loudness remains owned"),
                 session: incoming.take().expect("unpublished session remains owned"),
             });
             return;
@@ -349,7 +381,7 @@ impl StreamingSessions {
                 "windowed gapless: owner install could not publish preload token {}",
                 preload_generation
             );
-            self.clear_pending_streaming(false);
+            self.clear_pending_streaming(false, target_lufs);
             return;
         }
         self.retry_pending_clear = None;
@@ -362,9 +394,9 @@ impl StreamingSessions {
         );
     }
 
-    fn clear_pending_streaming(&mut self, retire_if_unswapped: bool) -> bool {
+    fn clear_pending_streaming(&mut self, retire_if_unswapped: bool, target_lufs: f64) -> bool {
         if self.shared_state.pending_streaming_swap_requested() {
-            self.sync_pending_swap();
+            self.sync_pending_swap(target_lufs);
             if self.pending.is_none() {
                 self.retry_pending_clear = None;
                 return true;
@@ -374,7 +406,7 @@ impl StreamingSessions {
         let shared = Arc::clone(&self.shared_state);
         if shared.preload.windowed_pending_rt.load().is_none() {
             if retire_if_unswapped && self.pending.is_some() {
-                self.sync_pending_swap();
+                self.sync_pending_swap(target_lufs);
                 if self.pending.is_some() {
                     self.retry_pending_clear = Some(true);
                     return false;
@@ -403,7 +435,7 @@ impl StreamingSessions {
 
     /// Consume the callback's end-of-queue abandon signal and retire any
     /// staged windowed preload session (ledger hygiene: no dead pending window).
-    fn drain_abandoned_pending_streaming(&mut self) {
+    fn drain_abandoned_pending_streaming(&mut self, target_lufs: f64) {
         let generation = self.shared_state.pending_preload_abandon_generation();
         if generation == 0 {
             return;
@@ -448,7 +480,7 @@ impl StreamingSessions {
             return;
         };
         if !shared.withdraw_staged_preload() {
-            self.sync_pending_swap();
+            self.sync_pending_swap(target_lufs);
             shared.clear_pending_preload_abandon(generation);
             return;
         }
@@ -459,13 +491,13 @@ impl StreamingSessions {
                 identity.queue_entry_id,
             );
         }
-        self.clear_pending_streaming(false);
+        self.clear_pending_streaming(false, target_lufs);
         shared.clear_pending_preload_abandon(generation);
     }
 
     /// Adopt the callback's active RT before seeking, maintaining, or retiring
     /// the owning session. The displaced producer is always retired off-RT.
-    fn sync_pending_swap(&mut self) {
+    fn sync_pending_swap(&mut self, target_lufs: f64) {
         if !self.shared_state.take_pending_streaming_swap_request() {
             return;
         }
@@ -506,6 +538,27 @@ impl StreamingSessions {
         if let Some(session) = self.active.as_ref() {
             session
                 .reown_window(crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow);
+            let pending_metadata = self
+                .shared_state
+                .pending_metadata
+                .read()
+                .clone()
+                .unwrap_or_else(|| session.metadata.clone());
+            let pending_cached_loudness = self.shared_state.pending_cached_loudness.read().clone();
+            let live_loudness = session.rt.measured_loudness();
+            self.applied_loudness_revision = live_loudness.map_or(0, |measured| measured.revision);
+            crate::player::track_loudness::apply_loaded_track_loudness(
+                &self.shared_state,
+                &self.loudness_state,
+                crate::player::track_loudness::LoadedTrackLoudness {
+                    metadata: &pending_metadata,
+                    cached_loudness: pending_cached_loudness.as_ref(),
+                    live_loudness,
+                    sample_rate: session.output_sample_rate,
+                    target_lufs,
+                    replaygain_reference_lufs: self.replaygain_reference_lufs,
+                },
+            );
             if let Some(identity) = session.rt.pending_preload_identity() {
                 let _ = self
                     .shared_state
@@ -514,7 +567,11 @@ impl StreamingSessions {
         }
     }
 
-    pub(super) fn maintain(&mut self, dispatch_paused_seek: impl FnOnce(u64)) -> bool {
+    pub(super) fn maintain(
+        &mut self,
+        target_lufs: f64,
+        dispatch_paused_seek: impl FnOnce(u64),
+    ) -> bool {
         #[cfg(not(windows))]
         let _ = dispatch_paused_seek;
         let Some(session) = self.active.as_ref() else {
@@ -538,17 +595,53 @@ impl StreamingSessions {
             // and the paused output's cursor application.
             dispatch_paused_seek(request.target_frame);
         }
+        let failed = session.rt.producer().decode_state
+            == crate::player::streaming::rt_view::StreamingDecodeState::Failed;
         let start_playback = apply_streaming_session_state(
             &self.shared_state,
             session,
             &mut self.ready_generation,
             &mut self.autoplay_pending,
         );
+        if failed {
+            drop(_commit);
+            self.shared_state
+                .streaming
+                .windowed_streaming_enabled
+                .store(false, Ordering::Release);
+            if !self.clear_active_streaming_session() {
+                self.retry_active_clear = true;
+            }
+            return false;
+        }
         if self.ready_generation == generation {
             self.shared_state
                 .settings_runtime
                 .next_track_applied
                 .fetch_max(self.settings_revision, Ordering::AcqRel);
+        }
+        if session.rt.measured_loudness_revision() != self.applied_loudness_revision
+            && let Some(live_loudness) = session.rt.measured_loudness()
+            && live_loudness.revision != self.applied_loudness_revision
+        {
+            self.applied_loudness_revision = live_loudness.revision;
+            let (metadata, cached_loudness) =
+                crate::player::track_loudness::current_track_loudness_inputs(
+                    &self.shared_state,
+                    Some(&session.metadata),
+                );
+            crate::player::track_loudness::apply_loaded_track_loudness(
+                &self.shared_state,
+                &self.loudness_state,
+                crate::player::track_loudness::LoadedTrackLoudness {
+                    metadata: &metadata,
+                    cached_loudness: cached_loudness.as_ref(),
+                    live_loudness: Some(live_loudness),
+                    sample_rate: session.output_sample_rate,
+                    target_lufs,
+                    replaygain_reference_lufs: self.replaygain_reference_lufs,
+                },
+            );
         }
         start_playback
     }
@@ -563,15 +656,16 @@ impl StreamingSessions {
             return false;
         }
         self.retry_active_clear = false;
+        self.applied_loudness_revision = 0;
         if let Some(session) = previous {
             self.retire_streaming_session(session);
         }
         true
     }
 
-    fn clear_streaming_sessions(&mut self, retire_pending_if_unswapped: bool) {
-        self.sync_pending_swap();
-        self.drain_abandoned_pending_streaming();
+    fn clear_streaming_sessions(&mut self, retire_pending_if_unswapped: bool, target_lufs: f64) {
+        self.sync_pending_swap(target_lufs);
+        self.drain_abandoned_pending_streaming(target_lufs);
         self.discard_deferred_streaming_install();
         self.discard_deferred_pending_install();
         self.shared_state
@@ -582,11 +676,12 @@ impl StreamingSessions {
         if !self.clear_active_streaming_session() {
             self.retry_active_clear = true;
         }
-        if !self.clear_pending_streaming(retire_pending_if_unswapped) {
+        if !self.clear_pending_streaming(retire_pending_if_unswapped, target_lufs) {
             self.retry_pending_clear = Some(retire_pending_if_unswapped);
         }
         self.autoplay_pending = false;
         self.ready_generation = 0;
+        self.applied_loudness_revision = 0;
     }
 
     fn defer_streaming_install(&mut self, install: ActiveSessionInstall) {
@@ -616,18 +711,18 @@ impl StreamingSessions {
     /// failed admission returns to the command loop without waiting or retaining
     /// a publication lock.
     pub(super) fn retry_publications(&mut self, target_lufs: f64) {
-        self.sync_pending_swap();
-        self.drain_abandoned_pending_streaming();
+        self.sync_pending_swap(target_lufs);
+        self.drain_abandoned_pending_streaming(target_lufs);
 
         if let Some(retire_if_unswapped) = self.retry_pending_clear {
-            let _ = self.clear_pending_streaming(retire_if_unswapped);
+            let _ = self.clear_pending_streaming(retire_if_unswapped, target_lufs);
         }
         if self.retry_active_clear {
             let _ = self.clear_active_streaming_session();
         }
 
         if let Some(deferred) = self.deferred_pending.take() {
-            self.install_pending_streaming_session(deferred);
+            self.install_pending_streaming_session(deferred, target_lufs);
         }
 
         if let Some(deferred) = self.deferred_active.take() {
@@ -701,15 +796,23 @@ pub(crate) fn apply_streaming_session_state(
             .loading
             .is_loading
             .store(false, Ordering::Release);
+        let was_active = shared_state.state.load() != PlayerState::Stopped;
         shared_state.state.store(PlayerState::Stopped);
         *autoplay_pending = false;
+        let mut flags = 0;
+        if was_active {
+            flags |= crate::player::state::EVENT_PLAYBACK_STOPPED;
+        }
         if shared_state.loading.load_error.read().is_none() {
             *shared_state.loading.load_error.write() =
                 Some("Audio decoding failed; see the application log".into());
+            flags |= crate::player::state::EVENT_LOAD_ERROR;
+        }
+        if flags != 0 {
             shared_state
                 .events
                 .event_flags
-                .fetch_or(crate::player::state::EVENT_LOAD_ERROR, Ordering::Release);
+                .fetch_or(flags, Ordering::Release);
         }
         return false;
     }

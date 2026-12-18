@@ -1,7 +1,7 @@
 //! Post-output PCM and demand-driven FFT frames for visualization.
 
 use super::state::SharedState;
-use crate::analysis::{SpectrumAnalyzer, SpectrumConfig};
+use crate::analysis::{SpectrumAnalyzer, SpectrumConfig, WindowFunction};
 use arc_swap::ArcSwap;
 use crossbeam::utils::CachePadded;
 use std::{
@@ -17,8 +17,11 @@ use std::{
 
 // Two f32 channels fit in the same payload as the previous mono f64 batch.
 pub const SPECTRUM_BATCH_CAPACITY: usize = 512;
-const WINDOW_SIZE: usize = 2048;
 pub const SPECTRUM_BINS: usize = 256;
+
+const MAX_MULTI_RES_SAMPLE_RATE_HZ: u32 = 384_000;
+const SPECTRUM_HOP_DIVISOR: usize = 8;
+const SINGLE_TIER_FALLBACK_FFT_SIZE: usize = 4096;
 
 const HANDOFF_CAPACITY: usize = 16;
 const DEMAND_MS: u64 = 1_000;
@@ -248,8 +251,8 @@ impl SpectrumBatch {
     }
 }
 
-/// One worker owns both analyzers and submits complete, non-overlapping windows
-/// to the Core. Legacy analysis preserves the existing bin geometry and levels.
+/// One worker owns both analyzers and feeds each continuous PCM batch directly
+/// into Core's multi-resolution overlapping FFT analyzers.
 pub struct SpectrumWindows {
     left: SpectrumAnalyzer,
     right: SpectrumAnalyzer,
@@ -259,6 +262,26 @@ pub struct SpectrumWindows {
     next_batch: Option<(u32, usize, u64, u64)>,
 }
 
+fn spectrum_config(rate: u32) -> SpectrumConfig {
+    let multi_resolution = rate <= MAX_MULTI_RES_SAMPLE_RATE_HZ;
+    SpectrumConfig {
+        fft_size: SINGLE_TIER_FALLBACK_FFT_SIZE,
+        num_bins: SPECTRUM_BINS,
+        hop_divisor: SPECTRUM_HOP_DIVISOR,
+        window: WindowFunction::BlackmanHarris4,
+        multi_resolution,
+        // Display-rate ballistics (attack/release) live in the UI at frame rate
+        // so slower low-frequency tiers still interpolate smoothly without
+        // double-smoothing.
+        attack_ms: None,
+        release_ms: None,
+        peak_hold_ms: None,
+        tilt_db_per_octave: 0.0,
+        db_min: -90.0,
+        db_max: 0.0,
+    }
+}
+
 impl SpectrumWindows {
     pub fn new(rate: u32) -> Result<Self, crate::processor::ProcessError> {
         let [left, right] = Self::analyzers(rate)?;
@@ -266,20 +289,23 @@ impl SpectrumWindows {
             left,
             right,
             rate,
-            left_pcm: Vec::with_capacity(WINDOW_SIZE),
-            right_pcm: Vec::with_capacity(WINDOW_SIZE),
+            left_pcm: Vec::with_capacity(SPECTRUM_BATCH_CAPACITY),
+            right_pcm: Vec::with_capacity(SPECTRUM_BATCH_CAPACITY),
             next_batch: None,
         })
     }
 
     fn analyzers(rate: u32) -> Result<[SpectrumAnalyzer; 2], crate::processor::ProcessError> {
-        let create = || {
-            SpectrumAnalyzer::with_config(SpectrumConfig::legacy(WINDOW_SIZE, SPECTRUM_BINS), rate)
-        };
-        Ok([create()?, create()?])
+        let config = spectrum_config(rate);
+        Ok([
+            SpectrumAnalyzer::with_config(config.clone(), rate)?,
+            SpectrumAnalyzer::with_config(config, rate)?,
+        ])
     }
 
     fn clear_window(&mut self) {
+        self.left.reset();
+        self.right.reset();
         self.left_pcm.clear();
         self.right_pcm.clear();
     }
@@ -289,9 +315,7 @@ impl SpectrumWindows {
             return;
         }
         let rate = batch.sample_rate;
-        if self.next_batch != Some(batch.continuity_key()) {
-            self.clear_window();
-        }
+        let discontinuous = self.next_batch != Some(batch.continuity_key());
         if rate != self.rate {
             match Self::analyzers(rate) {
                 Ok([left, right]) => {
@@ -305,6 +329,8 @@ impl SpectrumWindows {
                     return;
                 }
             }
+        } else if discontinuous {
+            self.clear_window();
         }
         self.next_batch = Some((
             rate,
@@ -314,35 +340,30 @@ impl SpectrumWindows {
         ));
 
         let stereo = batch.channels > 1;
-        let mut offset = 0;
-        while offset < batch.len {
-            let take = (WINDOW_SIZE - self.left_pcm.len()).min(batch.len - offset);
-            let end = offset + take;
-            self.left_pcm
-                .extend(batch.left[offset..end].iter().copied().map(f64::from));
-            if stereo {
-                self.right_pcm
-                    .extend(batch.right[offset..end].iter().copied().map(f64::from));
-            }
-            offset = end;
-            if self.left_pcm.len() == WINDOW_SIZE {
-                if let Some(frame) = self.analyze(stereo) {
-                    shared.streaming.spectrum.frame.store(Arc::new(frame));
-                }
-                self.clear_window();
-            }
+        self.left_pcm.clear();
+        self.left_pcm
+            .extend(batch.left[..batch.len].iter().copied().map(f64::from));
+        let published = self.left.push(&self.left_pcm);
+        if stereo {
+            self.right_pcm.clear();
+            self.right_pcm
+                .extend(batch.right[..batch.len].iter().copied().map(f64::from));
+            let _ = self.right.push(&self.right_pcm);
+        }
+        if published > 0
+            && let Some(frame) = self.snapshot(stereo)
+        {
+            shared.streaming.spectrum.frame.store(Arc::new(frame));
         }
     }
 
-    fn analyze(&mut self, stereo: bool) -> Option<SpectrumFrame> {
-        self.left.push(&self.left_pcm);
+    fn snapshot(&self, stereo: bool) -> Option<SpectrumFrame> {
         let left = self
             .left
             .spectrum()?
             .try_into()
             .expect("fixed spectrum bin count");
         let right = if stereo {
-            self.right.push(&self.right_pcm);
             self.right
                 .spectrum()?
                 .try_into()
@@ -424,10 +445,8 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn spectrum_worker_publishes_aligned_independent_windows_and_mirrors_mono() {
         let shared = Arc::new(SharedState::new());
-        let mut reference = SpectrumAnalyzer::new(WINDOW_SIZE, SPECTRUM_BINS).unwrap();
         shared.request_spectrum();
         let worker = {
             let shared = shared.clone();
@@ -442,12 +461,19 @@ mod tests {
             (96_000, &[1.0, -1.0][..]),
             (96_000, &[1.0][..]),
         ] {
+            let base_window = if rate == 96_000 { 8192 } else { 4096 };
+            let mut reference = SpectrumAnalyzer::with_config(spectrum_config(rate), rate).unwrap();
             let last = shared.streaming.spectrum.frame.load_full();
-            let data: Vec<_> = (0..WINDOW_SIZE)
+            let data: Vec<_> = (0..base_window)
                 .flat_map(|i| gains.iter().map(move |gain| tone(i, rate) * gain))
                 .collect();
-            let expected: Vec<_> = (0..WINDOW_SIZE).map(|i| f64::from(tone(i, rate))).collect();
-            let expected = reference.analyze(&expected, rate).unwrap();
+            let expected_mono: Vec<_> =
+                (0..base_window).map(|i| f64::from(tone(i, rate))).collect();
+            assert!(reference.push(&expected_mono) > 0);
+            let expected = reference.spectrum().unwrap().to_vec();
+            // Advance sequence by 1 to trigger a clean reset between sub-cases
+            // when rate and channel count are unchanged.
+            sequence += 1;
             for chunk in data.chunks(SPECTRUM_BATCH_CAPACITY * gains.len()) {
                 let mut batch = SpectrumBatch::new();
                 batch.pack(chunk, gains.len(), rate, sequence);
@@ -472,7 +498,7 @@ mod tests {
                 if gains[0] == 0.0 {
                     &[0.0; SPECTRUM_BINS]
                 } else {
-                    expected
+                    expected.as_slice()
                 }
             );
             assert_eq!(
@@ -480,7 +506,7 @@ mod tests {
                 if gains.get(1) == Some(&0.0) {
                     &[0.0; SPECTRUM_BINS]
                 } else {
-                    expected
+                    expected.as_slice()
                 }
             );
         }
@@ -503,7 +529,8 @@ mod tests {
         batch.pack(&tone, 2, 48_000, 0);
         windows.push(&batch, &shared);
         let silent = [0.0; SPECTRUM_BATCH_CAPACITY * 2];
-        let frames = WINDOW_SIZE / SPECTRUM_BATCH_CAPACITY;
+        let base_window = 4096;
+        let frames = base_window / SPECTRUM_BATCH_CAPACITY;
         let start = if switch_stream {
             batch.stream += 1;
             1
@@ -523,5 +550,58 @@ mod tests {
             assert_eq!(frame.left, [0.0; SPECTRUM_BINS]);
             assert_eq!(frame.right, [0.0; SPECTRUM_BINS]);
         }
+    }
+
+    #[test]
+    fn multi_resolution_streaming_publishes_overlapping_hops_and_resolves_low_frequencies() {
+        let shared = SharedState::new();
+        let rate = 48_000u32;
+        let mut windows = SpectrumWindows::new(rate).unwrap();
+        let mut batch = SpectrumBatch::new();
+        let mut sequence = 0u64;
+        // Feed 2.0s of a 55 Hz + 95 Hz stereo signal so all 3 multi-res tiers
+        // warm up and publish overlapping hops.
+        let total_frames = (rate as usize) * 2;
+        let mut published_frames = 0usize;
+        let mut last = shared.streaming.spectrum.frame.load_full();
+        let mut pcm = vec![0.0_f32; SPECTRUM_BATCH_CAPACITY * 2];
+        for start in (0..total_frames).step_by(SPECTRUM_BATCH_CAPACITY) {
+            for i in 0..SPECTRUM_BATCH_CAPACITY {
+                let t = (start + i) as f64 / f64::from(rate);
+                let low = (std::f64::consts::TAU * 55.0 * t).sin() as f32 * 0.25;
+                let upper = (std::f64::consts::TAU * 95.0 * t).sin() as f32 * 0.25;
+                pcm[i * 2] = low;
+                pcm[i * 2 + 1] = upper;
+            }
+            batch.pack(&pcm, 2, rate, sequence);
+            sequence += batch.len() as u64;
+            windows.push(&batch, &shared);
+            let current = shared.streaming.spectrum.frame.load_full();
+            if !Arc::ptr_eq(&last, &current) {
+                published_frames += 1;
+                last = current;
+            }
+        }
+        // With hop_divisor=8 (512 samples/hop), after the 4096-sample warmup
+        // we should publish on every subsequent 512-sample batch (>150 frames in 2s).
+        assert!(
+            published_frames > 150,
+            "expected overlapping hop publications, got {published_frames}"
+        );
+        let peak_bin = |bins: &[f32; SPECTRUM_BINS]| -> (usize, f32) {
+            bins.iter()
+                .copied()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("non-empty")
+        };
+        let (left_idx, left_val) = peak_bin(&last.left);
+        let (right_idx, right_val) = peak_bin(&last.right);
+        assert!(left_val > 0.5, "55 Hz peak should be strong: {left_val}");
+        assert!(right_val > 0.5, "95 Hz peak should be strong: {right_val}");
+        assert!(
+            left_idx + 10 < right_idx,
+            "55 Hz (bin {left_idx}) and 95 Hz (bin {right_idx}) must resolve cleanly"
+        );
     }
 }

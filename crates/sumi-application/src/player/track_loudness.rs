@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::state::{CachedLoudness, SharedState};
+use super::streaming::rt_view::MeasuredLoudnessSnapshot;
 use crate::processor::AtomicLoudnessState;
 
 const AUDIO_HEADROOM: f64 = 0.99;
+const LIVE_GAIN_LIMIT_DB: f64 = 20.0;
 
 fn replay_gain_to_target_gain_db(rg_gain_db: f64, target_lufs: f64, reference_lufs: f64) -> f64 {
     rg_gain_db + (target_lufs - reference_lufs)
@@ -41,10 +43,22 @@ fn calc_safe_replay_gain_db(target_gain_db: f64, peak: Option<f64>, preamp_db: f
 pub(super) struct LoadedTrackLoudness<'a> {
     pub metadata: &'a crate::decoder::TrackMetadata,
     pub cached_loudness: Option<&'a CachedLoudness>,
+    pub live_loudness: Option<MeasuredLoudnessSnapshot>,
     pub sample_rate: u32,
     pub target_lufs: f64,
     pub replaygain_reference_lufs: f64,
 }
+
+fn live_loudness_gain_db(
+    live_loudness: Option<MeasuredLoudnessSnapshot>,
+    mode: crate::config::NormalizationMode,
+    target_lufs: f64,
+) -> Option<(f64, f64)> {
+    let lufs = live_loudness?.effective_lufs(mode)?;
+    let gain = (target_lufs - lufs).clamp(-LIVE_GAIN_LIMIT_DB, LIVE_GAIN_LIMIT_DB);
+    gain.is_finite().then_some((gain, lufs))
+}
+
 pub(super) fn apply_loaded_track_loudness(
     shared_state: &Arc<SharedState>,
     loudness_state: &Arc<AtomicLoudnessState>,
@@ -53,6 +67,7 @@ pub(super) fn apply_loaded_track_loudness(
     let LoadedTrackLoudness {
         metadata,
         cached_loudness,
+        live_loudness,
         sample_rate,
         target_lufs,
         replaygain_reference_lufs,
@@ -61,9 +76,26 @@ pub(super) fn apply_loaded_track_loudness(
     shared_state.mark_loudness_started();
     loudness_state.set_smoothing(200.0, sample_rate);
 
+    let mode = loudness_state.get_mode();
     let preamp = loudness_state.preamp_gain_db();
-    match loudness_state.get_mode() {
-        crate::config::NormalizationMode::Track | crate::config::NormalizationMode::Streaming => {}
+    match mode {
+        crate::config::NormalizationMode::Track => {}
+        crate::config::NormalizationMode::Streaming => {
+            if let Some((gain, measured_lufs)) =
+                live_loudness_gain_db(live_loudness, mode, target_lufs)
+            {
+                loudness_state.set_target_gain(gain);
+                log::debug!(
+                    "Live streaming loudness target gain {:.2} dB, preamp {:.2} dB (measured: {:.2} LUFS, target: {:.2} LUFS)",
+                    gain,
+                    preamp,
+                    measured_lufs,
+                    target_lufs
+                );
+                shared_state.mark_loudness_finished();
+                return;
+            }
+        }
         crate::config::NormalizationMode::Album => {
             shared_state.mark_loudness_finished();
             return;
@@ -87,7 +119,7 @@ pub(super) fn apply_loaded_track_loudness(
                 return;
             }
 
-            log::warn!("No ReplayGain track gain found; using cached loudness if available");
+            log::debug!("No ReplayGain track gain found; falling back to measured loudness");
         }
         crate::config::NormalizationMode::ReplayGainAlbum => {
             let rg_gain = metadata.rg_album_gain.or(metadata.rg_track_gain);
@@ -109,7 +141,7 @@ pub(super) fn apply_loaded_track_loudness(
                 return;
             }
 
-            log::warn!("No ReplayGain gain found; using cached loudness if available");
+            log::debug!("No ReplayGain gain found; falling back to measured loudness");
         }
     }
 
@@ -128,8 +160,57 @@ pub(super) fn apply_loaded_track_loudness(
         return;
     }
 
+    if mode == crate::config::NormalizationMode::Track
+        && let Some(rg_gain) = metadata.rg_track_gain
+    {
+        let peak = metadata.rg_track_peak;
+        let target_gain =
+            replay_gain_to_target_gain_db(rg_gain, target_lufs, replaygain_reference_lufs);
+        let effective_gain = calc_safe_replay_gain_db(target_gain, peak, preamp);
+        loudness_state.set_target_gain(effective_gain);
+        log::info!(
+            "Track mode ReplayGain fallback: {:.2} dB, target gain {:.2} dB, preamp {:.2} dB (peak: {:?})",
+            rg_gain,
+            effective_gain,
+            preamp,
+            peak
+        );
+        shared_state.mark_loudness_finished();
+        return;
+    }
+
+    if let Some((gain, measured_lufs)) = live_loudness_gain_db(live_loudness, mode, target_lufs) {
+        loudness_state.set_target_gain(gain);
+        log::debug!(
+            "Live EBU R128 loudness target gain {:.2} dB, preamp {:.2} dB (measured: {:.2} LUFS, target: {:.2} LUFS)",
+            gain,
+            preamp,
+            measured_lufs,
+            target_lufs
+        );
+        shared_state.mark_loudness_finished();
+        return;
+    }
+
     loudness_state.set_target_gain(0.0);
     shared_state.mark_loudness_finished();
+}
+
+pub(super) fn current_track_loudness_inputs(
+    shared_state: &SharedState,
+    fallback_metadata: Option<&crate::decoder::TrackMetadata>,
+) -> (crate::decoder::TrackMetadata, Option<CachedLoudness>) {
+    if shared_state.gapless_swap_pending() {
+        let pending_meta = shared_state.pending_metadata.read().clone();
+        let pending_cached = shared_state.pending_cached_loudness.read().clone();
+        let metadata = pending_meta
+            .or_else(|| fallback_metadata.cloned())
+            .unwrap_or_else(|| shared_state.track_identity().metadata.clone());
+        (metadata, pending_cached)
+    } else {
+        let identity = shared_state.track_identity();
+        (identity.metadata.clone(), identity.cached_loudness.clone())
+    }
 }
 
 pub(super) fn refresh_loaded_loudness(
@@ -139,16 +220,20 @@ pub(super) fn refresh_loaded_loudness(
     replaygain_reference_lufs: f64,
 ) {
     let sample_rate = shared_state.sample_rate.load(Ordering::Relaxed).max(1) as u32;
-    let (metadata, cached_loudness) = {
-        let identity = shared_state.track_identity();
-        (identity.metadata.clone(), identity.cached_loudness.clone())
-    };
+    let (metadata, cached_loudness) = current_track_loudness_inputs(shared_state, None);
+    let live_loudness = shared_state
+        .streaming
+        .windowed_session_rt
+        .load()
+        .as_ref()
+        .and_then(|rt| rt.measured_loudness());
     apply_loaded_track_loudness(
         shared_state,
         loudness_state,
         crate::player::track_loudness::LoadedTrackLoudness {
             metadata: &metadata,
             cached_loudness: cached_loudness.as_ref(),
+            live_loudness,
             sample_rate,
             target_lufs,
             replaygain_reference_lufs,
@@ -203,6 +288,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: None,
+                live_loudness: None,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
                 replaygain_reference_lufs: -18.0,
@@ -231,6 +317,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: Some(&cached),
+                live_loudness: None,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
                 replaygain_reference_lufs: -18.0,
@@ -263,6 +350,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: Some(&cached),
+                live_loudness: None,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
                 replaygain_reference_lufs: -18.0,
@@ -291,6 +379,7 @@ mod tests {
             crate::player::track_loudness::LoadedTrackLoudness {
                 metadata: &metadata,
                 cached_loudness: Some(&cached),
+                live_loudness: None,
                 sample_rate: 44_100,
                 target_lufs: -14.0,
                 replaygain_reference_lufs: -18.0,
@@ -299,5 +388,154 @@ mod tests {
 
         let target_gain = loudness_state.target_gain_db();
         assert!((target_gain - 7.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn track_mode_uses_live_ebu_r128_when_cache_and_replaygain_absent() {
+        let loudness_state = Arc::new(AtomicLoudnessState::default());
+        loudness_state.set_normalization_mode(NormalizationMode::Track);
+        let metadata = TrackMetadata::default();
+        let shared_state = test_shared_state();
+        let live = MeasuredLoudnessSnapshot {
+            revision: 2,
+            integrated_lufs: Some(-9.5),
+            short_term_lufs: Some(-8.0),
+            true_peak_dbtp: -0.5,
+            finalized: false,
+        };
+
+        apply_loaded_track_loudness(
+            &shared_state,
+            &loudness_state,
+            LoadedTrackLoudness {
+                metadata: &metadata,
+                cached_loudness: None,
+                live_loudness: Some(live),
+                sample_rate: 48_000,
+                target_lufs: -14.0,
+                replaygain_reference_lufs: -18.0,
+            },
+        );
+        assert!((loudness_state.target_gain_db() - (-4.5)).abs() < 1.0e-9);
+
+        // Extreme quietness is clamped to ±20 dB like audio-engine-core's normalizer.
+        let very_quiet = MeasuredLoudnessSnapshot {
+            revision: 4,
+            integrated_lufs: Some(-55.0),
+            short_term_lufs: None,
+            true_peak_dbtp: -40.0,
+            finalized: true,
+        };
+        apply_loaded_track_loudness(
+            &shared_state,
+            &loudness_state,
+            LoadedTrackLoudness {
+                metadata: &metadata,
+                cached_loudness: None,
+                live_loudness: Some(very_quiet),
+                sample_rate: 48_000,
+                target_lufs: -14.0,
+                replaygain_reference_lufs: -18.0,
+            },
+        );
+        assert!((loudness_state.target_gain_db() - 20.0).abs() < 1.0e-9);
+
+        // Cached loudness still takes priority over live measurement in Track mode.
+        let cached = CachedLoudness {
+            integrated_lufs: -20.0,
+            true_peak_dbtp: -1.0,
+            loudness_range: None,
+        };
+        apply_loaded_track_loudness(
+            &shared_state,
+            &loudness_state,
+            LoadedTrackLoudness {
+                metadata: &metadata,
+                cached_loudness: Some(&cached),
+                live_loudness: Some(live),
+                sample_rate: 48_000,
+                target_lufs: -14.0,
+                replaygain_reference_lufs: -18.0,
+            },
+        );
+        assert!((loudness_state.target_gain_db() - 6.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn streaming_mode_tracks_live_short_term_loudness_even_with_cache() {
+        let loudness_state = Arc::new(AtomicLoudnessState::default());
+        loudness_state.set_normalization_mode(NormalizationMode::Streaming);
+        let metadata = TrackMetadata::default();
+        let cached = CachedLoudness {
+            integrated_lufs: -20.0,
+            true_peak_dbtp: -1.0,
+            loudness_range: None,
+        };
+        let live = MeasuredLoudnessSnapshot {
+            revision: 6,
+            integrated_lufs: Some(-18.0),
+            short_term_lufs: Some(-10.0),
+            true_peak_dbtp: -0.5,
+            finalized: false,
+        };
+        let shared_state = test_shared_state();
+
+        apply_loaded_track_loudness(
+            &shared_state,
+            &loudness_state,
+            LoadedTrackLoudness {
+                metadata: &metadata,
+                cached_loudness: Some(&cached),
+                live_loudness: Some(live),
+                sample_rate: 48_000,
+                target_lufs: -14.0,
+                replaygain_reference_lufs: -18.0,
+            },
+        );
+        assert!((loudness_state.target_gain_db() - (-4.0)).abs() < 1.0e-9);
+
+        // Without live measurement yet, streaming mode falls back to cached loudness.
+        apply_loaded_track_loudness(
+            &shared_state,
+            &loudness_state,
+            LoadedTrackLoudness {
+                metadata: &metadata,
+                cached_loudness: Some(&cached),
+                live_loudness: None,
+                sample_rate: 48_000,
+                target_lufs: -14.0,
+                replaygain_reference_lufs: -18.0,
+            },
+        );
+        assert!((loudness_state.target_gain_db() - 6.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn replay_gain_missing_tag_and_cache_falls_back_to_live_loudness() {
+        let loudness_state = Arc::new(AtomicLoudnessState::default());
+        loudness_state.set_normalization_mode(NormalizationMode::ReplayGainTrack);
+        let metadata = TrackMetadata::default();
+        let live = MeasuredLoudnessSnapshot {
+            revision: 2,
+            integrated_lufs: Some(-8.0),
+            short_term_lufs: Some(-8.0),
+            true_peak_dbtp: -0.2,
+            finalized: true,
+        };
+        let shared_state = test_shared_state();
+
+        apply_loaded_track_loudness(
+            &shared_state,
+            &loudness_state,
+            LoadedTrackLoudness {
+                metadata: &metadata,
+                cached_loudness: None,
+                live_loudness: Some(live),
+                sample_rate: 44_100,
+                target_lufs: -14.0,
+                replaygain_reference_lufs: -18.0,
+            },
+        );
+        assert!((loudness_state.target_gain_db() - (-6.0)).abs() < 1.0e-9);
     }
 }

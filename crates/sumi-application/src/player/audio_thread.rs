@@ -35,7 +35,7 @@ pub(super) struct AudioThreadStartup {
     pub cmd_rx: Receiver<AudioCommand>,
     pub shared_state: Arc<SharedState>,
     pub eq_params: Arc<AtomicIirEqParams>,
-    pub eq_preamp_params: Arc<crate::eq_preamp::AtomicEqPreampParams>,
+    pub eq_preamp_params: Arc<crate::processor::AtomicEqPreampParams>,
     pub saturation_params: Arc<AtomicSaturationParams>,
     pub crossfeed_params: Arc<AtomicCrossfeedParams>,
     pub limiter_params: Arc<AtomicPeakLimiterParams>,
@@ -77,7 +77,7 @@ impl AudioThreadRuntime {
             };
             match self.cmd_rx.recv_timeout(timeout) {
                 Ok(command) => {
-                    self.sessions.reconcile_callback();
+                    self.sessions.reconcile_callback(self.target_lufs);
                     let control = self.handle_audio_command(command);
                     self.shared_state.publish_gapless_owner_receipt();
                     if matches!(control, ThreadControl::Shutdown) {
@@ -85,7 +85,7 @@ impl AudioThreadRuntime {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.sessions.reconcile_callback();
+                    self.sessions.reconcile_callback(self.target_lufs);
                     self.output.release_idle_streams();
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -97,7 +97,7 @@ impl AudioThreadRuntime {
             // Callback-retired buffers and streaming views are freed off-RT.
             self.shared_state.drain_retired_audio_resources();
             self.shared_state.stretch.reap(false);
-            if self.sessions.maintain(|frame| {
+            if self.sessions.maintain(self.target_lufs, |frame| {
                 let _ = self.output.seek(frame);
             }) {
                 self.output.start();
@@ -160,7 +160,7 @@ impl AudioThreadRuntime {
         let flow = self.output.handle_command(command, &context);
         self.target_lufs = target_lufs.get();
         if replacing_track {
-            self.sessions.retire_for_new_load();
+            self.sessions.retire_for_new_load(self.target_lufs);
         }
         match flow {
             AudioCommandFlow::Continue | AudioCommandFlow::StopPlayback => ThreadControl::Continue,

@@ -377,6 +377,96 @@ impl ResampleScratch {
     }
 }
 
+struct LiveLoudnessTracker {
+    meter: crate::analysis::LoudnessMeter,
+    channels: usize,
+    publish_interval_frames: u64,
+    frames_since_query: u64,
+    sequential: bool,
+    last_integrated: Option<f64>,
+    last_short_term: Option<f64>,
+    published_any: bool,
+}
+
+impl LiveLoudnessTracker {
+    const MIN_PUBLISH_DELTA_DB: f64 = 0.25;
+
+    fn new(channels: usize, sample_rate: u32, starts_at_beginning: bool) -> Option<Self> {
+        let meter = crate::analysis::LoudnessMeter::new(channels, sample_rate).ok()?;
+        Some(Self {
+            meter,
+            channels: channels.max(1),
+            publish_interval_frames: u64::from(sample_rate / 2).max(1),
+            frames_since_query: 0,
+            sequential: starts_at_beginning,
+            last_integrated: None,
+            last_short_term: None,
+            published_any: false,
+        })
+    }
+
+    fn on_seek(&mut self) {
+        self.meter.reset();
+        self.frames_since_query = 0;
+        self.sequential = false;
+    }
+
+    fn ingest(&mut self, samples: &[f64], rt: &StreamingRtView) {
+        if samples.is_empty() || self.meter.process(samples).is_err() {
+            return;
+        }
+        self.frames_since_query = self
+            .frames_since_query
+            .saturating_add((samples.len() / self.channels) as u64);
+        if !self.meter.has_reliable_measurement() {
+            return;
+        }
+        if self.published_any && self.frames_since_query < self.publish_interval_frames {
+            return;
+        }
+        self.frames_since_query = 0;
+        self.publish(rt, false);
+    }
+
+    fn finish(&mut self, rt: &StreamingRtView) {
+        if !self.meter.has_reliable_measurement() {
+            return;
+        }
+        self.publish(rt, self.sequential);
+    }
+
+    fn publish(&mut self, rt: &StreamingRtView, finalized: bool) {
+        let integrated = valid_lufs(self.meter.integrated_loudness());
+        let short_term = valid_lufs(self.meter.short_term_loudness());
+        if integrated.is_none() && short_term.is_none() {
+            return;
+        }
+        let changed = !self.published_any
+            || finalized
+            || lufs_changed(self.last_integrated, integrated, Self::MIN_PUBLISH_DELTA_DB)
+            || lufs_changed(self.last_short_term, short_term, Self::MIN_PUBLISH_DELTA_DB);
+        if !changed {
+            return;
+        }
+        self.published_any = true;
+        self.last_integrated = integrated;
+        self.last_short_term = short_term;
+        rt.publish_measured_loudness(integrated, short_term, self.meter.true_peak(), finalized);
+    }
+}
+
+fn valid_lufs(value: f64) -> Option<f64> {
+    (value.is_finite() && value > -70.0).then_some(value)
+}
+
+fn lufs_changed(previous: Option<f64>, next: Option<f64>, min_delta: f64) -> bool {
+    match (previous, next) {
+        (Some(old), Some(new)) => (new - old).abs() >= min_delta,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
 struct ProducerInput {
     builder: audio_engine_core::decoder::StreamingDecoderBuilder,
     decoder_reservation: DecodedMemoryReservation,
@@ -433,6 +523,7 @@ fn run_worker(
     let mut epoch = config.epoch;
     let mut origin_frame = config.origin_frame;
     let mut publisher = WindowSlotPublisher::new(writer, epoch, origin_frame);
+    let mut loudness_tracker = LiveLoudnessTracker::new(channels, input_rate, origin_frame == 0);
     let mut discard_output_frames = 0_u64;
     let mut activation_target = None;
     let mut at_eof = false;
@@ -481,6 +572,9 @@ fn run_worker(
                 );
                 control.publish_source_seek_applied(command.serial);
                 rt.record_source_seek_applied();
+                if let Some(tracker) = loudness_tracker.as_mut() {
+                    tracker.on_seek();
+                }
                 park = MIN_BACKPRESSURE_PARK;
                 at_eof = false;
                 handled_command = true;
@@ -524,6 +618,9 @@ fn run_worker(
                 }
             }
             let progress = publisher.finish_partial().map_err(window_error)?;
+            if let Some(tracker) = loudness_tracker.as_mut() {
+                tracker.finish(rt);
+            }
             publish_progress(
                 rt,
                 origin_frame,
@@ -556,6 +653,9 @@ fn run_worker(
             control.park();
             continue;
         };
+        if let Some(tracker) = loudness_tracker.as_mut() {
+            tracker.ingest(decoded, rt);
+        }
         let mut output = if let Some(resampler) = resampler.as_mut() {
             let input_frames = decoded.len() / channels.max(1);
             let required =
@@ -1439,12 +1539,17 @@ mod tests {
         shared
             .state
             .store(crate::player::state::PlayerState::Playing);
+        shared
+            .events
+            .event_flags
+            .store(0, std::sync::atomic::Ordering::Release);
         autoplay_pending = true;
         session.rt.publish_producer(ProducerSnapshot {
             retained_start_frame: 17,
             produced_end_frame: 21,
             decode_state: StreamingDecodeState::Failed,
         });
+        assert!(!shared.current_session_requires_reload());
         assert!(
             !crate::player::audio_thread::sessions::apply_streaming_session_state(
                 &shared,
@@ -1464,6 +1569,13 @@ mod tests {
             crate::player::state::PlayerState::Stopped
         );
         assert!(!autoplay_pending);
+        let flags = shared
+            .events
+            .event_flags
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert_ne!(flags & crate::player::state::EVENT_PLAYBACK_STOPPED, 0);
+        assert_ne!(flags & crate::player::state::EVENT_LOAD_ERROR, 0);
+        assert!(shared.current_session_requires_reload());
     }
 
     #[test]
@@ -1834,6 +1946,101 @@ mod tests {
         // Published as well as applied: a later target-LUFS edit re-reads this
         // slot, and an empty slot would flat-gain the same track mid-session.
         assert!(shared.track_identity().cached_loudness.is_some());
+    }
+
+    #[test]
+    fn streaming_session_measures_live_ebu_r128_and_applies_target_gain_without_cache() {
+        use crate::config::{EngineSettings, NormalizationMode};
+        use crate::player::{AudioPlayer, state::AudioCommand};
+        use std::sync::atomic::Ordering;
+
+        let _guard = session_test_guard();
+        // 1.0s stereo 44.1 kHz sine wave at ~-18 dBFS so integrated loudness is
+        // well below -14 LUFS and requires positive normalization gain.
+        let sample_rate = 44_100u32;
+        let frames = sample_rate as usize;
+        let amplitude = 0.125_f64 * f64::from(i16::MAX);
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let phase =
+                2.0 * std::f64::consts::PI * 1000.0 * (frame as f64) / f64::from(sample_rate);
+            let sample = (phase.sin() * amplitude) as i16;
+            pcm.push(sample);
+            pcm.push(sample);
+        }
+        let fixture = TempWav::pcm16(2, sample_rate, &pcm);
+        let parts = PcmWindow::create(
+            PcmWindowGeometry::for_slot_count(2, 16).expect("geometry"),
+            3,
+            0,
+            DecodedMemoryOwner::ActiveWindow,
+        )
+        .expect("window");
+        let session = PersistentStreamingSession::start_local(
+            fixture.open(1),
+            parts,
+            LocalSessionConfig {
+                origin_frame: 0,
+                ..config(sample_rate)
+            },
+        )
+        .expect("session");
+        let rt = Arc::clone(&session.rt);
+
+        let settings = EngineSettings {
+            loudness: crate::config::LoudnessConfig {
+                enabled: true,
+                mode: NormalizationMode::Track,
+                target_lufs: -14.0,
+                ..Default::default()
+            },
+            ..EngineSettings::default()
+        };
+        let mut player = AudioPlayer::new(settings).expect("player");
+        let shared = player.shared_state();
+        shared.loading.load_generation.store(1, Ordering::Release);
+
+        player
+            .cmd_tx
+            .send(AudioCommand::InstallWindowedSession {
+                generation: 1,
+                settings_revision: 0,
+                autoplay: false,
+                start_position: 0.0,
+                cached_loudness: None,
+                session: Box::new(session),
+            })
+            .expect("install");
+
+        wait_until(Duration::from_secs(3), || {
+            rt.measured_loudness().is_some_and(|m| m.finalized)
+                && player.get_loudness_info().target_gain_db.abs() > 0.5
+        });
+
+        let measured = rt.measured_loudness().expect("measured loudness");
+        let integrated = measured.integrated_lufs.expect("integrated LUFS");
+        assert!(
+            (-26.0..=-12.0).contains(&integrated),
+            "unexpected measured integrated loudness: {integrated} LUFS"
+        );
+        let info = player.get_loudness_info();
+        assert!(
+            (info.integrated_lufs - integrated).abs() < 1.0e-6,
+            "get_loudness_info should expose live measured LUFS"
+        );
+        let expected_gain = (-14.0 - integrated).clamp(-20.0, 20.0);
+        assert!(
+            (info.target_gain_db - expected_gain).abs() < 1.0e-6,
+            "expected gain {expected_gain}, got {}",
+            info.target_gain_db
+        );
+
+        // Changing target LUFS should recompute target_gain_db from live measurement.
+        player.set_target_lufs(-20.0);
+        let expected_updated = (-20.0 - integrated).clamp(-20.0, 20.0);
+        wait_until(Duration::from_secs(2), || {
+            (player.get_loudness_info().target_gain_db - expected_updated).abs() < 1.0e-6
+        });
     }
 
     #[test]

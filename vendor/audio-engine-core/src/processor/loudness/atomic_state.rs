@@ -184,7 +184,7 @@ impl AtomicLoudnessState {
     /// [`Self::process_gain`] produces, so the long-term trajectory is unchanged;
     /// only the distribution of the change *within* the block differs.
     #[inline]
-    pub(crate) fn process_gain_ramp(&self, frames: usize) -> (f64, f64) {
+    pub fn process_gain_ramp(&self, frames: usize) -> (f64, f64) {
         self.advance_gain(frames)
     }
 

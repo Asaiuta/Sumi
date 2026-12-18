@@ -67,7 +67,34 @@ impl AudioPlayer {
     }
 
     pub fn get_loudness_info(&self) -> LoudnessInfo {
-        self.loudness_normalizer.lock().get_loudness_info()
+        let mut info = self.loudness_normalizer.lock().get_loudness_info();
+        if let Some(live) = self
+            .shared_state
+            .streaming
+            .windowed_session_rt
+            .load()
+            .as_ref()
+            .and_then(|rt| rt.measured_loudness())
+        {
+            if let Some(integrated) = live.integrated_lufs {
+                info.integrated_lufs = integrated;
+            }
+            if let Some(short_term) = live.short_term_lufs {
+                info.short_term_lufs = short_term;
+            }
+            if live.true_peak_dbtp.is_finite() {
+                info.true_peak_dbtp = live.true_peak_dbtp;
+            }
+            return info;
+        }
+        if let Some(cached) = self.shared_state.track_identity().cached_loudness.as_ref() {
+            info.integrated_lufs = cached.integrated_lufs;
+            info.true_peak_dbtp = cached.true_peak_dbtp;
+            if let Some(range) = cached.loudness_range {
+                info.loudness_range = range;
+            }
+        }
+        info
     }
 
     /// Get saturation settings

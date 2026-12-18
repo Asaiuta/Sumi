@@ -539,6 +539,7 @@ pub enum AudioCommand {
         generation: u64,
         preload_generation: u64,
         metadata: crate::decoder::TrackMetadata,
+        cached_loudness: Option<CachedLoudness>,
         session: Box<super::streaming::session::PersistentStreamingSession>,
     },
     /// Drop any pending windowed preload session without touching the active one.
@@ -780,6 +781,26 @@ impl SharedState {
     /// Control-side readback from the same publisher used by the DSP.
     pub(crate) fn volume(&self) -> f64 {
         self.volume_params.read().volume
+    }
+
+    /// Returns true when a track is loaded on the player but its streaming
+    /// session has failed or been retired, so a bare `Play` cannot resume
+    /// without reloading the source.
+    pub(crate) fn current_session_requires_reload(&self) -> bool {
+        if self.loading.is_loading.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.loading.load_error.read().is_some() {
+            return true;
+        }
+        match self.streaming.windowed_session_rt.load().as_ref() {
+            Some(rt) => matches!(
+                rt.producer().decode_state,
+                super::streaming::rt_view::StreamingDecodeState::Failed
+                    | super::streaming::rt_view::StreamingDecodeState::Inactive
+            ),
+            None => self.track_identity().file_path.is_some(),
+        }
     }
 }
 

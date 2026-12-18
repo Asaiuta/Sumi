@@ -975,6 +975,12 @@ impl SpectrumAnalyzer {
         &self.config
     }
 
+    /// Reset internal ring buffers, decimation filters, and smoothing state
+    /// without reallocating.
+    pub fn reset(&mut self) {
+        self.reset_streaming_state();
+    }
+
     fn reset_streaming_state(&mut self) {
         self.result.fill(0.0);
         self.result_db.fill(self.config.db_min as f32);
@@ -2722,5 +2728,29 @@ mod tests {
         }
 
         result
+    }
+
+    #[test]
+    fn reset_clears_streaming_state_without_allocating() {
+        let config = SpectrumConfig::default()
+            .with_bins(64)
+            .with_window(WindowFunction::BlackmanHarris4);
+        let mut analyzer = SpectrumAnalyzer::with_config(config, 48_000).unwrap();
+        let tone: Vec<f64> = (0..8192)
+            .map(|i| (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin() * 0.5)
+            .collect();
+        assert!(analyzer.push(&tone) > 0);
+        assert!(analyzer.spectrum().is_some());
+
+        assert_no_alloc::assert_no_alloc(|| {
+            analyzer.reset();
+        });
+        assert!(analyzer.spectrum().is_none());
+        assert!(analyzer.spectrum_db().is_none());
+
+        let silence = vec![0.0; 4096];
+        assert!(analyzer.push(&silence) > 0);
+        let after_silence = analyzer.spectrum().expect("warmed after reset");
+        assert!(after_silence.iter().all(|&v| v == 0.0));
     }
 }

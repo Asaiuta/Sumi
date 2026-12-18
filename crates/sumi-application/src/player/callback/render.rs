@@ -232,9 +232,20 @@ pub(super) fn render_audio_output(data: &mut [f32], context: RenderContext<'_>) 
             overlap,
         );
 
-        let linear_gain = loudness_state.process_gain(frames_read);
-        for sample in scratch.source.process_buffer.iter_mut() {
-            *sample *= linear_gain;
+        let (start_gain, end_gain) = loudness_state.process_gain_ramp(frames_read);
+        if start_gain == end_gain {
+            for sample in scratch.source.process_buffer.iter_mut() {
+                *sample *= end_gain;
+            }
+        } else {
+            let step = (end_gain - start_gain) / frames_read as f64;
+            for frame in 0..frames_read {
+                let gain = start_gain + step * frame as f64;
+                let base = frame * channels;
+                for sample in &mut scratch.source.process_buffer[base..base + channels] {
+                    *sample *= gain;
+                }
+            }
         }
         if dsp_chain
             .process(&mut scratch.source.process_buffer, channels)

@@ -92,6 +92,36 @@ pub(crate) struct ProducerSnapshot {
     pub decode_state: StreamingDecodeState,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MeasuredLoudnessSnapshot {
+    pub revision: u64,
+    pub integrated_lufs: Option<f64>,
+    pub short_term_lufs: Option<f64>,
+    pub true_peak_dbtp: f64,
+    pub finalized: bool,
+}
+
+impl MeasuredLoudnessSnapshot {
+    pub(crate) fn effective_lufs(&self, mode: crate::config::NormalizationMode) -> Option<f64> {
+        match mode {
+            crate::config::NormalizationMode::Streaming => {
+                self.short_term_lufs.or(self.integrated_lufs)
+            }
+            _ => self.integrated_lufs.or(self.short_term_lufs),
+        }
+    }
+}
+
+#[repr(C, align(64))]
+struct MeasuredLoudnessPublished {
+    integrated_lufs_bits: AtomicU64,
+    short_term_lufs_bits: AtomicU64,
+    true_peak_dbtp_bits: AtomicU64,
+    finalized: AtomicBool,
+    /// Seqlock revision: 0 = unmeasured, odd = writer active, even > 0 = published.
+    revision: AtomicU64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WindowSeekRequest {
     pub serial: u64,
@@ -184,6 +214,7 @@ pub(crate) struct StreamingRtView {
     producer: ProducerPublished,
     callback: CallbackPublished,
     seek: WindowSeekMailbox,
+    measured_loudness: MeasuredLoudnessPublished,
     telemetry: StreamingSeekTelemetry,
     /// Producer reclaim floor; never consulted by the realtime callback.
     retention_floor: AtomicU64,
@@ -230,6 +261,13 @@ impl StreamingRtView {
                 request_epoch: AtomicU64::new(0),
                 request_kind: AtomicU8::new(WindowSeekKind::Forward as u8),
                 request_serial: AtomicU64::new(0),
+            },
+            measured_loudness: MeasuredLoudnessPublished {
+                integrated_lufs_bits: AtomicU64::new(f64::NAN.to_bits()),
+                short_term_lufs_bits: AtomicU64::new(f64::NAN.to_bits()),
+                true_peak_dbtp_bits: AtomicU64::new((-70.0_f64).to_bits()),
+                finalized: AtomicBool::new(false),
+                revision: AtomicU64::new(0),
             },
             telemetry: StreamingSeekTelemetry {
                 request_time_ms: AtomicU64::new(0),
@@ -339,6 +377,67 @@ impl StreamingRtView {
             produced_end_frame: self.producer.produced_end_frame.load(Ordering::Relaxed),
             decode_state,
         }
+    }
+
+    /// Single-producer publication of EBU R128 loudness measured while decoding.
+    pub(crate) fn publish_measured_loudness(
+        &self,
+        integrated_lufs: Option<f64>,
+        short_term_lufs: Option<f64>,
+        true_peak_dbtp: f64,
+        finalized: bool,
+    ) {
+        let slot = &self.measured_loudness;
+        slot.revision.fetch_add(1, Ordering::AcqRel);
+        slot.integrated_lufs_bits.store(
+            integrated_lufs.unwrap_or(f64::NAN).to_bits(),
+            Ordering::Relaxed,
+        );
+        slot.short_term_lufs_bits.store(
+            short_term_lufs.unwrap_or(f64::NAN).to_bits(),
+            Ordering::Relaxed,
+        );
+        slot.true_peak_dbtp_bits
+            .store(true_peak_dbtp.to_bits(), Ordering::Relaxed);
+        slot.finalized.store(finalized, Ordering::Relaxed);
+        slot.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn measured_loudness(&self) -> Option<MeasuredLoudnessSnapshot> {
+        let slot = &self.measured_loudness;
+        for _ in 0..4 {
+            let revision = slot.revision.load(Ordering::Acquire);
+            if revision == 0 {
+                return None;
+            }
+            if revision & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let integrated = f64::from_bits(slot.integrated_lufs_bits.load(Ordering::Relaxed));
+            let short_term = f64::from_bits(slot.short_term_lufs_bits.load(Ordering::Relaxed));
+            let true_peak_dbtp = f64::from_bits(slot.true_peak_dbtp_bits.load(Ordering::Relaxed));
+            let finalized = slot.finalized.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if slot.revision.load(Ordering::Relaxed) == revision {
+                return Some(MeasuredLoudnessSnapshot {
+                    revision,
+                    integrated_lufs: integrated.is_finite().then_some(integrated),
+                    short_term_lufs: short_term.is_finite().then_some(short_term),
+                    true_peak_dbtp: if true_peak_dbtp.is_finite() {
+                        true_peak_dbtp
+                    } else {
+                        -70.0
+                    },
+                    finalized,
+                });
+            }
+        }
+        None
+    }
+
+    pub(crate) fn measured_loudness_revision(&self) -> u64 {
+        self.measured_loudness.revision.load(Ordering::Acquire)
     }
 
     /// Single command owner writes all request fields, then publishes a new serial.

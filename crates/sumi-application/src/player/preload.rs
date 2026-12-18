@@ -86,6 +86,7 @@ impl AudioPlayer {
         let config = self.config.clone();
         let cmd_tx = self.cmd_tx.clone();
         let shared_state = Arc::clone(&self.shared_state);
+        let loudness_db = self.loudness_db.clone();
         // Hand the upcoming track path + metadata to the gapless chain early —
         // the same slots legacy preload uses; the WS coordinator publishes them
         // when the callback fires EVENT_TRACK_CHANGED at the swap. The lofty
@@ -194,6 +195,19 @@ impl AudioPlayer {
                 );
                 return;
             }
+            if preload_metadata.rg_track_gain.is_none() {
+                preload_metadata.rg_track_gain = session.metadata.rg_track_gain;
+                preload_metadata.rg_track_peak = session.metadata.rg_track_peak;
+            }
+            if preload_metadata.rg_album_gain.is_none() {
+                preload_metadata.rg_album_gain = session.metadata.rg_album_gain;
+                preload_metadata.rg_album_peak = session.metadata.rg_album_peak;
+            }
+            let cached_loudness = super::loading::cached_loudness_from_db(
+                loudness_db.as_deref(),
+                &identity_path,
+                &source_access,
+            );
             if !setup_cancel.hand_off()
                 || shared_state.preload_generation() != preload_generation
                 || shared_state.preload_cancelled(preload_generation)
@@ -210,6 +224,7 @@ impl AudioPlayer {
                 generation,
                 preload_generation,
                 metadata: preload_metadata,
+                cached_loudness,
                 session: Box::new(session),
             }) {
                 clear_failed_windowed_streaming_preload(
