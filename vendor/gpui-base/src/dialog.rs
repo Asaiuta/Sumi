@@ -32,6 +32,7 @@ pub enum DialogChangeReason {
     Imperative,
 }
 
+/// Shared imperative handle for reading and changing a [`Dialog`]'s open state.
 #[derive(Clone)]
 pub struct DialogHandle {
     open: Rc<Cell<bool>>,
@@ -48,9 +49,13 @@ impl DialogHandle {
     pub fn is_open(&self) -> bool {
         self.open.get()
     }
+    /// Open the dialog. If its state changes, the registered
+    /// [`Dialog::on_open_change`] callback runs synchronously.
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         self.set_open(true, DialogChangeReason::Imperative, window, cx);
     }
+    /// Close the dialog. If its state changes, the registered
+    /// [`Dialog::on_open_change`] callback runs synchronously.
     pub fn close(&self, window: &mut Window, cx: &mut App) {
         self.set_open(false, DialogChangeReason::Imperative, window, cx);
     }
@@ -127,6 +132,7 @@ pub struct Dialog {
     focus: FocusHandle,
     role: Role,
     accessibility_label: Option<SharedString>,
+    accessibility_description: Option<SharedString>,
     layer: usize,
     keyboard: bool,
     overlay_closable: bool,
@@ -430,6 +436,7 @@ impl Dialog {
             focus: cx.focus_handle(),
             role: Role::Dialog,
             accessibility_label: None,
+            accessibility_description: None,
             layer: 0,
             keyboard: true,
             overlay_closable: true,
@@ -459,6 +466,27 @@ impl Dialog {
         self.handle = Some(handle);
         self
     }
+    /// Register a callback for the dialog's open and close actions.
+    ///
+    /// [`DialogHandle::open`] and [`DialogHandle::close`] call this
+    /// synchronously when the state changes. Updating the same entity from
+    /// both the caller and the callback can panic. Use [`Window::defer`] when
+    /// the callback needs to update the entity already being updated:
+    ///
+    /// ```ignore
+    /// let view = cx.entity().downgrade();
+    /// Dialog::new(cx)
+    ///     .handle(self.dialog.clone())
+    ///     .on_open_change(move |open, _reason, window, cx| {
+    ///         let view = view.clone();
+    ///         window.defer(cx, move |_, cx| {
+    ///             let _ = view.update(cx, |this, cx| {
+    ///                 this.dialog_open = open;
+    ///                 cx.notify();
+    ///             });
+    ///         });
+    ///     })
+    /// ```
     pub fn on_open_change(
         mut self,
         handler: impl Fn(bool, DialogChangeReason, &mut Window, &mut App) + 'static,
@@ -503,6 +531,12 @@ impl Dialog {
     /// Names the dialog for accessibility clients (its title, typically).
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+    /// Describes the dialog for accessibility clients, read after its name.
+    #[doc(hidden)]
+    pub fn accessibility_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.accessibility_description = Some(description.into());
         self
     }
     #[doc(hidden)]
@@ -578,6 +612,16 @@ impl RenderOnce for Dialog {
                     .role(self.role)
                     .when_some(self.accessibility_label.clone(), |this, label| {
                         this.aria_label(label)
+                    })
+                    .when_some(self.accessibility_description.clone(), |this, text| {
+                        this.aria_description(text)
+                    })
+                    // GPUI has no `aria_modal` setter. Modal tells assistive
+                    // technology that content outside the dialog is inert; only
+                    // the topmost dialog is, so a stacked alert also leaves the
+                    // dialog below it out of reach.
+                    .when(self.topmost, |this| {
+                        this.a11y_synthetic_children(|builder| builder.parent_node().set_modal())
                     })
                     .track_focus(&self.focus)
                     .focus_trap(format!("dialog-{}", self.layer), &self.focus)

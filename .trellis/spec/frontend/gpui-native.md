@@ -1,8 +1,10 @@
 # GPUI native desktop contracts
 
 Applies to `apps/desktop-gpui`: runtime, native lifecycle, state ownership and
-presentation. The root workspace pins Rust 1.99.1, GPUI Kit/Component 0.9.1 and
-GPUI Pre 0.3.12. Owner decisions retained: Tauri/SolidJS retirement and installed
+presentation. The root workspace pins Rust 1.100.1, official GPUI 0.3.0 and
+GPUI Kit/Component 1.0.0. The workspace patches `gpui`, `gpui_platform_windows`,
+`gpui_renderer_d3d11` and `gpui-base` from local vendored sources. Owner decisions
+retained: Tauri/SolidJS retirement and installed
 SPlayer-Next 1.2.0 visual authority (2026-11-09). Existing Rust services remain
 the functional authority. A local 1.2.1 checkout is not a verified source match.
 Follow the [no-compatibility policy](../backend/quality-guidelines.md). Persisted

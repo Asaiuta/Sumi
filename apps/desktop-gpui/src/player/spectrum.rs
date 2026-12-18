@@ -349,12 +349,6 @@ struct Bars {
     ink: u32,
     opacity: f32,
 }
-impl IntoElement for Bars {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for Bars {
     type RequestLayoutState = ();
     type PrepaintState = ();

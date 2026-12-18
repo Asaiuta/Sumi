@@ -1,11 +1,11 @@
 use super::*;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 const ORIGIN: &str = "https://music.163.com";
 const LOGIN_URL: &str = "https://music.163.com/#/login";
 
 pub(super) struct LoginWindow {
-    handle: WindowHandle<WebLogin>,
+    handle: Rc<Cell<Option<WindowHandle<WebLogin>>>>,
     _watch: Task<()>,
 }
 
@@ -21,9 +21,9 @@ impl Render for WebLogin {
 
 impl LoginWindow {
     pub(super) fn close(self, cx: &mut App) {
-        let _ = self
-            .handle
-            .update(cx, |_, window, _| window.remove_window());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
     }
 }
 
@@ -48,7 +48,7 @@ impl AccountView {
             ))),
             ..Default::default()
         };
-        let opened = cx.open_window(options, move |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             window.set_window_title(crate::tr!("account.web_login").as_ref());
             let mut context = wry::WebContext::new(Some(data_dir.join("ncm-web-login")));
             let webview = wry::WebViewBuilder::new_with_web_context(&mut context)
@@ -66,19 +66,28 @@ impl AccountView {
                 .map(Rc::new);
             cx.new(|_| WebLogin { webview })
         });
-        let Ok(handle) = opened else {
-            self.error = Some(crate::tm!("account.web_login_unavailable"));
-            cx.notify();
-            return;
-        };
-        let webview = handle.update(cx, |view, _, _| view.webview.as_ref().ok().cloned());
-        let Ok(Some(webview)) = webview else {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-            self.error = Some(crate::tm!("account.web_login_unavailable"));
-            cx.notify();
-            return;
-        };
+        let handle_slot = Rc::new(Cell::new(None));
+        let watch_handle = handle_slot.clone();
         let watch = cx.spawn(async move |view, cx| {
+            let Ok(handle) = opening.await else {
+                let _ = view.update(cx, |this, cx| {
+                    this.web_login = None;
+                    this.error = Some(crate::tm!("account.web_login_unavailable"));
+                    cx.notify();
+                });
+                return;
+            };
+            let webview = handle.update(cx, |view, _, _| view.webview.as_ref().ok().cloned());
+            let Ok(Some(webview)) = webview else {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let _ = view.update(cx, |this, cx| {
+                    this.web_login = None;
+                    this.error = Some(crate::tm!("account.web_login_unavailable"));
+                    cx.notify();
+                });
+                return;
+            };
+            watch_handle.set(Some(handle));
             let result = loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if handle.update(cx, |_, _, _| ()).is_err() {
@@ -106,7 +115,7 @@ impl AccountView {
             });
         });
         self.web_login = Some(LoginWindow {
-            handle,
+            handle: handle_slot,
             _watch: watch,
         });
         cx.notify();

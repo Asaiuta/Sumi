@@ -1,0 +1,119 @@
+{
+  "files": [
+    {
+      "path": ".cargo_vcs_info.json",
+      "size": 122,
+      "sha256": "f2bf88cec4ceccb274478dd8c8736c8ab58b7808d02e1e49a1c5602339a52e03"
+    },
+    {
+      "path": "Cargo.lock",
+      "size": 102845,
+      "sha256": "f2afb80fd9a06420df0cb5a798c5f7135f9d75030c4eff96a705dc1eec2db50a"
+    },
+    {
+      "path": "Cargo.toml",
+      "size": 5171,
+      "sha256": "1c36b745dcee013c0018d678ef575ae8988f922c70e336b4d9f6a6420f0b8b54"
+    },
+    {
+      "path": "Cargo.toml.orig",
+      "size": 2056,
+      "sha256": "04e22cc6429cb5e329e32e617870747ddbc64fe9badf196d780ef6b161825a7c"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "size": 10768,
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    },
+    {
+      "path": "src/clipboard.rs",
+      "size": 13511,
+      "sha256": "0030b23748e06c9caf6e653e53357a73e238de5d69967313ade9c48a66c64e95"
+    },
+    {
+      "path": "src/destination_list.rs",
+      "size": 7044,
+      "sha256": "2f9bfdb5e7fdfdb2f72e4e150683677538b38dc4087390e916df765fab46a6e4"
+    },
+    {
+      "path": "src/dialog.rs",
+      "size": 11442,
+      "sha256": "94f35e514b4f42ef96aa0a66934193a33534bd1536cc526e2be3547c745adb41"
+    },
+    {
+      "path": "src/direct_manipulation.rs",
+      "size": 12185,
+      "sha256": "df30e9866c51ed03643fbe9c422837298e8fd5741b2f1b005f575505ae4e4acd"
+    },
+    {
+      "path": "src/direct_write.rs",
+      "size": 92957,
+      "sha256": "968c9f0b84173a4a8f79ee4eb68d3c2e9e3e45709d2debb631b2971b97d72df4"
+    },
+    {
+      "path": "src/dispatcher.rs",
+      "size": 7052,
+      "sha256": "a24daa0105ceadc2a4d50f0d1afab5a4af441a6a1254412d9811a04095f8cdd4"
+    },
+    {
+      "path": "src/display.rs",
+      "size": 7569,
+      "sha256": "466c0c2a4e3e9b001f26681f9f992d7dcc4a930954749942b980f228c5c0b83f"
+    },
+    {
+      "path": "src/events.rs",
+      "size": 68213,
+      "sha256": "ecdbddae11b5d266e933115c5b1425dedb853dd88f6fedbed8e0d88ec3f14183"
+    },
+    {
+      "path": "src/gpui_platform_windows.rs",
+      "size": 800,
+      "sha256": "93d024f8e92dd8950cbe1014965d6cb5fad9c1c114ffdb67f5aa5be93f35aa07"
+    },
+    {
+      "path": "src/graphics.rs",
+      "size": 2310,
+      "sha256": "e04976db4c8c127489436cd29a725584302a8a8b70221fec47af929bca05c5f0"
+    },
+    {
+      "path": "src/keyboard.rs",
+      "size": 11270,
+      "sha256": "0e0cd2cfc46987295f99ab243f7435c6c233bb2d050044f269845038011c835e"
+    },
+    {
+      "path": "src/platform.rs",
+      "size": 74833,
+      "sha256": "e621a5c8a8779118c5c61a01ac960b1193aa80534d67947c3a521daa2c899c0f"
+    },
+    {
+      "path": "src/system_notifications.rs",
+      "size": 10311,
+      "sha256": "435e272c82711e0e36f6800e06d88f16ccfd7a985677fa57b87e4808a4eb5646"
+    },
+    {
+      "path": "src/system_settings.rs",
+      "size": 2605,
+      "sha256": "9b23ec5423ea2bb12b064605edc8b9bd73cd902d8eeea92f314a33cec6dfcebc"
+    },
+    {
+      "path": "src/util.rs",
+      "size": 5849,
+      "sha256": "e93fc7eacc37260c5cf98b4c83ab7d01842add1a266d36387762f7a6912a2c2d"
+    },
+    {
+      "path": "src/vsync.rs",
+      "size": 4038,
+      "sha256": "01dd8a23fdf57877b34ca674e7d17b2a98bf2e578d2250b9c04efd23f3163cde"
+    },
+    {
+      "path": "src/window.rs",
+      "size": 63488,
+      "sha256": "27ec1419a70439ef4f5e57f752e79216f3ffc47a468c6a47f8e1b13d2b14a26d"
+    },
+    {
+      "path": "src/wrapper.rs",
+      "size": 940,
+      "sha256": "a17bfb94697904d650a0db4007880262256d06bf96cb00af387e73fde7536c8b"
+    }
+  ]
+}

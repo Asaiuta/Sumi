@@ -13,14 +13,6 @@ pub struct PaintScale {
     factor: f32,
 }
 
-impl IntoElement for PaintScale {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for PaintScale {
     type RequestLayoutState = ();
     type PrepaintState = ();

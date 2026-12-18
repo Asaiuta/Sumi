@@ -79,7 +79,7 @@ Advanced full-player lyrics preserve structured TTML duet/background voices, rub
 
 ## Build and run on Windows
 
-Requires the root workspace's pinned Rust 1.99.1 toolchain, Visual Studio C++
+Requires the root workspace's pinned Rust 1.100.1 toolchain, Visual Studio C++
 tools and PowerShell 7.4+. The desktop links `sumi-application` directly.
 
 ```powershell

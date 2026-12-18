@@ -22,6 +22,8 @@ const SHADOW_BOTTOM: f32 = 36.;
 #[derive(Default)]
 struct PopupController {
     window: Option<WindowHandle<TrayPopup>>,
+    opening: Option<Task<()>>,
+    generation: u64,
 }
 impl Global for PopupController {}
 
@@ -54,7 +56,12 @@ fn close_with_reason(cx: &mut App, reason: &'static str) {
     if cx.try_global::<PopupController>().is_none() {
         return;
     }
-    let window = cx.global_mut::<PopupController>().window.take();
+    let window = {
+        let owner = cx.global_mut::<PopupController>();
+        owner.generation = owner.generation.wrapping_add(1);
+        owner.opening = None;
+        owner.window.take()
+    };
     if let Some(window) = window {
         log::debug!("Tray popup {:?} close: {reason}", window.window_id());
     }
@@ -123,7 +130,8 @@ fn open_inner(state: TrayState, x: i32, y: i32, cx: &mut App) -> Result<()> {
             px((layout.rect[3] - layout.rect[1]) as f32 / scale),
         ),
     );
-    let handle = cx.open_window(
+    let generation = cx.global::<PopupController>().generation;
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: Some(display.id()),
@@ -139,48 +147,78 @@ fn open_inner(state: TrayState, x: i32, y: i32, cx: &mut App) -> Result<()> {
             ..Default::default()
         },
         move |window, cx| cx.new(|cx| TrayPopup::new(entries, icons, layout, dark, window, cx)),
-    )?;
-    cx.global_mut::<PopupController>().window = Some(handle);
-    let (hwnd, rect) = handle.update(cx, |view, window, _| -> Result<_> {
-        let handle = super::win32_window_handle(window)
-            .map_err(|error| anyhow::anyhow!("Cannot borrow popup HWND: {error:#}"))?;
-        Ok((handle.hwnd.get(), view.layout.rect))
-    })??;
-    let mut app = cx.to_async();
-    cx.foreground_executor()
-        .spawn(async move {
-            // A reopen may already have closed this handle. Never operate on its
-            // recycled numeric HWND, and never let an old request close a new popup.
-            if handle.update(&mut app, |_, _, _| ()).is_err() {
-                return;
+    );
+    let task = cx.spawn(async move |cx| {
+        let opened = opening.await;
+        let ready = cx.update(|cx| {
+            let current = cx
+                .try_global::<PopupController>()
+                .is_some_and(|owner| owner.generation == generation);
+            if current {
+                cx.global_mut::<PopupController>().opening = None;
             }
-            let result = native::show_popup(hwnd, rect);
-            if let Err(error) = result {
-                log::error!("Cannot activate tray popup: {error:#}");
-                app.update(|cx| close_if(handle.window_id(), "native activation failed", cx));
-                return;
-            }
-            let _ = handle.update(&mut app, |view, window, cx| {
-                view.armed = true;
-                // WM_ACTIVATE queues an executor task before updating GPUI's
-                // active cache. Native show success arms dismissal; cached false
-                // is not a deactivation. Check current native truth for the race
-                // where another process has already taken foreground back.
-                let active = native_active(window);
-                log::debug!(
-                    "Tray popup {:?} armed: native={active}, cached={}",
-                    handle.window_id(),
-                    window.is_window_active()
-                );
-                if active {
-                    window.focus(&view.focus, cx);
-                    window.refresh();
-                } else {
-                    view.dismiss(window, cx, None, "foreground lost after native show");
+            let handle = match opened {
+                Ok(handle) if current => handle,
+                Ok(handle) => {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    return None;
                 }
-            });
-        })
-        .detach();
+                Err(error) if current => {
+                    close_with_reason(cx, "open failed");
+                    log::error!("Cannot open tray popup: {error:#}");
+                    return None;
+                }
+                Err(_) => return None,
+            };
+            cx.global_mut::<PopupController>().window = Some(handle);
+            match handle.update(cx, |view, window, _| -> Result<_> {
+                let handle = super::win32_window_handle(window)
+                    .map_err(|error| anyhow::anyhow!("Cannot borrow popup HWND: {error:#}"))?;
+                Ok((handle.hwnd.get(), view.layout.rect))
+            }) {
+                Ok(Ok((hwnd, rect))) => Some((handle, hwnd, rect)),
+                Ok(Err(error)) | Err(error) => {
+                    log::error!("Cannot open tray popup: {error:#}");
+                    close_if(handle.window_id(), "open failed", cx);
+                    None
+                }
+            }
+        });
+        let Some((handle, hwnd, rect)) = ready else {
+            return;
+        };
+        // A reopen may already have closed this handle. Never operate on its
+        // recycled numeric HWND, and never let an old request close a new popup.
+        if handle.update(cx, |_, _, _| ()).is_err() {
+            return;
+        }
+        let result = native::show_popup(hwnd, rect);
+        if let Err(error) = result {
+            log::error!("Cannot activate tray popup: {error:#}");
+            cx.update(|cx| close_if(handle.window_id(), "native activation failed", cx));
+            return;
+        }
+        let _ = handle.update(cx, |view, window, cx| {
+            view.armed = true;
+            // WM_ACTIVATE queues an executor task before updating GPUI's
+            // active cache. Native show success arms dismissal; cached false
+            // is not a deactivation. Check current native truth for the race
+            // where another process has already taken foreground back.
+            let active = native_active(window);
+            log::debug!(
+                "Tray popup {:?} armed: native={active}, cached={}",
+                handle.window_id(),
+                window.is_window_active()
+            );
+            if active {
+                window.focus(&view.focus, cx);
+                window.refresh();
+            } else {
+                view.dismiss(window, cx, None, "foreground lost after native show");
+            }
+        });
+    });
+    cx.global_mut::<PopupController>().opening = Some(task);
     Ok(())
 }
 

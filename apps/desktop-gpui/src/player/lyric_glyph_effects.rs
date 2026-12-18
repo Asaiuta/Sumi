@@ -15,14 +15,6 @@ pub(super) struct GlyphEffects {
     blur_half_pixels: u8,
 }
 
-impl IntoElement for GlyphEffects {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for GlyphEffects {
     type RequestLayoutState = ();
     type PrepaintState = ();

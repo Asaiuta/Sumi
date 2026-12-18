@@ -203,13 +203,13 @@ impl SignatureGenerator {
 
     fn encode(self) -> Vec<u8> {
         let mut content = Vec::new();
-        for band in 0..4 {
-            if self.peaks[band].is_empty() {
+        for (band, band_peaks) in self.peaks.iter().enumerate() {
+            if band_peaks.is_empty() {
                 continue;
             }
             let mut peaks = Vec::new();
             let mut previous = 0;
-            for peak in &self.peaks[band] {
+            for peak in band_peaks {
                 let delta = peak.frame - previous;
                 if delta >= 255 {
                     push_u8(&mut peaks, 0xff);

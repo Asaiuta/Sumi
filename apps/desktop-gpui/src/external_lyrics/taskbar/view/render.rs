@@ -16,7 +16,7 @@ use crate::{
     preferences::{self, Preferences, TaskbarLyricSettings},
     shortcuts,
 };
-use gpui_component::InteractiveElementExt;
+use gpui_kit::base::InteractiveElementExt;
 use gpui_kit::{
     base::{
         Button,

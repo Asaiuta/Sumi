@@ -1,0 +1,59 @@
+{
+  "files": [
+    {
+      "path": ".cargo_vcs_info.json",
+      "size": 120,
+      "sha256": "09197b4b81bf74e00d2f7eb210035f3d33c0ad1187897e4455d4861a265c3430"
+    },
+    {
+      "path": "Cargo.lock",
+      "size": 98960,
+      "sha256": "f5208bfa06b4a4a4491c9b0ebbd9c50f1920097476fc0c7b08651d463cf5024e"
+    },
+    {
+      "path": "Cargo.toml",
+      "size": 3173,
+      "sha256": "037ae4483b415884f8bf6b72f26e358ef23f812a88ecb378a07cc0ebf13284b0"
+    },
+    {
+      "path": "Cargo.toml.orig",
+      "size": 892,
+      "sha256": "b1b45106a6ad5337a4890c4703e2005b62c727f079189aee21a60072cc5ae1f6"
+    },
+    {
+      "path": "LICENSE-APACHE",
+      "size": 10768,
+      "sha256": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a"
+    },
+    {
+      "path": "build.rs",
+      "size": 5909,
+      "sha256": "9d81ac264619ec43745814060d735ddf5bde8b4576ee5b869655e5b20418ede2"
+    },
+    {
+      "path": "src/directx_atlas.rs",
+      "size": 18167,
+      "sha256": "f606f24076feaac3003f2fb812dfdb3438dfcfd9085512a61286e2c807290af0"
+    },
+    {
+      "path": "src/directx_devices.rs",
+      "size": 6135,
+      "sha256": "2ed83406b93cfa9af95f72a8a82f975e0cf5941c12e18bbf0a17b39f59d0257d"
+    },
+    {
+      "path": "src/directx_renderer.rs",
+      "size": 65097,
+      "sha256": "3c4bc2f83bde9d953d20f3f9543a3133ee67281f42c0e98d90864bae07269423"
+    },
+    {
+      "path": "src/gpui_renderer_d3d11.rs",
+      "size": 3520,
+      "sha256": "b6fc38de127b7c8c4361fc38b57d23b6d684ba700ae8e1d07433bb4f28b0d800"
+    },
+    {
+      "path": "src/shaders.hlsl",
+      "size": 53702,
+      "sha256": "2ad091dc17a94084f160656f1bedd7fb76dbe0691e6a2908bd952cd94695b8e2"
+    }
+  ]
+}

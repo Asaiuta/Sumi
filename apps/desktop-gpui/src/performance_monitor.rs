@@ -12,6 +12,7 @@ use std::{
 #[derive(Default)]
 struct Controller {
     window: Option<WindowHandle<Monitor>>,
+    opening: Option<Task<()>>,
     main_renders: Cell<u32>,
 }
 impl Global for Controller {}
@@ -44,14 +45,23 @@ pub(crate) fn init(main: AnyWindowHandle, cx: &mut App) {
 }
 
 fn close(cx: &mut App) {
-    if let Some(handle) = cx.global_mut::<Controller>().window.take() {
+    let handle = {
+        let owner = cx.global_mut::<Controller>();
+        owner.opening = None;
+        owner.window.take()
+    };
+    if let Some(handle) = handle {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
 }
 
 fn sync(main: AnyWindowHandle, cx: &mut App) {
     let enabled = cx.global::<Preferences>().show_performance_monitor;
-    if enabled == cx.global::<Controller>().window.is_some() {
+    let active = {
+        let owner = cx.global::<Controller>();
+        owner.window.is_some() || owner.opening.is_some()
+    };
+    if enabled == active {
         return;
     }
     if !enabled {
@@ -76,7 +86,7 @@ fn sync(main: AnyWindowHandle, cx: &mut App) {
         },
     );
     cx.global::<Controller>().main_renders.set(0);
-    let opened = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: display.map(|display| display.id()),
@@ -89,18 +99,32 @@ fn sync(main: AnyWindowHandle, cx: &mut App) {
         },
         |window, cx| cx.new(|cx| Monitor::new(window, cx)),
     );
-    match opened {
-        Ok(handle) => cx.global_mut::<Controller>().window = Some(handle),
-        Err(error) => {
-            crate::feedback::show(
-                crate::i18n::error(&error)
-                    .context("settings.performance_monitor_open_error", "error"),
-                true,
-                cx,
-            );
-            preferences::change(cx, |p| p.show_performance_monitor = false);
-        }
-    }
+    let task = cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            cx.global_mut::<Controller>().opening = None;
+            let keep = cx.global::<Preferences>().show_performance_monitor;
+            match opened {
+                Ok(handle) if keep => {
+                    cx.global_mut::<Controller>().window = Some(handle);
+                }
+                Ok(handle) => {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                Err(error) if keep => {
+                    crate::feedback::show(
+                        crate::i18n::error(&error)
+                            .context("settings.performance_monitor_open_error", "error"),
+                        true,
+                        cx,
+                    );
+                    preferences::change(cx, |p| p.show_performance_monitor = false);
+                }
+                Err(_) => {}
+            }
+        });
+    });
+    cx.global_mut::<Controller>().opening = Some(task);
 }
 
 pub(crate) fn record_main_render(cx: &App) {
