@@ -1,11 +1,11 @@
 //! Off-thread construction of source-rate DSP chains.
 use super::eq_handoff::{EqGate, GatedEqPreamp};
-use super::{ConvolverChainRegistration, LockfreeDspContext, TrackedConvolverProcessor};
+use super::{ConvolverChainRegistration, LockfreeDspContext};
 use crate::processor::{
     ConvolverControl, ConvolverProcessor, CrossfeedProcessor, DspChain, DynamicLoudnessProcessor,
     IirEqProcessor, PeakLimiterProcessor, SaturationProcessor, VolumeProcessor,
 };
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 
 impl LockfreeDspContext {
     /// Build a DSP chain plus the convolver registration that owns its kernel
@@ -65,15 +65,8 @@ impl LockfreeDspContext {
 
         let convolver = ConvolverProcessor::new(convolver_control.clone())
             .map_err(|error| format!("Failed to create convolver stage: {error}"))?;
-        // The liveness flag must be owned by the chain, not derived from core
-        // state, so the registry can tell an idle live chain from a dropped one.
-        let chain_alive = Arc::new(AtomicBool::new(true));
         chain
-            .add(TrackedConvolverProcessor {
-                inner: convolver,
-                alive: Arc::clone(&chain_alive),
-                eq_gate: Arc::clone(&eq_gate),
-            })
+            .add(convolver)
             .map_err(|error| format!("Failed to add convolver stage: {error}"))?;
 
         chain
@@ -111,7 +104,6 @@ impl LockfreeDspContext {
             chain,
             ConvolverChainRegistration {
                 control: convolver_control,
-                chain_alive,
                 eq_gate,
             },
         ))

@@ -1,7 +1,5 @@
 use super::*;
-use crate::player::dsp::{
-    ConvolverChainRegistration, DspContextParameters, LockfreeDspContext, TrackedConvolverProcessor,
-};
+use crate::player::dsp::{ConvolverChainRegistration, DspContextParameters, LockfreeDspContext};
 use crate::player::settings_runtime::RuntimeSettingsState;
 use crate::processor::*;
 
@@ -10,7 +8,7 @@ use crate::processor::*;
 struct Chain {
     head: GatedEqPreamp,
     iir: IirEqProcessor,
-    tail: TrackedConvolverProcessor,
+    tail: ConvolverProcessor,
     control: ConvolverControl,
     gate: Arc<EqGate>,
 }
@@ -25,7 +23,6 @@ impl Chain {
         let control = ConvolverControl::new(false);
         let gate = Arc::new(EqGate::new());
         let kind = Arc::new(AtomicEqKind::new());
-        let alive = Arc::new(AtomicBool::new(true));
         let head = GatedEqPreamp::new(
             ctx.eq_preamp_params.clone(),
             2,
@@ -34,16 +31,11 @@ impl Chain {
             control.clone(),
         );
         let iir = IirEqProcessor::new(2, 48_000., ctx.eq_params.clone(), kind);
-        let mut tail = TrackedConvolverProcessor {
-            inner: ConvolverProcessor::new(control.clone()).unwrap(),
-            alive: alive.clone(),
-            eq_gate: gate.clone(),
-        };
+        let mut tail = ConvolverProcessor::new(control.clone()).unwrap();
         tail.set_sample_rate(48_000).unwrap();
         ctx.register_convolver_control(
             ConvolverChainRegistration {
                 control: control.clone(),
-                chain_alive: alive,
                 eq_gate: gate.clone(),
             },
             48_000,

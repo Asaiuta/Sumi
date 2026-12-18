@@ -238,6 +238,15 @@ impl ConvolverControl {
         self.inner.enabled.load(Ordering::Acquire)
     }
 
+    /// Whether an audio consumer currently holds a live lease on this control handle.
+    ///
+    /// Unlike [`Self::is_quiescent`], this remains `true` for a live
+    /// [`super::ConvolverProcessor`] that is merely idle (disabled or with no
+    /// published kernel), and transitions to `false` once that processor is dropped.
+    pub fn has_live_consumer(&self) -> bool {
+        self.inner.consumer_active.load(Ordering::Acquire)
+    }
+
     /// Authoritative teardown check for a stopped publisher set.
     pub fn is_quiescent(&self) -> bool {
         self.is_quiescent_with_slot_check_hook(|| {})

@@ -589,3 +589,20 @@ fn drained_generation_acknowledgement_handles_wrapping_publication() {
     assert_eq!(status.audio_drained_generation, 0);
     assert!(control.is_quiescent());
 }
+
+#[test]
+fn has_live_consumer_tracks_processor_lifetime_separately_from_quiescence() {
+    let control = ConvolverControl::new(false);
+    assert!(!control.has_live_consumer());
+    assert!(control.is_quiescent());
+
+    let processor = ConvolverProcessor::new(control.clone()).unwrap();
+    assert!(control.has_live_consumer());
+    assert!(
+        control.is_quiescent(),
+        "an idle live consumer is quiescent while still alive"
+    );
+
+    drop(processor);
+    assert!(!control.has_live_consumer());
+}

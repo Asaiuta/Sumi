@@ -10,7 +10,6 @@ pub mod credential_protection;
 pub mod cue_sheet;
 pub mod diagnostics;
 pub mod download;
-pub mod eq_preamp;
 pub mod library_catalog;
 pub mod metadata;
 pub mod player;

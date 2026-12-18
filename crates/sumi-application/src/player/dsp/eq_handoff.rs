@@ -3,10 +3,9 @@
 //! receipt before allowing IIR again. All callback operations are bounded atomics.
 use super::RegisteredConvolver;
 use crate::audio_block::AudioBlockMut;
-use crate::processor::{AtomicEqKind, EqKind};
 use crate::processor::{
-    ConvolverControl, FFTConvolver, FixedInPlaceProcessor, ProcessBuffers, ProcessError,
-    ProcessProgress, StreamingProcessor,
+    AtomicEqKind, AtomicEqPreampParams, ConvolverControl, EqKind, EqPreampProcessor, FFTConvolver,
+    FixedInPlaceProcessor, ProcessBuffers, ProcessError, ProcessProgress, StreamingProcessor,
 };
 use std::sync::atomic::AtomicU64;
 use std::sync::{
@@ -21,7 +20,6 @@ pub(super) struct EqGate {
     ready: AtomicU64,
     generation: AtomicU64,
     drain: AtomicBool,
-    candidate: AtomicU64,
     applied: AtomicU64,
 }
 impl EqGate {
@@ -33,7 +31,6 @@ impl EqGate {
             ready: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             drain: AtomicBool::new(false),
-            candidate: AtomicU64::new(0),
             applied: AtomicU64::new(0),
         }
     }
@@ -51,8 +48,7 @@ impl EqGate {
     pub(super) fn is_applied(&self, epoch: u64) -> bool {
         self.applied.load(Ordering::Acquire) == epoch
     }
-    pub(super) fn confirm_processed(&self) {
-        let epoch = self.candidate.load(Ordering::Relaxed);
+    pub(super) fn confirm_applied(&self, epoch: u64) {
         if epoch != 0 && epoch == self.requested.load(Ordering::Acquire) {
             self.applied.store(epoch, Ordering::Release);
         }
@@ -68,7 +64,7 @@ impl EqGate {
 }
 
 pub(super) struct GatedEqPreamp {
-    inner: crate::eq_preamp::EqPreampProcessor,
+    inner: EqPreampProcessor,
     gate: Arc<EqGate>,
     kind: Arc<AtomicEqKind>,
     control: ConvolverControl,
@@ -77,14 +73,14 @@ pub(super) struct GatedEqPreamp {
 }
 impl GatedEqPreamp {
     pub(super) fn new(
-        params: Arc<crate::eq_preamp::AtomicEqPreampParams>,
+        params: Arc<AtomicEqPreampParams>,
         channels: usize,
         gate: Arc<EqGate>,
         kind: Arc<AtomicEqKind>,
         control: ConvolverControl,
     ) -> Self {
         Self {
-            inner: crate::eq_preamp::EqPreampProcessor::new(params, channels),
+            inner: EqPreampProcessor::new(params, channels),
             gate,
             kind,
             control,
@@ -143,9 +139,9 @@ impl StreamingProcessor for GatedEqPreamp {
         if !self.allowed {
             self.gate.held.store(epoch, Ordering::Release);
         }
-        self.gate
-            .candidate
-            .store(if applied { epoch } else { 0 }, Ordering::Relaxed);
+        if applied && progress.produced_frames() > 0 {
+            self.gate.confirm_applied(epoch);
+        }
         Ok(progress)
     }
     fn finish(&mut self, output: AudioBlockMut<'_>) -> Result<ProcessProgress, ProcessError> {

@@ -1,17 +1,12 @@
 //! Control-side DSP construction, convolver registration and EQ publication.
 //! Chains are built here and transferred to an output callback; mutexes and
 //! kernel allocation belong exclusively to this control-side owner.
-use crate::audio_block::AudioBlockMut;
 use crate::processor::{
     AtomicCrossfeedParams, AtomicDynamicLoudnessParams, AtomicDynamicLoudnessTelemetry,
-    AtomicIirEqParams, AtomicNoiseShaperParams, AtomicPeakLimiterParams, AtomicSaturationParams,
-    AtomicVolumeParams, ConvolverControl, ConvolverProcessor, FFTConvolver, FixedInPlaceProcessor,
-    ProcessBuffers, ProcessError, ProcessProgress, StreamingProcessor,
+    AtomicEqPreampParams, AtomicIirEqParams, AtomicNoiseShaperParams, AtomicPeakLimiterParams,
+    AtomicSaturationParams, AtomicVolumeParams, ConvolverControl, FFTConvolver,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 mod chain;
 mod eq_handoff;
@@ -26,94 +21,19 @@ pub(super) struct EqTransitionRequest {
     pub preamp_gain: f32,
 }
 
-/// `ConvolverProcessor` plus an application-owned liveness flag.
-///
-/// `ConvolverControl::is_quiescent()` is core's teardown check for a *stopped*
-/// publisher set; it also returns `true` for a control whose consumer is very
-/// much alive but simply idle (enabled false, no published/retired kernel). Core
-/// exposes no public liveness signal — `consumer_active` is private and its
-/// `ConsumerLease` only clears inside `ConvolverProcessor::drop`. Probing core
-/// state therefore cannot distinguish "consumer gone" from "consumer idle", and
-/// pruning the registry on `is_quiescent()` silently forgets a live chain, after
-/// which a later IR/FIR load publishes into nothing and convolution goes
-/// inaudible.
-///
-/// So the app tracks liveness itself. This wrapper owns the real convolver
-/// consumer, so it is moved, parked, and dropped exactly with it — including
-/// with the owning DSP context. Its `Drop` clears the shared flag, which is
-/// the only signal [`LockfreeDspContext`] prunes on. Every trait method
-/// delegates unchanged and `name()` still reports `"Convolver"`, so the chain's
-/// stage identity and canonical order are unaffected.
-struct TrackedConvolverProcessor {
-    inner: ConvolverProcessor,
-    alive: Arc<AtomicBool>,
-    eq_gate: Arc<EqGate>,
-}
-
-impl Drop for TrackedConvolverProcessor {
-    fn drop(&mut self) {
-        self.alive.store(false, Ordering::Release);
-    }
-}
-
-impl StreamingProcessor for TrackedConvolverProcessor {
-    fn name(&self) -> &'static str {
-        self.inner.name()
-    }
-
-    fn process(&mut self, buffers: ProcessBuffers<'_>) -> Result<ProcessProgress, ProcessError> {
-        let progress = self.inner.process(buffers)?;
-        if progress.produced_frames() > 0 {
-            self.eq_gate.confirm_processed();
-        }
-        Ok(progress)
-    }
-
-    fn finish(&mut self, output: AudioBlockMut<'_>) -> Result<ProcessProgress, ProcessError> {
-        self.inner.finish(output)
-    }
-
-    fn reset(&mut self) -> Result<(), ProcessError> {
-        self.inner.reset()
-    }
-
-    fn latency(&self) -> crate::processor::FrameDuration {
-        self.inner.latency()
-    }
-
-    fn tail(&self) -> crate::processor::TailSpec {
-        self.inner.tail()
-    }
-
-    fn tail_energy_observation_barrier(&self) -> bool {
-        self.inner.tail_energy_observation_barrier()
-    }
-
-    fn output_sample_rate_hz(&self, input_sample_rate_hz: u32) -> Result<u32, ProcessError> {
-        self.inner.output_sample_rate_hz(input_sample_rate_hz)
-    }
-
-    fn set_sample_rate(&mut self, sample_rate_hz: u32) -> Result<(), ProcessError> {
-        self.inner.set_sample_rate(sample_rate_hz)
-    }
-}
-
-impl FixedInPlaceProcessor for TrackedConvolverProcessor {}
-
 /// A registered chain's convolver control plus the state needed to publish into
-/// it and to know when its owning chain is gone.
+/// it. Liveness follows `ConvolverControl::has_live_consumer()`, which clears
+/// when the chain's `ConvolverProcessor` drops.
 struct RegisteredConvolver {
     control: ConvolverControl,
     sample_rate_hz: u32,
-    /// Cleared by `TrackedConvolverProcessor::drop` when the chain is freed.
-    chain_alive: Arc<AtomicBool>,
     eq_gate: Arc<EqGate>,
     pending_eq: Option<PendingEq>,
 }
 
 impl RegisteredConvolver {
     fn chain_is_alive(&self) -> bool {
-        self.chain_alive.load(Ordering::Acquire)
+        self.control.has_live_consumer()
     }
 }
 
@@ -124,7 +44,6 @@ impl RegisteredConvolver {
 /// kernels are reclaimed off the audio thread.
 pub struct ConvolverChainRegistration {
     control: ConvolverControl,
-    chain_alive: Arc<AtomicBool>,
     eq_gate: Arc<EqGate>,
 }
 
@@ -166,7 +85,7 @@ impl Default for DspContextParameters {
 pub struct LockfreeDspContext {
     /// Lock-free parameter references (shared with main thread, read atomically)
     pub eq_params: Arc<AtomicIirEqParams>,
-    pub eq_preamp_params: Arc<crate::eq_preamp::AtomicEqPreampParams>,
+    pub eq_preamp_params: Arc<AtomicEqPreampParams>,
     pub saturation_params: Arc<AtomicSaturationParams>,
     pub crossfeed_params: Arc<AtomicCrossfeedParams>,
     pub limiter_params: Arc<AtomicPeakLimiterParams>,
@@ -186,7 +105,7 @@ impl LockfreeDspContext {
     pub(super) fn from_params(params: DspContextParameters) -> Self {
         Self {
             eq_params: params.eq_params,
-            eq_preamp_params: Arc::new(crate::eq_preamp::AtomicEqPreampParams::new()),
+            eq_preamp_params: Arc::new(AtomicEqPreampParams::new()),
             saturation_params: params.saturation_params,
             crossfeed_params: params.crossfeed_params,
             limiter_params: params.limiter_params,
@@ -206,17 +125,12 @@ impl LockfreeDspContext {
         sample_rate_hz: u32,
     ) {
         let mut publication = self.eq_publication.lock();
-        let ConvolverChainRegistration {
-            control,
-            chain_alive,
-            eq_gate,
-        } = registration;
+        let ConvolverChainRegistration { control, eq_gate } = registration;
         let source = publication.fir.as_ref();
         let fir = source.is_some();
         let mut entry = RegisteredConvolver {
             control,
             sample_rate_hz,
-            chain_alive,
             eq_gate,
             pending_eq: None,
         };

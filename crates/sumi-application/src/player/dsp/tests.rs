@@ -1,5 +1,6 @@
 use super::*;
 use crate::processor::{AtomicDynamicLoudnessTelemetry, DspChain};
+use std::sync::atomic::Ordering;
 
 fn process_full_block(
     ctx: &LockfreeDspContext,

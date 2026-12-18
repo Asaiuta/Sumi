@@ -34,6 +34,7 @@ mod atomic_f64;
 mod convolver;
 mod crossfeed;
 mod dynamic_loudness;
+mod eq_preamp;
 mod fir_design;
 mod fir_eq;
 mod iir_eq;
@@ -64,6 +65,7 @@ pub use convolver::{
 };
 pub use crossfeed::{Crossfeed, CrossfeedSettings};
 pub use dynamic_loudness::{DynamicLoudness, LOUDNESS_BANDS, LOUDNESS_BANDS_N};
+pub use eq_preamp::{AtomicEqPreampParams, EqPreampProcessor, EQ_PREAMP_TRANSITION_FRAMES};
 pub use fir_eq::{FirEq, FirPhaseMode, STANDARD_BANDS};
 pub use iir_eq::{IirEqualizer, EQ_BAND_FREQUENCIES_HZ};
 pub use loudness::{

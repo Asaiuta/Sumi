@@ -111,7 +111,7 @@ pub struct AudioPlayer {
     // ═══════════════════════════════════════════════════════════════
     /// Lock-free EQ parameters - use this for real-time EQ updates
     pub lockfree_eq_params: Arc<AtomicIirEqParams>,
-    pub lockfree_eq_preamp_params: Arc<crate::eq_preamp::AtomicEqPreampParams>,
+    pub lockfree_eq_preamp_params: Arc<crate::processor::AtomicEqPreampParams>,
     eq_runtime_configuration: Option<fir_eq_api::EqRuntimeConfiguration>,
     /// Lock-free saturation parameters
     pub lockfree_saturation_params: Arc<AtomicSaturationParams>,
@@ -202,7 +202,7 @@ impl AudioPlayer {
         // Initialize lock-free parameter structures
         // ═══════════════════════════════════════════════════════════════
         let lockfree_eq_params = Arc::new(AtomicIirEqParams::new());
-        let lockfree_eq_preamp_params = Arc::new(crate::eq_preamp::AtomicEqPreampParams::new());
+        let lockfree_eq_preamp_params = Arc::new(crate::processor::AtomicEqPreampParams::new());
         let lockfree_saturation_params = Arc::new(AtomicSaturationParams::new());
         let lockfree_crossfeed_params = Arc::new(AtomicCrossfeedParams::new());
         let lockfree_limiter_params = Arc::new(AtomicPeakLimiterParams::new());
