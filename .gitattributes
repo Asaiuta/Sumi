@@ -8,6 +8,9 @@
 # Publication and recorded evidence use original byte-level SHA-256 identities.
 vendor/gpui-base/** -text
 vendor/gpui-base-source.json -text
+vendor/gpui/** -text -eol
+vendor/gpui-platform-windows/** -text -eol
+vendor/gpui-renderer-d3d11/** -text -eol
 vendor/gpui-pre/** -text
 vendor/gpui-pre-apple/** -text
 vendor/gpui-pre-linux/** -text

@@ -134,10 +134,10 @@
           "src/shaders.hlsl": "9c559e69d73c417f3f5f23fd5d4983e278817775c325598770ff8427b8726cb8"
         },
         "added": {
-          "src/directx_atlas/tests/blur.rs": "24903a2fd18d63df2adf70de73fa310c026d193d1a9a835cba771de5cbdb21d7",
+          "src/directx_atlas/tests/blur.rs": "51c1f75ed920e76edc4878de26d7c07bd5f23ce9ce4cab03e7b38f38e7bfd90d",
           "src/directx_atlas/tests/mask.rs": "7dee14b9588e210b9260563a03dc8d45d1232a89067f8794825dd7595b9bb7a7",
           "src/directx_blur.rs": "8ca08e58bcde2cbc838edb662c43f107c677e1f87720494c34a2742c9cf76e1d",
-          "src/image_blur.hlsl": "c6fa0e195e1b5bf9ea273d4b3cd41beaf2b5d7c9091b414fe97e12086e02334e"
+          "src/image_blur.hlsl": "e5acab64e7448aa14e4db163beb64e7cb039a131719ba37559515f7351c1d5f1"
         },
         "removed": [
           "Cargo.lock"
