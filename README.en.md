@@ -83,18 +83,19 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 
 - **Four full-screen layouts** — classic, full cover, full lyrics and Apple Music style, with blurred artwork backdrops, automatic immersive mode and a live spectrum.
 - Word-level highlighting, translations and per-line romanization, spring scrolling with tunable physics, timing offset, and credits filtering; a **local lyrics folder** can be added (TTML / LRC preferred).
-- **Standalone desktop lyrics** — floating on top, one-click lock, two-line display, word-level highlighting, outline and translucent backdrop, with per-language font settings for Chinese, Japanese, Korean and English.
+- **Standalone desktop lyrics, Dynamic Island and taskbar lyrics** — desktop lyrics float on top with one-click lock, two-line display, word-level highlighting, outline, translucent backdrop, and per-language fonts for Chinese, Japanese, Korean and English; Dynamic Island and taskbar lyric surfaces are also supported.
 
 ### Library, tags and statistics
 
 - Add a music folder and Sumi scans it and watches for changes; browse by song, artist, album or folder tree with multi-disc grouping, plus pinyin and natural numeric sorting, in-page filtering, batch actions, playlists / queue / playback history.
-- **Network media sources** — WebDAV folders can be added as library sources, and the connection can be tested before saving.
+- **Network media sources** — WebDAV folders can be added as library sources, and Subsonic / Navidrome / Jellyfin / Emby media servers can be configured and tested in Media Sources settings before saving.
 - **Built-in metadata editor** — edit title, artist, album, cover and embedded lyrics for a single track or a batch (up to 200), with online tag and cover matching.
 - A 90-day listening heatmap, preferred listening hours, lossless track ratio, and rankings of your most-played songs / albums / artists.
 
 ### Desktop integration
 
-- Light / dark / follow-system / artwork-derived themes, a customizable sidebar, live Chinese/English switching, global hotkeys, configuration backup and restore.
+- Light / dark / follow-system / artwork-derived themes, custom window wallpaper, a customizable sidebar, live Chinese/English switching, global hotkeys, HTTP / HTTPS / SOCKS5 proxy settings, selective local cache management, and v3 portable configuration backup and restore.
+- **Last.fm integration** — supports account authorization, Now Playing, scrobbling and love sync (real-account verification still requires configured API credentials).
 - Deep Windows integration: system media controls (SMTC), taskbar playback progress, thumbnail controls and cover preview.
 - **Local AI playback control (MCP)** — off by default, with encrypted key storage and configuration for mainstream AI clients. Search the local library, read track details, replace the queue and play, append, or schedule a track next. Read-only resources expose playback status, the queue, lyrics, artwork, the library overview, and local playlists.
 - **VCP integration** — enable the Sumi music node under Settings → AI Integration → VCP to give VCPToolBox agents access to local search, queue context, and playback controls. Queue replacement requires its own grant. [Setup and commands](docs/vcp-integration-design.md)
@@ -122,9 +123,9 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 | Module | Details |
 | --- | --- |
 | Local playback and audio | Multi-format decoding, CUE splitting, WASAPI exclusive mode, IIR/FIR EQ, loudness normalization, speed and pitch, A-B loop, sleep timer, audio recognition |
-| Library and organization | Multi-folder watching, playlists / queue / history, batch metadata editing, listening statistics, WebDAV network media sources |
-| Lyrics | Word-level highlighting, translations and romanization, four full-screen layouts, desktop lyrics, local lyrics folder |
-| System integration | Themes and artwork-derived colors, Chinese/English UI, global hotkeys, SMTC and taskbar, local MCP control |
+| Library and organization | Multi-folder watching, playlists / queue / history, batch metadata editing, listening statistics, WebDAV and media server configuration/testing |
+| Lyrics | Word-level highlighting, translations and romanization, four full-screen layouts, desktop / Dynamic Island / taskbar lyrics, local lyrics folder |
+| System integration | Themes and artwork-derived colors, custom window wallpaper, Chinese/English UI, global hotkeys, HTTP/HTTPS/SOCKS5 proxy, SMTC and taskbar, local MCP / VCP control, Last.fm integration |
 | Online music | NetEase login, daily recommendations, personal FM, heartbeat mode, cloud drive, comments and download management, plus QQ Music / Kugou search, details and lyrics |
 
 ### Being polished
@@ -140,11 +141,10 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 | Area | Notes |
 | --- | --- |
 | Advanced lyrics | Online multi-source selection, annotations and per-word romanization, backing vocals, more rendering modes |
-| Media servers | Subsonic / Navidrome / Jellyfin / Emby aggregation |
-| Dynamic island / taskbar lyrics | A separate lyrics window is still being planned |
-| Distribution | A per-user Windows installer is published via Inno Setup. Current builds support manual and startup update checks, channel selection in About, and links to GitHub releases. Code signing, in-app installation, and macOS / Linux builds are pending |
+| Media servers | Subsonic / Navidrome / Jellyfin / Emby library browsing and aggregation (server setup, testing, and queue playback resolution are already in place) |
+| Distribution | A per-user Windows installer is published via Inno Setup. Current builds support manual and startup update checks, channel selection in About, and links to GitHub releases. Code signing, in-app installation, and macOS / Linux release builds are pending (Linux platform adapters and CI are in place) |
 | AutoMix | Currently a fixed 500 ms crossfade; automatic cue points, beat alignment and mix component management are not implemented |
-| Listening ecosystem | Network proxy, Last.fm scrobbling, Discord presence |
+| Listening ecosystem | Last.fm real-account verification, Discord presence |
 | Plugins | Native plugin host, permission model and third-party extensions |
 
 ## Get it and try it
