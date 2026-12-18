@@ -669,9 +669,26 @@ pub(crate) fn load_validated_path_for_playback(
     autoplay: bool,
     history_kind: &'static str,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    load_validated_path_for_playback_at(data, path, source_key, autoplay, history_kind, 0.0)
+}
+
+pub(crate) fn load_validated_path_for_playback_at(
+    data: &Arc<AppState>,
+    path: &str,
+    source_key: Option<&str>,
+    autoplay: bool,
+    history_kind: &'static str,
+    start_position: f64,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     crate::application::playback::radio::exit(data);
     let resolved = resolve_media_source(&data.app_db, path, source_key)?;
-    load_resolved_media_source_for_playback(data, resolved, autoplay, history_kind)
+    load_resolved_media_source_for_playback_at(
+        data,
+        resolved,
+        autoplay,
+        history_kind,
+        start_position,
+    )
 }
 
 pub(crate) fn load_public_path_for_playback(
@@ -680,6 +697,16 @@ pub(crate) fn load_public_path_for_playback(
     autoplay: bool,
     history_kind: &'static str,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
+    load_public_path_for_playback_at(data, path, autoplay, history_kind, 0.0)
+}
+
+pub(crate) fn load_public_path_for_playback_at(
+    data: &Arc<AppState>,
+    path: &str,
+    autoplay: bool,
+    history_kind: &'static str,
+    start_position: f64,
+) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     if history_kind != "personal_fm" {
         crate::application::playback::radio::exit(data);
     }
@@ -687,14 +714,21 @@ pub(crate) fn load_public_path_for_playback(
         Some(cue) => cue,
         None => resolve_public_media_source(path)?,
     };
-    load_resolved_media_source_for_playback(data, resolved, autoplay, history_kind)
+    load_resolved_media_source_for_playback_at(
+        data,
+        resolved,
+        autoplay,
+        history_kind,
+        start_position,
+    )
 }
 
-fn load_resolved_media_source_for_playback(
+fn load_resolved_media_source_for_playback_at(
     data: &Arc<AppState>,
     resolved: ResolvedMediaSource,
     autoplay: bool,
     history_kind: &'static str,
+    start_position: f64,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     data.playback.advance_intent();
     let path = resolved.path;
@@ -709,7 +743,7 @@ fn load_resolved_media_source_for_playback(
                 &resolved.access,
                 resolved.cue_range_ticks,
                 autoplay,
-                0.0,
+                start_position,
             )
             .map_err(AppError::Failed)?;
         (capture_player_state(&player), player.shared_state())

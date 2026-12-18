@@ -27,6 +27,8 @@ use sumi_ncm_api::NcmScrobbleSourceKind;
 pub struct OnlineDomainState {
     pub(super) stream_qualities: Mutex<super::online::StreamQualities>,
     pub(super) motion_cache_epoch: AtomicU64,
+    pub(super) cover_cache_epoch: AtomicU64,
+    pub(super) remote_cover_writes: AtomicU64,
     pub(super) uploads: super::cloud_upload::Queue,
     pub(crate) daily: super::ncm::daily::DailyRequests,
     pub(crate) account_revision: AtomicU64,
@@ -138,7 +140,7 @@ pub struct PlaybackDomainState {
     pub(crate) heartbeat_user: AtomicU64,
     pub(crate) ab_loop: playback::ab_loop::AbLoopSupervisor,
     pub(crate) sleep_timer: playback::sleep_timer::SleepTimer,
-    pub(crate) queue_preparation: Mutex<Option<playback::queue_source::QueuePreparationId>>,
+    pub(crate) queue_preparation: Mutex<Option<playback::queue_source::PendingQueuePreparation>>,
     pub(crate) queue_source_refresh_attempt:
         Mutex<Option<playback::queue_source::QueueSourceRefreshId>>,
     pub(crate) queue_load_autoplay: std::sync::atomic::AtomicBool,
@@ -148,13 +150,17 @@ pub struct PlaybackDomainState {
     pub active_session_id: Mutex<Option<i64>>,
     /// Backend-owned NCM scrobble session accumulator
     pub ncm_scrobble: Mutex<NcmScrobbleState>,
-    pub(crate) lastfm_scrobble: Mutex<HashMap<i64, playback::lastfm_scrobble::Session>>,
+    pub(crate) lastfm_scrobble: Mutex<HashMap<i64, playback::lastfm_dispatch::TrackedSession>>,
     pub(crate) listening: Mutex<playback::listening::ListeningState>,
 }
 
 impl PlaybackDomainState {
     pub(in crate::application) fn advance_intent(&self) -> PlaybackIntentToken {
-        self.intent.advance()
+        let token = self.intent.advance();
+        if let Some(pending) = self.queue_preparation.lock().take() {
+            pending.cancel();
+        }
+        token
     }
 
     pub(in crate::application) fn current_intent(&self) -> PlaybackIntentToken {

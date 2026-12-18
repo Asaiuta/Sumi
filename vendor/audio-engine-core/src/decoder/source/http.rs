@@ -23,7 +23,8 @@ use super::{
     HttpAccessPolicy, HttpMediaLocation, HttpRequestAuth, BYTES_PER_MIB,
 };
 use crate::decoder::error::{
-    network_error_to_decoder_error, with_network_retry, with_network_retry_classified, NetworkError,
+    network_error_to_decoder_error, with_network_retry, with_network_retry_classified,
+    with_stream_reconnect_retry, NetworkError,
 };
 
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -759,18 +760,22 @@ impl RangeStream {
         if fetch_len == 0 {
             return Ok(());
         }
-        let fetch = with_network_retry("HTTP stream Range GET", || {
-            fetch_range_once(
-                &self.client,
-                &self.url,
-                self.authentication.as_ref(),
-                &self.policy,
-                self.position,
-                fetch_len,
-                Some(self.content_length),
-                self.cancel_token.as_ref(),
-            )
-        })
+        let fetch = with_stream_reconnect_retry(
+            "HTTP stream Range GET",
+            self.cancel_token.as_ref(),
+            || {
+                fetch_range_once(
+                    &self.client,
+                    &self.url,
+                    self.authentication.as_ref(),
+                    &self.policy,
+                    self.position,
+                    fetch_len,
+                    Some(self.content_length),
+                    self.cancel_token.as_ref(),
+                )
+            },
+        )
         .map_err(network_error_to_io_error)?;
         self.buffer_start = self.position;
         self.buffer = fetch.body;

@@ -11,10 +11,14 @@ pub(crate) enum PlaybackUpdate {
     Scrobble(Scrobble),
 }
 
-/// Monotonic playback clock for one queue occurrence. It is intentionally
-/// separate from NCM markers: Last.fm has different thresholds and identity.
+/// Monotonic playback clock for one queue occurrence, bound to the Last.fm
+/// account generation that was connected when playback started. Timing is
+/// tracked independently of metadata readiness so late tags still report.
 pub(crate) struct Session {
-    track: TrackMetadata,
+    account_generation: u64,
+    artist: Option<String>,
+    title: Option<String>,
+    album: Option<String>,
     duration: Option<Duration>,
     accumulated: Duration,
     segment_started: Option<Instant>,
@@ -24,29 +28,57 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(
-        artist: impl Into<String>,
-        title: impl Into<String>,
-        album: Option<String>,
-        duration_secs: Option<f64>,
-    ) -> Self {
-        let duration = duration_secs
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .and_then(|value| Duration::try_from_secs_f64(value).ok());
-        let duration_seconds =
-            duration.map(|value| value.as_secs().min(u64::from(u32::MAX)) as u32);
-        let mut track = TrackMetadata::new(artist, title);
-        track.album = album;
-        track.duration = duration_seconds;
+    pub(crate) fn new(account_generation: u64) -> Self {
         Self {
-            track,
-            duration,
+            account_generation,
+            artist: None,
+            title: None,
+            album: None,
+            duration: None,
             accumulated: Duration::ZERO,
             segment_started: None,
             started_at_epoch_secs: None,
             now_playing_offered: false,
             scrobble_offered: false,
         }
+    }
+
+    pub(crate) fn account_generation(&self) -> u64 {
+        self.account_generation
+    }
+
+    /// Fill missing metadata fields without overwriting already populated values
+    /// (for example, CUE or library-enriched track metadata).
+    pub(crate) fn update_metadata(
+        &mut self,
+        artist: Option<&str>,
+        title: Option<&str>,
+        album: Option<&str>,
+        duration_secs: Option<f64>,
+    ) {
+        if self.scrobble_offered {
+            return;
+        }
+        if self.artist.is_none() {
+            self.artist = normalize_text(artist);
+        }
+        if self.title.is_none() {
+            self.title = normalize_text(title);
+        }
+        if self.album.is_none() {
+            self.album = normalize_text(album);
+        }
+        if self.duration.is_none() {
+            self.duration = parse_duration(duration_secs);
+        }
+    }
+
+    pub(crate) fn needs_metadata(&self) -> bool {
+        !self.scrobble_offered
+            && (self.artist.is_none()
+                || self.title.is_none()
+                || self.album.is_none()
+                || self.duration.is_none())
     }
 
     /// Reconcile an audible-playback sample. Loading, paused and stopped time
@@ -68,13 +100,16 @@ impl Session {
             self.accumulated += now.saturating_duration_since(started);
         }
 
+        let Some(track) = self.resolved_track() else {
+            return Vec::new();
+        };
+
         let mut updates = Vec::with_capacity(2);
-        if audible && !self.now_playing_offered && self.metadata_valid() {
+        if audible && !self.now_playing_offered {
             self.now_playing_offered = true;
-            updates.push(PlaybackUpdate::Started(self.track.clone()));
+            updates.push(PlaybackUpdate::Started(track.clone()));
         }
         if !self.scrobble_offered
-            && self.metadata_valid()
             && self.duration.is_none_or(|duration| {
                 duration > Duration::from_secs(u64::from(MIN_TRACK_DURATION_SECS))
             })
@@ -82,16 +117,30 @@ impl Session {
             && let Some(timestamp) = self.started_at_epoch_secs
         {
             self.scrobble_offered = true;
-            updates.push(PlaybackUpdate::Scrobble(Scrobble {
-                track: self.track.clone(),
-                timestamp,
-            }));
+            updates.push(PlaybackUpdate::Scrobble(Scrobble { track, timestamp }));
         }
         updates
     }
 
     pub(crate) fn finish(&mut self, now: Instant) -> Vec<PlaybackUpdate> {
         self.sync(false, now, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_test_accumulated(&mut self, elapsed: Duration, started_at: i64) {
+        self.accumulated += elapsed;
+        self.started_at_epoch_secs.get_or_insert(started_at);
+    }
+
+    fn resolved_track(&self) -> Option<TrackMetadata> {
+        let artist = self.artist.as_ref()?;
+        let title = self.title.as_ref()?;
+        let mut track = TrackMetadata::new(artist, title);
+        track.album = self.album.clone();
+        track.duration = self
+            .duration
+            .map(|value| value.as_secs().min(u64::from(u32::MAX)) as u32);
+        Some(track)
     }
 
     fn played(&self, now: Instant) -> Duration {
@@ -106,10 +155,19 @@ impl Session {
             .map(|duration| duration.div_f32(2.0).min(MAX_SCROBBLE_THRESHOLD))
             .unwrap_or(MAX_SCROBBLE_THRESHOLD)
     }
+}
 
-    fn metadata_valid(&self) -> bool {
-        !self.track.artist.trim().is_empty() && !self.track.track.trim().is_empty()
-    }
+fn normalize_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_duration(duration_secs: Option<f64>) -> Option<Duration> {
+    duration_secs
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .and_then(|value| Duration::try_from_secs_f64(value).ok())
 }
 
 #[cfg(test)]
@@ -117,8 +175,19 @@ mod tests {
     use super::{MIN_TRACK_DURATION_SECS, PlaybackUpdate, Session};
     use std::time::{Duration, Instant};
 
+    fn session_with(
+        artist: Option<&str>,
+        title: Option<&str>,
+        album: Option<&str>,
+        duration: Option<f64>,
+    ) -> Session {
+        let mut session = Session::new(1);
+        session.update_metadata(artist, title, album, duration);
+        session
+    }
+
     fn session(duration: f64) -> Session {
-        Session::new("Artist", "Track", Some("Album".into()), Some(duration))
+        session_with(Some("Artist"), Some("Track"), Some("Album"), Some(duration))
     }
 
     #[test]
@@ -217,7 +286,7 @@ mod tests {
     #[test]
     fn unknown_or_invalid_duration_uses_bounded_four_minute_threshold() {
         let now = Instant::now();
-        let mut unknown = Session::new("Artist", "Track", None, None);
+        let mut unknown = session_with(Some("Artist"), Some("Track"), None, None);
         unknown.sync(true, now, 50);
         assert!(
             unknown
@@ -231,7 +300,7 @@ mod tests {
                 .any(|item| matches!(item, PlaybackUpdate::Scrobble(_)))
         );
 
-        let mut invalid = Session::new("Artist", "Track", None, Some(f64::NAN));
+        let mut invalid = session_with(Some("Artist"), Some("Track"), None, Some(f64::NAN));
         invalid.sync(true, now, 50);
         assert!(
             invalid
@@ -239,5 +308,72 @@ mod tests {
                 .iter()
                 .any(|item| matches!(item, PlaybackUpdate::Scrobble(_)))
         );
+    }
+
+    #[test]
+    fn accumulates_time_before_late_metadata_and_preserves_start_timestamp() {
+        let now = Instant::now();
+        let mut track = Session::new(7);
+        assert_eq!(track.account_generation(), 7);
+        assert!(track.needs_metadata());
+        assert!(track.sync(true, now, 1_700_000_000).is_empty());
+        assert!(
+            track
+                .sync(true, now + Duration::from_secs(50), 0)
+                .is_empty()
+        );
+
+        track.update_metadata(Some("  Artist "), Some("Track"), Some("   "), Some(80.0));
+        let updates = track.sync(true, now + Duration::from_secs(50), 1_700_000_050);
+        assert_eq!(updates.len(), 2);
+        let PlaybackUpdate::Started(started) = &updates[0] else {
+            panic!("expected Started");
+        };
+        assert_eq!(started.artist, "Artist");
+        assert_eq!(started.track, "Track");
+        assert_eq!(started.album, None);
+        assert_eq!(started.duration, Some(80));
+        let PlaybackUpdate::Scrobble(scrobble) = &updates[1] else {
+            panic!("expected Scrobble");
+        };
+        assert_eq!(scrobble.timestamp, 1_700_000_000);
+        assert!(!track.needs_metadata());
+    }
+
+    #[test]
+    fn late_metadata_fills_missing_fields_without_overwriting_existing_and_respects_short_duration()
+    {
+        let now = Instant::now();
+        let mut cue = session_with(
+            Some("CUE Artist"),
+            Some("CUE Track"),
+            Some("CUE Album"),
+            Some(120.0),
+        );
+        assert!(!cue.needs_metadata());
+        cue.update_metadata(
+            Some("Disc Artist"),
+            Some("Disc"),
+            Some("Disc Album"),
+            Some(3600.0),
+        );
+        let updates = cue.sync(true, now, 100);
+        let PlaybackUpdate::Started(started) = &updates[0] else {
+            panic!("expected Started");
+        };
+        assert_eq!(started.artist, "CUE Artist");
+        assert_eq!(started.track, "CUE Track");
+        assert_eq!(started.album.as_deref(), Some("CUE Album"));
+        assert_eq!(started.duration, Some(120));
+
+        let mut short = session_with(Some("Artist"), None, None, Some(0.0));
+        assert!(short.sync(true, now, 100).is_empty());
+        short.update_metadata(None, Some("Interlude"), None, Some(20.0));
+        let updates = short.sync(false, now + Duration::from_secs(20), 0);
+        assert!(updates.is_empty());
+
+        let mut untagged = Session::new(1);
+        assert!(untagged.sync(true, now, 100).is_empty());
+        assert!(untagged.finish(now + Duration::from_secs(300)).is_empty());
     }
 }

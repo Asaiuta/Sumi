@@ -53,6 +53,64 @@ impl Radio {
     }
 }
 
+pub(super) fn reload_current_at(
+    state: &Arc<AppState>,
+    start_position: f64,
+) -> Result<bool, AppError> {
+    let (user, generation, track) = {
+        let pool = state.playback.radio.state.lock();
+        let Some(user) = pool.user else {
+            return Ok(false);
+        };
+        let Some(track) = pool.tracks.front().cloned() else {
+            return Ok(false);
+        };
+        (user, pool.generation, track)
+    };
+    let owned = Arc::clone(state);
+    let services = AppServices::from_state(state);
+    let _ = NcmRequestRunner::new(services).perform_with_intent(
+        false,
+        true,
+        move |context| async move {
+            crate::application::ncm::native_operations::require_user(&context, user)?;
+            let resolved =
+                crate::application::ncm::queue_resolver::resolve_catalog_track(&context, &track)
+                    .await;
+            let resolved = match resolved {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    if !matches!(
+                        error,
+                        AppError::Conflict(_) | AppError::Cancelled | AppError::Closing
+                    ) {
+                        owned.changes.publish_event(
+                            crate::application::messages::Event::LoadError(error.to_string()),
+                        );
+                    }
+                    return Err(error);
+                }
+            };
+            context
+                .commit(move |state| {
+                    let pool = state.playback.radio.state.lock();
+                    check_pool(&pool, generation)?;
+                    drop(pool);
+                    load::load_public_path_for_playback_at(
+                        state,
+                        &resolved.stream_url,
+                        true,
+                        "personal_fm",
+                        start_position,
+                    )?;
+                    Ok(())
+                })
+                .await
+        },
+    )?;
+    Ok(true)
+}
+
 impl PlaybackService {
     pub fn start_fm(
         &self,

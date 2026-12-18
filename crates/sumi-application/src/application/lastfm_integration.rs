@@ -134,6 +134,7 @@ pub(crate) struct LoveOperation {
     key: String,
     revision: u64,
     love_generation: u64,
+    account_generation: u64,
     lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -269,6 +270,13 @@ impl LastFmIntegration {
         self.inner.lock().status()
     }
 
+    /// Returns the active account generation only while connected to a session.
+    pub fn connected_generation(&self) -> Option<u64> {
+        let inner = self.inner.lock();
+        (matches!(inner.phase, Phase::Connected) && inner.session.is_some())
+            .then_some(inner.generation)
+    }
+
     pub fn can_flush_pending(&self) -> bool {
         if !*self.scrobbling_enabled.lock() {
             return false;
@@ -302,6 +310,7 @@ impl LastFmIntegration {
         if !self.love_sync_enabled.load(Ordering::Acquire) {
             return None;
         }
+        let account_generation = self.connected_generation()?;
         let key = format!(
             "{}:{}{}:{}",
             track.artist.len(),
@@ -332,6 +341,7 @@ impl LastFmIntegration {
             key,
             revision: slot.revision,
             love_generation: *self.love_revision.borrow(),
+            account_generation,
             lock: Arc::clone(&slot.lock),
         })
     }
@@ -487,10 +497,17 @@ impl LastFmIntegration {
         }
     }
 
-    /// Posts a now-playing update using the current connected session.
-    pub async fn update_now_playing(&self, track: &TrackMetadata) -> IntegrationResult<()> {
-        let (generation, api, session) = {
+    /// Posts a now-playing update only if `expected_generation` is still connected.
+    pub async fn update_now_playing(
+        &self,
+        expected_generation: u64,
+        track: &TrackMetadata,
+    ) -> IntegrationResult<()> {
+        let (generation, api, session, mut generation_changed) = {
             let inner = self.inner.lock();
+            if inner.generation != expected_generation {
+                return Err(LastFmIntegrationError::StaleGeneration);
+            }
             if !matches!(inner.phase, Phase::Connected) {
                 return Err(LastFmIntegrationError::MissingCredentials);
             }
@@ -511,15 +528,21 @@ impl LastFmIntegration {
                     session.session_key().to_owned(),
                 )
                 .map_err(LastFmIntegrationError::Api)?,
+                self.generation_changed.subscribe(),
             )
         };
         track.validate().map_err(LastFmIntegrationError::Api)?;
-        let result = tokio::time::timeout(
-            Duration::from_secs(12),
-            api.update_now_playing(&session, track),
-        )
-        .await
-        .map_err(|_| LastFmIntegrationError::TimedOut)?;
+        let result = tokio::select! {
+            biased;
+            changed = generation_changed.changed() => {
+                let _ = changed;
+                return Err(LastFmIntegrationError::Cancelled);
+            }
+            result = tokio::time::timeout(
+                Duration::from_secs(12),
+                api.update_now_playing(&session, track),
+            ) => result.map_err(|_| LastFmIntegrationError::TimedOut)?,
+        };
         match result {
             Err(LastFmError::ApiError(Some(9))) => {
                 self.set_connected_error_if_current(
@@ -544,6 +567,9 @@ impl LastFmIntegration {
         track: &TrackMetadata,
         loved: bool,
     ) -> IntegrationResult<()> {
+        if self.connected_generation() != Some(operation.account_generation) {
+            return Err(LastFmIntegrationError::StaleGeneration);
+        }
         let _serial = operation.lock.lock().await;
         if !self.love_sync_enabled.load(Ordering::Acquire)
             || *self.love_revision.borrow() != operation.love_generation
@@ -561,6 +587,9 @@ impl LastFmIntegration {
         }
         let (generation, api, session) = {
             let inner = self.inner.lock();
+            if inner.generation != operation.account_generation {
+                return Err(LastFmIntegrationError::StaleGeneration);
+            }
             if !matches!(inner.phase, Phase::Connected) {
                 return Err(LastFmIntegrationError::MissingCredentials);
             }
@@ -626,10 +655,12 @@ impl LastFmIntegration {
             .is_some_and(|slot| slot.revision == operation.revision)
     }
 
-    /// Adds one thresholded playback session to the bounded durable outbox.
+    /// Adds one thresholded playback session to the bounded durable outbox if
+    /// `expected_generation` is still the connected account generation.
     /// The queue is scoped by username and never stores credentials.
     pub async fn scrobble(
         &self,
+        expected_generation: u64,
         playback_session_id: i64,
         scrobble: &Scrobble,
     ) -> IntegrationResult<ScrobbleResult> {
@@ -650,8 +681,12 @@ impl LastFmIntegration {
             }
             // Keep the account state lock while admitting the durable record.
             // Disconnect/new authorization take the same lock before clearing the
-            // outbox, so an in-flight admission cannot resurrect stale work.
+            // outbox, so an in-flight admission cannot resurrect stale work or
+            // attach an earlier playback round to a newly connected account.
             let inner = self.inner.lock();
+            if inner.generation != expected_generation {
+                return Err(LastFmIntegrationError::StaleGeneration);
+            }
             if !matches!(inner.phase, Phase::Connected) {
                 return Err(LastFmIntegrationError::MissingCredentials);
             }
@@ -962,6 +997,42 @@ impl LastFmIntegration {
         inner.phase = Phase::Connected;
         Ok(inner.status())
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_connected_session(&self, username: &str, session_key: &str) -> u64 {
+        let mut inner = self.inner.lock();
+        let generation = self.advance_generation(&mut inner).unwrap();
+        inner.session =
+            Some(LastFmSession::from_stored(username.to_owned(), session_key.to_owned()).unwrap());
+        inner.phase = Phase::Connected;
+        generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_authorizing(&self) -> u64 {
+        let mut inner = self.inner.lock();
+        let generation = self.advance_generation(&mut inner).unwrap();
+        inner.phase = Phase::Authorizing {
+            generation,
+            token: None,
+        };
+        generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_outbox_entries(&self) -> Vec<(String, i64, Scrobble)> {
+        self.outbox
+            .lock()
+            .iter()
+            .map(|item| {
+                (
+                    item.username.clone(),
+                    item.playback_session_id,
+                    item.scrobble.clone(),
+                )
+            })
+            .collect()
+    }
 }
 
 fn retry_delay(error: &LastFmError, retry_attempts: u32) -> Option<Duration> {
@@ -1141,8 +1212,8 @@ fn bounded_username(name: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn love_operations_are_latest_wins_per_track_and_cancel_when_disabled() {
+    #[tokio::test]
+    async fn love_operations_are_latest_wins_per_track_and_bound_to_account_generation() {
         let integration = LastFmIntegration::new(
             std::env::temp_dir().join(format!("sumi-lastfm-love-{}", rand::random::<u64>())),
             None,
@@ -1150,20 +1221,37 @@ mod tests {
         );
         integration.set_love_sync_enabled(true);
         let track = TrackMetadata::new("Artist", "Track");
+        assert!(integration.reserve_love_operation(&track).is_none());
+        integration.set_test_authorizing();
+        assert!(integration.reserve_love_operation(&track).is_none());
+
+        let alice_gen = integration.set_test_connected_session("alice", "alice-key");
         let first = integration.reserve_love_operation(&track).unwrap();
         let latest = integration.reserve_love_operation(&track).unwrap();
         let other = integration
             .reserve_love_operation(&TrackMetadata::new("Artist", "Other Track"))
             .unwrap();
 
+        assert_eq!(latest.account_generation, alice_gen);
         assert!(!integration.love_operation_is_current(&first));
         assert!(integration.love_operation_is_current(&latest));
         assert!(integration.love_operation_is_current(&other));
 
-        let enabled_generation = latest.love_generation;
+        // Switching accounts rejects a queued love operation reserved under alice.
+        let bob_gen = integration.set_test_connected_session("bob", "bob-key");
+        assert_ne!(alice_gen, bob_gen);
+        assert_eq!(
+            integration.set_loved(latest, &track, true).await,
+            Err(LastFmIntegrationError::StaleGeneration)
+        );
+
+        let bob_op = integration.reserve_love_operation(&track).unwrap();
+        assert_eq!(bob_op.account_generation, bob_gen);
+        let enabled_generation = bob_op.love_generation;
         integration.set_love_sync_enabled(false);
         assert!(!integration.love_sync_enabled.load(Ordering::Acquire));
         assert_ne!(*integration.love_revision.borrow(), enabled_generation);
+        assert_eq!(integration.set_loved(bob_op, &track, true).await, Ok(()));
     }
 
     #[test]
@@ -1332,8 +1420,10 @@ mod tests {
             inner.phase = Phase::Connected;
         }
         integration.set_scrobbling_enabled(true);
+        let generation = integration.connected_generation().unwrap();
         let result = integration
             .scrobble(
+                generation,
                 42,
                 &Scrobble {
                     track: TrackMetadata::new("Fixture Artist", "Fixture Track"),
@@ -1520,7 +1610,7 @@ mod tests {
             timestamp: 1_700_000_000,
         };
 
-        let result = integration.scrobble(1, &scrobble).await.unwrap();
+        let result = integration.scrobble(0, 1, &scrobble).await.unwrap();
 
         assert_eq!(
             result,
@@ -1543,5 +1633,74 @@ mod tests {
         let debug = format!("{request:?}");
         assert!(!debug.contains("secret-token"));
         assert!(debug.contains("generation: 9"));
+    }
+
+    #[test]
+    fn connected_generation_tracks_only_connected_sessions() {
+        let directory =
+            std::env::temp_dir().join(format!("sumi-lastfm-conn-gen-{}", rand::random::<u64>()));
+        let integration = LastFmIntegration::new(&directory, None, None);
+        assert_eq!(integration.connected_generation(), None);
+
+        let auth_gen = integration.set_test_authorizing();
+        assert_eq!(integration.connected_generation(), None);
+        assert_eq!(integration.authorization_generation(), auth_gen);
+
+        let first = integration.set_test_connected_session("alice", "alice-key");
+        assert_eq!(integration.connected_generation(), Some(first));
+        assert!(first > auth_gen);
+
+        assert!(
+            integration
+                .set_connected_error_if_current(first, LastFmStatusError::AuthorizationFailed)
+        );
+        assert_eq!(integration.connected_generation(), None);
+
+        let second = integration.set_test_connected_session("bob", "bob-key");
+        assert_eq!(integration.connected_generation(), Some(second));
+        assert!(second > first);
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn scrobble_and_now_playing_reject_stale_account_generation() {
+        let directory = std::env::temp_dir().join(format!(
+            "sumi-lastfm-stale-account-{}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let integration = LastFmIntegration::new(&directory, None, None);
+        integration.set_scrobbling_enabled(true);
+        let alice_gen = integration.set_test_connected_session("alice", "alice-key");
+        let bob_gen = integration.set_test_connected_session("bob", "bob-key");
+        assert_ne!(alice_gen, bob_gen);
+
+        let track = TrackMetadata::new("Fixture Artist", "Fixture Track");
+        let scrobble = Scrobble {
+            track: track.clone(),
+            timestamp: 1_700_000_000,
+        };
+        assert_eq!(
+            integration.update_now_playing(alice_gen, &track).await,
+            Err(LastFmIntegrationError::StaleGeneration)
+        );
+        assert_eq!(
+            integration.scrobble(alice_gen, 11, &scrobble).await,
+            Err(LastFmIntegrationError::StaleGeneration)
+        );
+        assert!(integration.outbox.lock().is_empty());
+        assert!(!integration.outbox_path.exists());
+
+        // Matching generation admits into bob's outbox before hitting MissingCredentials on flush.
+        assert_eq!(
+            integration.scrobble(bob_gen, 12, &scrobble).await,
+            Err(LastFmIntegrationError::MissingCredentials)
+        );
+        assert_eq!(
+            integration.test_outbox_entries(),
+            vec![("bob".to_owned(), 12, scrobble)]
+        );
+        fs::remove_dir_all(directory).unwrap();
     }
 }

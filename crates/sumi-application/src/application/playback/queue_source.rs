@@ -10,10 +10,23 @@ use std::sync::atomic::Ordering;
 
 /// Identifies one provider preparation against the queue occurrence and transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct QueuePreparationId {
+pub(in crate::application) struct QueuePreparationId {
     pub entry_id: i64,
-    pub(in crate::application) playback_intent: crate::application::state::PlaybackIntentToken,
+    pub playback_intent: crate::application::state::PlaybackIntentToken,
     pub load_generation: u64,
+    pub preload_generation: Option<u64>,
+}
+
+/// Active provider preparation slot owned by `PlaybackDomainState`.
+pub(crate) struct PendingQueuePreparation {
+    id: QueuePreparationId,
+    cancel: crate::application::jobs::Cancellation,
+}
+
+impl PendingQueuePreparation {
+    pub(in crate::application) fn cancel(&self) {
+        self.cancel.cancel();
+    }
 }
 
 /// At most one source refresh is allowed for a failed load generation.
@@ -247,15 +260,71 @@ fn queue_source_refresh_is_current(
 }
 
 /// The bridge never waits for a provider on the control lane. The same entry
-/// is checked again before loading/preloading; a new transport intent retires it.
-struct QueuePreparationLease {
+/// is checked again before loading/preloading; a new transport intent retires
+/// and cancels the active preparation.
+pub(in crate::application) struct QueuePreparationLease {
     state: Arc<AppState>,
     identity: QueuePreparationId,
+    cancel: crate::application::jobs::Cancellation,
 }
+
+impl QueuePreparationLease {
+    pub(in crate::application) fn acquire(
+        state: &Arc<AppState>,
+        identity: QueuePreparationId,
+    ) -> Option<Self> {
+        let mut pending = state.playback.queue_preparation.lock();
+        if pending.as_ref().is_some_and(|slot| slot.id == identity) {
+            return None;
+        }
+        let cancel = crate::application::jobs::Cancellation::default();
+        if let Some(previous) = pending.replace(PendingQueuePreparation {
+            id: identity,
+            cancel: cancel.clone(),
+        }) {
+            previous.cancel();
+        }
+        Some(Self {
+            state: state.clone(),
+            identity,
+            cancel,
+        })
+    }
+
+    pub(in crate::application) fn cancellation(&self) -> crate::application::jobs::Cancellation {
+        self.cancel.clone()
+    }
+
+    pub(in crate::application) fn is_current(&self) -> bool {
+        let shared = &self.state.player_shared;
+        !self.cancel.is_cancelled()
+            && self
+                .state
+                .playback
+                .is_intent_current(self.identity.playback_intent)
+            && shared.loading.load_generation.load(Ordering::Acquire)
+                == self.identity.load_generation
+            && self
+                .identity
+                .preload_generation
+                .is_none_or(|generation| shared.preload_generation() == generation)
+            && self
+                .state
+                .playback
+                .queue_preparation
+                .lock()
+                .as_ref()
+                .is_some_and(|slot| slot.id == self.identity)
+    }
+}
+
 impl Drop for QueuePreparationLease {
     fn drop(&mut self) {
         let mut pending = self.state.playback.queue_preparation.lock();
-        if *pending == Some(self.identity) {
+        if pending
+            .as_ref()
+            .is_some_and(|slot| slot.id == self.identity)
+        {
             *pending = None;
         }
     }
@@ -273,31 +342,21 @@ pub(super) fn schedule_online_entry(
         entry_id: entry.entry_id,
         playback_intent: intent,
         load_generation: generation,
+        preload_generation: None,
     };
-    {
-        let mut pending = data.playback.queue_preparation.lock();
-        if *pending == Some(identity) {
-            return Ok(());
-        }
-        *pending = Some(identity);
-    }
-    let lease = QueuePreparationLease {
-        state: data.clone(),
-        identity,
+    let Some(lease) = QueuePreparationLease::acquire(data, identity) else {
+        return Ok(());
     };
     let owned = data.clone();
     let service = crate::application::AppServices::from_state(data).queue();
     data.playback.jobs.spawn_drain(async move {
-        let _lease = lease;
         let result = async {
             let entry = service.prepare_queue_entry(entry, intent).await?;
             let commit = owned.clone();
             owned
                 .control
                 .submit_wait(move || {
-                    if !commit.playback.is_intent_current(intent)
-                        || shared.loading.load_generation.load(Ordering::Acquire) != generation
-                    {
+                    if !lease.is_current() {
                         return Err(super::AppError::Conflict(
                             "Playback changed while preparing online entry".into(),
                         ));
@@ -316,6 +375,20 @@ pub(super) fn schedule_online_entry(
         .await;
         if let Err(error) = result {
             log::warn!("Online queue preparation failed: {error}");
+            if playback.is_some()
+                && !matches!(
+                    error,
+                    super::AppError::Conflict(_)
+                        | super::AppError::Cancelled
+                        | super::AppError::Closing
+                )
+            {
+                owned
+                    .changes
+                    .publish_event(crate::application::messages::Event::LoadError(
+                        error.to_string(),
+                    ));
+            }
         }
         Ok(())
     })?;

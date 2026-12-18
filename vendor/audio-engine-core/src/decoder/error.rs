@@ -9,6 +9,15 @@ use thiserror::Error;
 const NETWORK_MAX_ATTEMPTS: usize = 3;
 #[cfg(feature = "http")]
 const NETWORK_BACKOFF_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+#[cfg(feature = "http")]
+const STREAM_RECONNECT_BACKOFF_DELAYS: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+#[cfg(feature = "http")]
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Classification of network failures encountered while decoding from an
 /// HTTP(S) source.
@@ -64,6 +73,13 @@ impl NetworkError {
         }
     }
 
+    /// Returns `true` when retrying an already-established media stream may
+    /// succeed after a brief network interruption, including transient DNS
+    /// resolution failures while a network interface reconnects.
+    pub(super) fn is_mid_stream_retriable(&self) -> bool {
+        self.is_retriable() || matches!(self, NetworkError::DnsFailure(_))
+    }
+
     pub(super) fn from_io(e: std::io::Error) -> Self {
         if let Some(classified) = classify_io_error_kind(e.kind()) {
             return classified;
@@ -106,7 +122,10 @@ fn classify_io_error_kind(kind: std::io::ErrorKind) -> Option<NetworkError> {
         std::io::ErrorKind::ConnectionReset
         | std::io::ErrorKind::ConnectionAborted
         | std::io::ErrorKind::BrokenPipe
-        | std::io::ErrorKind::UnexpectedEof => Some(NetworkError::ConnectionReset),
+        | std::io::ErrorKind::UnexpectedEof
+        | std::io::ErrorKind::NetworkUnreachable
+        | std::io::ErrorKind::HostUnreachable
+        | std::io::ErrorKind::NetworkDown => Some(NetworkError::ConnectionReset),
         _ => None,
     }
 }
@@ -307,6 +326,77 @@ where
     C: Fn(&E) -> bool,
 {
     with_retry(operation_name, &mut op, is_retriable)
+}
+
+#[cfg(feature = "http")]
+pub(super) fn with_stream_reconnect_retry<T, F>(
+    operation_name: &str,
+    cancel_token: Option<&DecodeCancelToken>,
+    mut op: F,
+) -> Result<T, NetworkError>
+where
+    F: FnMut() -> Result<T, NetworkError>,
+{
+    with_stream_reconnect_retry_delays(
+        operation_name,
+        cancel_token,
+        &STREAM_RECONNECT_BACKOFF_DELAYS,
+        &mut op,
+    )
+}
+
+#[cfg(feature = "http")]
+pub(super) fn with_stream_reconnect_retry_delays<T, F>(
+    operation_name: &str,
+    cancel_token: Option<&DecodeCancelToken>,
+    delays: &[Duration],
+    op: &mut F,
+) -> Result<T, NetworkError>
+where
+    F: FnMut() -> Result<T, NetworkError>,
+{
+    let total_attempts = delays.len() + 1;
+    for attempt in 0..total_attempts {
+        if cancel_token.is_some_and(DecodeCancelToken::is_cancelled) {
+            return Err(NetworkError::Cancelled);
+        }
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if error.is_mid_stream_retriable() && attempt < delays.len() => {
+                let delay = delays[attempt];
+                log::warn!(
+                    "{} attempt {} failed ({}), reconnecting in {:?}",
+                    operation_name,
+                    attempt + 1,
+                    error,
+                    delay
+                );
+                if !sleep_with_cancel(delay, cancel_token) {
+                    return Err(NetworkError::Cancelled);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    unreachable!("stream reconnect loop returns on success or final error")
+}
+
+#[cfg(feature = "http")]
+fn sleep_with_cancel(delay: Duration, cancel_token: Option<&DecodeCancelToken>) -> bool {
+    let deadline = std::time::Instant::now() + delay;
+    loop {
+        if cancel_token.is_some_and(DecodeCancelToken::is_cancelled) {
+            return false;
+        }
+        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return true;
+        };
+        if remaining.is_zero() {
+            return true;
+        }
+        std::thread::sleep(remaining.min(CANCEL_POLL_INTERVAL));
+    }
 }
 
 #[cfg(feature = "http")]

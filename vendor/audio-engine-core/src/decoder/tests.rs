@@ -871,3 +871,60 @@ fn non_utf8_local_path_reaches_file_open_without_url_conversion() {
         Err(DecoderError::FileOpen(_))
     ));
 }
+
+#[cfg(feature = "http")]
+#[test]
+fn mid_stream_reconnect_retries_transient_disconnects_and_honors_cancellation() {
+    use super::error::with_stream_reconnect_retry_delays;
+    use std::time::{Duration, Instant};
+
+    let delays = [Duration::from_millis(5), Duration::from_millis(5)];
+
+    let mut attempts = 0usize;
+    let recovered =
+        with_stream_reconnect_retry_delays("test reconnect", None, &delays, &mut || {
+            attempts += 1;
+            match attempts {
+                1 => Err(NetworkError::DnsFailure("offline".into())),
+                2 => Err(NetworkError::from_io(std::io::Error::new(
+                    std::io::ErrorKind::NetworkUnreachable,
+                    "network down",
+                ))),
+                _ => Ok(42usize),
+            }
+        });
+    assert_eq!(recovered, Ok(42));
+    assert_eq!(attempts, 3);
+
+    let mut forbidden_attempts = 0usize;
+    let forbidden = with_stream_reconnect_retry_delays(
+        "test non-retriable",
+        None,
+        &delays,
+        &mut || -> Result<(), NetworkError> {
+            forbidden_attempts += 1;
+            Err(NetworkError::HttpStatus(403))
+        },
+    );
+    assert_eq!(forbidden, Err(NetworkError::HttpStatus(403)));
+    assert_eq!(forbidden_attempts, 1);
+
+    let cancel = DecodeCancelToken::new();
+    let cancel_thread = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        cancel_thread.cancel();
+    });
+    let started = Instant::now();
+    let cancelled = with_stream_reconnect_retry_delays(
+        "test cancel",
+        Some(&cancel),
+        &[Duration::from_secs(5)],
+        &mut || -> Result<(), NetworkError> { Err(NetworkError::DnsFailure("offline".into())) },
+    );
+    assert_eq!(cancelled, Err(NetworkError::Cancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "cancellation must interrupt reconnect backoff promptly"
+    );
+}

@@ -1079,6 +1079,7 @@ impl SharedState {
         decode_queue_entry_id(self.preload.preload_failed_entry_id.load(Ordering::Acquire))
     }
 
+    #[cfg(test)]
     pub(crate) fn report_preload_failure(
         &self,
 

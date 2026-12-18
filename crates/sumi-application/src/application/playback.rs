@@ -296,6 +296,13 @@ pub(super) fn apply_transport(
     let shared = Arc::clone(&state.player_shared);
     shared.release_armed_manual_promote();
     state.playback.advance_intent();
+    if matches!(command, Transport::Play)
+        && shared.current_session_requires_reload()
+        && let Some(snapshot) = recover_current_track_for_play(state, &shared)?
+    {
+        ab_loop::reconcile(state);
+        return Ok(snapshot);
+    }
     let (runtime, path, snapshot) = {
         let mut player = state.player.lock();
         let before_stop = state_view::build_runtime_snapshot(&player);
@@ -388,6 +395,88 @@ pub(super) fn stop_after_queue_removal(state: &Arc<AppState>) -> Result<(), AppE
     apply_transport(state, Transport::Stop).map(|_| ())
 }
 
+fn resume_position_for_recovery(shared: &SharedState) -> f64 {
+    let duration = shared.duration_secs();
+    let position = shared.current_time_secs();
+    if !position.is_finite()
+        || position <= 0.0
+        || (duration.is_finite() && duration > 0.5 && position >= duration - 0.25)
+    {
+        0.0
+    } else {
+        position
+    }
+}
+
+fn recover_current_track_for_play(
+    state: &Arc<AppState>,
+    shared: &Arc<SharedState>,
+) -> Result<Option<PlaybackSnapshot>, AppError> {
+    let resume_position = resume_position_for_recovery(shared);
+    state.playback.queue_source_refresh_attempt.lock().take();
+
+    if let Some(entry_id) = shared.current_queue_entry_id()
+        && let Some(entry) = state.app_db.queue_entry_by_id("active", entry_id)?
+    {
+        if matches!(
+            &entry.source,
+            crate::app_database::QueueEntrySource::MediaServer { .. }
+        ) {
+            load::schedule_media_server_queue_load(
+                state,
+                entry,
+                None,
+                crate::player::PlayerState::Playing,
+                resume_position,
+                false,
+            )?;
+            let snapshot = state_view::capture_player_state(&state.player.lock());
+            return Ok(Some(state_view::enrich_player_state(state, snapshot)));
+        }
+        if entry.source.online().is_some() {
+            queue_source::schedule_online_entry(
+                state,
+                entry,
+                Some((crate::player::PlayerState::Playing, resume_position)),
+            )?;
+            let snapshot = state_view::capture_player_state(&state.player.lock());
+            return Ok(Some(state_view::enrich_player_state(state, snapshot)));
+        }
+        let (snapshot, _) = load::load_queue_entry_at(
+            state,
+            entry,
+            crate::player::PlayerState::Playing,
+            resume_position,
+        )?;
+        return Ok(Some(snapshot));
+    }
+
+    if state.playback.radio.active() && radio::reload_current_at(state, resume_position)? {
+        let snapshot = state_view::capture_player_state(&state.player.lock());
+        return Ok(Some(state_view::enrich_player_state(state, snapshot)));
+    }
+
+    let path = {
+        let identity = shared.track_identity();
+        identity
+            .current_path
+            .clone()
+            .or_else(|| identity.file_path.clone())
+    };
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let (snapshot, _) = load::load_validated_path_for_playback_at(
+        state,
+        &path,
+        None,
+        true,
+        "autoplay",
+        resume_position,
+    )?;
+    Ok(Some(snapshot))
+}
+
 pub(crate) fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -399,22 +488,52 @@ fn emit_playback_event_from_shared(shared: &Arc<SharedState>, event: u32) {
     shared.events.event_flags.fetch_or(event, Ordering::Release);
 }
 
+const SUPERVISOR_ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const SUPERVISOR_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+fn supervisor_poll_interval(active: bool) -> Duration {
+    if active {
+        SUPERVISOR_ACTIVE_POLL_INTERVAL
+    } else {
+        SUPERVISOR_IDLE_POLL_INTERVAL
+    }
+}
+
 pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
     let weak_state = Arc::downgrade(state);
     let cancel = state.closing.clone();
     let shared_state = Arc::clone(&state.player_shared);
+    let mut changes = state.changes.subscribe();
+    let mut last_transport = changes.initial.transport;
+    let mut last_queue = changes.initial.queue;
     tokio::spawn(async move {
         let mut last_end_count: Option<u64> = None;
         let mut listening_sample = (None, false);
         let mut listening_checkpoint = std::time::Instant::now();
-        let mut timer = tokio::time::interval(Duration::from_millis(100));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
+            let active = shared_state.state.load() == crate::player::PlayerState::Playing
+                || shared_state.loading.is_loading.load(Ordering::Acquire)
+                || shared_state.preload.needs_preload.load(Ordering::Acquire);
+            let delay = supervisor_poll_interval(active);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                _ = timer.tick() => {}
+                result = async {
+                    loop {
+                        let revisions = changes.changed().await?;
+                        if revisions.transport != last_transport || revisions.queue != last_queue {
+                            last_transport = revisions.transport;
+                            last_queue = revisions.queue;
+                            return Ok::<(), AppError>(());
+                        }
+                    }
+                } => {
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(delay) => {}
             }
             let Some(state) = weak_state.upgrade() else {
                 break;
@@ -505,6 +624,19 @@ pub(crate) fn spawn_playback_supervisor(state: &Arc<AppState>) -> tokio::task::J
 mod tests {
     use super::*;
     use crate::application::{AppOptions, AppRuntime};
+
+    #[test]
+    fn supervisor_poll_interval_backs_off_when_idle() {
+        assert_eq!(
+            supervisor_poll_interval(true),
+            SUPERVISOR_ACTIVE_POLL_INTERVAL
+        );
+        assert_eq!(
+            supervisor_poll_interval(false),
+            SUPERVISOR_IDLE_POLL_INTERVAL
+        );
+        assert!(SUPERVISOR_IDLE_POLL_INTERVAL > SUPERVISOR_ACTIVE_POLL_INTERVAL);
+    }
 
     #[test]
     fn seek_identity_is_durable_and_invalid_seeks_do_not_mutate_it() {
@@ -697,5 +829,119 @@ mod revision_tests {
         assert!(shuffled.transport > repeated.transport && shuffled.queue > repeated.queue);
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_session_reloads_on_transport_play_and_same_track_play_now() {
+        let (state, dir) =
+            crate::application::test_support::playback_test_state("failed-session-recovery");
+        let track_path = dir.join("recoverable.wav");
+        let data_bytes = 44_100_u32 * 2 * 2;
+        let mut wave = Vec::with_capacity(44 + data_bytes as usize);
+        wave.extend_from_slice(b"RIFF");
+        wave.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wave.extend_from_slice(b"WAVEfmt ");
+        wave.extend_from_slice(&16_u32.to_le_bytes());
+        wave.extend_from_slice(&1_u16.to_le_bytes());
+        wave.extend_from_slice(&1_u16.to_le_bytes());
+        wave.extend_from_slice(&44_100_u32.to_le_bytes());
+        wave.extend_from_slice(&88_200_u32.to_le_bytes());
+        wave.extend_from_slice(&2_u16.to_le_bytes());
+        wave.extend_from_slice(&16_u16.to_le_bytes());
+        wave.extend_from_slice(b"data");
+        wave.extend_from_slice(&data_bytes.to_le_bytes());
+        wave.resize(44 + data_bytes as usize, 0);
+        std::fs::write(&track_path, wave).unwrap();
+        let canonical = track_path
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let services = AppServices::from_state(&state);
+        let source = crate::application::queue::QueueSource {
+            path: canonical.clone(),
+            source_key: None,
+        };
+        services
+            .queue()
+            .play_source_now(source.clone())
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        let entry_id = state.player_shared.current_queue_entry_id().unwrap();
+
+        // Simulate mid-playback stream failure: dead/retired session + load_error + Stopped.
+        state
+            .player_shared
+            .loading
+            .is_loading
+            .store(false, Ordering::Release);
+        state
+            .player_shared
+            .state
+            .store(crate::player::PlayerState::Stopped);
+        *state.player_shared.loading.load_error.write() =
+            Some("Audio decoding failed; see the application log".into());
+        assert!(state.player_shared.current_session_requires_reload());
+        let gen_before_play = state
+            .player_shared
+            .loading
+            .load_generation
+            .load(Ordering::Acquire);
+
+        let recovered = apply_transport(&state, Transport::Play).unwrap();
+        assert!(recovered.is_playing);
+        assert!(state.player_shared.loading.load_error.read().is_none());
+        assert!(
+            state
+                .player_shared
+                .loading
+                .load_generation
+                .load(Ordering::Acquire)
+                > gen_before_play,
+            "Play after a failed session must start a fresh load generation"
+        );
+        assert_eq!(state.player_shared.current_queue_entry_id(), Some(entry_id));
+
+        // Simulate failure again and verify manually clicking the same track (`PlayNow`)
+        // does not short-circuit into a bare Play command.
+        state
+            .player_shared
+            .loading
+            .is_loading
+            .store(false, Ordering::Release);
+        state
+            .player_shared
+            .state
+            .store(crate::player::PlayerState::Stopped);
+        *state.player_shared.loading.load_error.write() =
+            Some("Audio decoding failed; see the application log".into());
+        let gen_before_click = state
+            .player_shared
+            .loading
+            .load_generation
+            .load(Ordering::Acquire);
+
+        let replayed = services
+            .queue()
+            .play_source_now(source)
+            .unwrap()
+            .blocking_result()
+            .unwrap();
+        assert!(replayed.is_playing);
+        assert!(state.player_shared.loading.load_error.read().is_none());
+        assert!(
+            state
+                .player_shared
+                .loading
+                .load_generation
+                .load(Ordering::Acquire)
+                > gen_before_click,
+            "Clicking the same track after failure must reload instead of short-circuiting to Play"
+        );
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

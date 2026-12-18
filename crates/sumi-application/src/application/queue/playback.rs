@@ -3,7 +3,11 @@ use super::{AppError, AppServices, QueueService, QueueSource, QueueStart};
 use crate::app_database::{QueueEntryRecord, QueueEntryStatus};
 use crate::application::{
     jobs::Ticket,
-    playback::{PlaybackSnapshot, lifecycle, load, queue_order, source_access},
+    playback::{
+        PlaybackSnapshot, lifecycle, load, queue_order,
+        queue_source::{QueuePreparationId, QueuePreparationLease},
+        source_access,
+    },
     state::{AppState, PlaybackIntentToken},
 };
 use crate::player::ShuffleMode;
@@ -61,6 +65,7 @@ impl QueueService {
                 .and_then(|snapshot| snapshot.current_entry_id)
                 .ok_or_else(|| AppError::NotFound("Queue cursor entry not found".into()))?,
         };
+        let mut source_refreshed = false;
         let queued = (|| {
             let mut queued = state
                 .app_db
@@ -80,6 +85,7 @@ impl QueueService {
                     ));
                 }
                 queued.source.resolve_to(path.to_owned());
+                source_refreshed = true;
             }
             Ok(queued)
         })();
@@ -91,8 +97,10 @@ impl QueueService {
         );
         let queued = queued?;
         if result.entry_ids.is_empty()
+            && !source_refreshed
             && state.player_shared.current_queue_entry_id() == Some(id)
             && state.player_shared.track_identity().file_path.is_some()
+            && !state.player_shared.current_session_requires_reload()
         {
             return super::super::playback::apply_transport(
                 state,
@@ -218,12 +226,22 @@ impl QueueService {
         })
     }
 
-    async fn requeue_preloading_entry_after_error(state: &Arc<AppState>, entry_id: i64) {
+    async fn requeue_preloading_entry_after_error(
+        state: &Arc<AppState>,
+        entry_id: i64,
+        preload_generation: u64,
+    ) {
         let owned = Arc::clone(state);
         let commit = Arc::clone(&owned);
         let result = owned
             .control
             .submit_wait(move || {
+                let newer_preload_is_staged = commit.player_shared.pending_queue_entry_id()
+                    == Some(entry_id)
+                    && commit.player_shared.preload_generation() != preload_generation;
+                if newer_preload_is_staged {
+                    return Ok(());
+                }
                 let changed = commit
                     .app_db
                     .requeue_preloading_entry("active", entry_id)
@@ -258,9 +276,14 @@ impl QueueService {
             &state.control,
             move || {
                 let intent = prepare.playback.current_intent();
-                let load_generation = prepare.player_shared.loading.load_generation.load(Ordering::Acquire);
+                let load_generation = prepare
+                    .player_shared
+                    .loading
+                    .load_generation
+                    .load(Ordering::Acquire);
+                let preload_generation = prepare.player_shared.preload_generation();
                 if prepare.playback.radio.active() {
-                    return Ok((None, intent, load_generation));
+                    return Ok((None, intent, load_generation, preload_generation, None, false));
                 }
                 let candidate = if let Some(entry_id) = entry_id {
                     prepare.app_db.queue_entry_by_id("active", entry_id)?
@@ -286,43 +309,131 @@ impl QueueService {
                             .is_none_or(|key| entry.source.source_key() == Some(key))
                     }
                 });
-                if let Some(entry) = candidate.as_ref() {
-                    prepare.app_db.mark_queue_entry_status(
-                        "active",
-                        entry.entry_id,
-                        QueueEntryStatus::Preloading,
-                    ).map_err(AppError::Database)?;
-                }
-                Ok((candidate, intent, load_generation))
+                let is_media_server = candidate.as_ref().is_some_and(|entry| {
+                    matches!(
+                        &entry.source,
+                        crate::app_database::QueueEntrySource::MediaServer { .. }
+                    )
+                });
+                let preparation = if let Some(entry) = candidate.as_ref()
+                    && is_media_server
+                {
+                    if prepare.player_shared.preload_blocks_new_request()
+                        && prepare.player_shared.pending_queue_entry_id() == Some(entry.entry_id)
+                    {
+                        return Ok((None, intent, load_generation, preload_generation, None, true));
+                    }
+                    let Some(lease) = QueuePreparationLease::acquire(
+                        &prepare,
+                        QueuePreparationId {
+                            entry_id: entry.entry_id,
+                            playback_intent: intent,
+                            load_generation,
+                            preload_generation: Some(preload_generation),
+                        },
+                    ) else {
+                        return Ok((None, intent, load_generation, preload_generation, None, true));
+                    };
+                    Some(lease)
+                } else {
+                    if let Some(entry) = candidate.as_ref() {
+                        prepare
+                            .app_db
+                            .mark_queue_entry_status(
+                                "active",
+                                entry.entry_id,
+                                QueueEntryStatus::Preloading,
+                            )
+                            .map_err(AppError::Database)?;
+                    }
+                    None
+                };
+                Ok((
+                    candidate,
+                    intent,
+                    load_generation,
+                    preload_generation,
+                    preparation,
+                    false,
+                ))
             },
             move |receive| async move {
-                let (candidate, intent, load_generation) = receive?.result().await?;
+                let (candidate, intent, load_generation, preload_generation, preparation, deduplicated) =
+                    receive?.result().await?;
+                if deduplicated {
+                    return Ok(());
+                }
+                let marked_preloading = candidate.is_some() && preparation.is_none();
                 if owned.playback.radio.active()
                     || !owned.playback.is_intent_current(intent)
-                    || owned.player_shared.loading.load_generation.load(Ordering::Acquire) != load_generation
+                    || owned.player_shared.loading.load_generation.load(Ordering::Acquire)
+                        != load_generation
+                    || preparation.as_ref().is_some_and(|lease| !lease.is_current())
                 {
-                    if let Some(entry) = candidate.as_ref() {
-                        Self::requeue_preloading_entry_after_error(&owned, entry.entry_id).await;
+                    if marked_preloading
+                        && let Some(entry) = candidate.as_ref()
+                    {
+                        Self::requeue_preloading_entry_after_error(
+                            &owned,
+                            entry.entry_id,
+                            preload_generation,
+                        )
+                        .await;
                     }
                     return Ok(());
                 }
                 let prepared_result = async {
                     match candidate.as_ref() {
-                        Some(entry) if matches!(&entry.source, crate::app_database::QueueEntrySource::MediaServer { .. }) => {
+                        Some(entry)
+                            if matches!(
+                                &entry.source,
+                                crate::app_database::QueueEntrySource::MediaServer { .. }
+                            ) =>
+                        {
                             let owner = Arc::clone(&owned);
                             let queued = entry.clone();
-                            owned.media_server_jobs.spawn(async move {
-                                source_access::resolve_queue_media_source_async(&owner, &queued).await
-                            })?.result().await
+                            let cancel = preparation
+                                .as_ref()
+                                .map(QueuePreparationLease::cancellation);
+                            owned
+                                .media_server_jobs
+                                .spawn(async move {
+                                    if let Some(cancel) = cancel {
+                                        tokio::select! {
+                                            biased;
+                                            _ = cancel.cancelled() => Err(AppError::Cancelled),
+                                            resolved = source_access::resolve_queue_media_source_async(
+                                                &owner,
+                                                &queued,
+                                            ) => resolved,
+                                        }
+                                    } else {
+                                        source_access::resolve_queue_media_source_async(
+                                            &owner, &queued,
+                                        )
+                                        .await
+                                    }
+                                })?
+                                .result()
+                                .await
                         }
                         Some(_) | None => Ok(None),
                     }
-                }.await;
+                }
+                .await;
                 let prepared = match prepared_result {
                     Ok(prepared) => prepared,
+                    Err(AppError::Cancelled) if preparation.is_some() => return Ok(()),
                     Err(error) => {
-                        if let Some(entry) = candidate.as_ref() {
-                            Self::requeue_preloading_entry_after_error(&owned, entry.entry_id).await;
+                        if marked_preloading
+                            && let Some(entry) = candidate.as_ref()
+                        {
+                            Self::requeue_preloading_entry_after_error(
+                                &owned,
+                                entry.entry_id,
+                                preload_generation,
+                            )
+                            .await;
                         }
                         return Err(error);
                     }
@@ -330,7 +441,9 @@ impl QueueService {
                 let resolved = match prepared {
                     Some(resolved) => resolved,
                     None => match candidate.as_ref() {
-                        Some(entry) => source_access::resolve_queue_media_source(&owned.app_db, entry)?,
+                        Some(entry) => {
+                            source_access::resolve_queue_media_source(&owned.app_db, entry)?
+                        }
                         None => source_access::resolve_media_source(
                             &owned.app_db,
                             &source_for_resolution.path,
@@ -338,6 +451,7 @@ impl QueueService {
                         )?,
                     },
                 };
+                let expected_source = candidate.as_ref().map(|entry| entry.source.clone());
                 let pending_id = candidate.as_ref().map(|entry| entry.entry_id);
                 let commit = Arc::clone(&owned);
                 owned
@@ -345,23 +459,71 @@ impl QueueService {
                     .submit_wait(move || {
                         if commit.playback.radio.active()
                             || !commit.playback.is_intent_current(intent)
-                            || commit.player_shared.loading.load_generation.load(Ordering::Acquire) != load_generation
+                            || commit
+                                .player_shared
+                                .loading
+                                .load_generation
+                                .load(Ordering::Acquire)
+                                != load_generation
+                            || preparation.as_ref().is_some_and(|lease| !lease.is_current())
                         {
-                            if let Some(id) = pending_id
-                                && commit.app_db.requeue_preloading_entry("active", id).map_err(AppError::Database)?
+                            if marked_preloading
+                                && let Some(id) = pending_id
+                                && commit
+                                    .app_db
+                                    .requeue_preloading_entry("active", id)
+                                    .map_err(AppError::Database)?
                             {
-                                queue_order::sync_queue_snapshot_from_shared(&commit, &commit.player_shared);
+                                queue_order::sync_queue_snapshot_from_shared(
+                                    &commit,
+                                    &commit.player_shared,
+                                );
                                 queue_order::emit_queue_updated_from_shared(&commit.player_shared);
                             }
                             return Ok(());
                         }
+                        if preparation.is_some()
+                            && commit.player_shared.preload_blocks_new_request()
+                        {
+                            return Ok(());
+                        }
                         if let Some(id) = pending_id {
-                            let current = commit.app_db.queue_entry_by_id("active", id)?
-                                .ok_or_else(|| AppError::NotFound("Queue preload entry not found".into()))?;
-                            if current.status != QueueEntryStatus::Preloading {
+                            let current = commit
+                                .app_db
+                                .queue_entry_by_id("active", id)?
+                                .ok_or_else(|| {
+                                    AppError::NotFound("Queue preload entry not found".into())
+                                })?;
+                            if let Some(expected) = expected_source.as_ref()
+                                && &current.source != expected
+                            {
                                 return Ok(());
                             }
-                            source_access::validate_queue_media_server_revision(&commit.app_db, &current)?;
+                            if preparation.is_some() {
+                                if current.status != QueueEntryStatus::Queued {
+                                    return Ok(());
+                                }
+                                source_access::validate_queue_media_server_revision(
+                                    &commit.app_db,
+                                    &current,
+                                )?;
+                                commit
+                                    .app_db
+                                    .mark_queue_entry_status(
+                                        "active",
+                                        id,
+                                        QueueEntryStatus::Preloading,
+                                    )
+                                    .map_err(AppError::Database)?;
+                            } else {
+                                if current.status != QueueEntryStatus::Preloading {
+                                    return Ok(());
+                                }
+                                source_access::validate_queue_media_server_revision(
+                                    &commit.app_db,
+                                    &current,
+                                )?;
+                            }
                         }
                         let (result, shared, path, position) = {
                             let player = commit.player.lock();
@@ -377,7 +539,8 @@ impl QueueService {
                         };
                         if let Err(error) = result {
                             if let Some(id) = pending_id
-                                && let Err(persist_error) = commit.app_db.mark_queue_entry_status("active", id, QueueEntryStatus::Queued)
+                                && let Err(persist_error) =
+                                    commit.app_db.requeue_preloading_entry("active", id)
                             {
                                 log::warn!("Failed to restore queue entry {id} after next-track preload failed ({error}): {persist_error}");
                             }
@@ -415,17 +578,21 @@ impl QueueService {
             &state.control,
             move || {
                 let entry = select(&prepare)?;
+                let refresh_online = entry.source.is_pending()
+                    || (entry.source.online().is_some()
+                        && prepare.player_shared.current_queue_entry_id() == Some(entry.entry_id)
+                        && prepare.player_shared.current_session_requires_reload());
                 let intent = prepare.playback.advance_intent();
                 let load_generation = prepare
                     .player_shared
                     .loading
                     .load_generation
                     .load(Ordering::Acquire);
-                Ok((entry, intent, load_generation))
+                Ok((entry, refresh_online, intent, load_generation))
             },
             move |receive| async move {
-                let (entry, intent, load_generation) = receive?.result().await?;
-                let entry = if entry.source.is_pending() {
+                let (entry, refresh_online, intent, load_generation) = receive?.result().await?;
+                let entry = if refresh_online {
                     QueueService::new(AppServices::from_state(&owned))
                         .prepare_queue_entry(entry, intent)
                         .await?

@@ -366,11 +366,12 @@ async fn persist_current_runtime_metadata(
     let shared = shared_state.clone();
     run_event_job(data, move || {
         let mut metadata = captured.metadata;
+        let mut metadata_is_current = true;
         if enrich_lofty {
             match crate::metadata::extract_lofty_metadata(&path) {
                 Ok(Some(lofty)) => {
                     crate::metadata::merge_lofty_into(&mut metadata, &lofty);
-                    shared.publish_enriched_metadata(
+                    metadata_is_current = shared.publish_enriched_metadata(
                         captured.generation,
                         captured.entry_id,
                         &path,
@@ -381,7 +382,7 @@ async fn persist_current_runtime_metadata(
                 Err(error) => log::warn!("Lofty enrichment failed for '{path}': {error}"),
             }
         }
-        owned
+        let result = owned
             .app_db
             .record_media_metadata(
                 &path,
@@ -390,7 +391,19 @@ async fn persist_current_runtime_metadata(
                 Some(captured.sample_rate),
                 Some(captured.channels),
             )
-            .map_err(AppError::Database)
+            .map_err(AppError::Database);
+        if metadata_is_current {
+            super::playback::lastfm_dispatch::apply_resolved_metadata(
+                &owned,
+                &shared,
+                captured.generation,
+                captured.entry_id,
+                &path,
+                &metadata,
+                captured.duration_secs,
+            );
+        }
+        result
     })
     .await;
 }
