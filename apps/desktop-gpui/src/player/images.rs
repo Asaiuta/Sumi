@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 // Keep the player-owned base raster aligned with the shared background pipeline.
-const BASE_ARTWORK_EDGE: u32 = 2048;
+use crate::background::BASE_COVER_EDGE as BASE_ARTWORK_EDGE;
 
 #[derive(Default)]
 struct ArtworkImage {
@@ -34,7 +34,8 @@ pub(super) struct Pipeline {
     cover_changed: std::time::Instant,
     cover_transition: u64,
     cover_timer: Option<Task<()>>,
-    full_player_viewport: Option<(u32, u32)>,
+    full_player_visible: bool,
+    full_cover_viewport: Option<(u32, u32)>,
     cover_scene_fallback: Option<(u64, u32, u32, u32)>,
     background: BackgroundRequests,
     background_task: Option<Task<()>>,
@@ -143,6 +144,16 @@ fn cover_transition_alpha(elapsed: std::time::Duration, immediate: bool) -> f32 
     }
 }
 
+/// Only cross-fade when the artwork revision actually changes; same-revision
+/// resolution upgrades replace in place to avoid alpha-blend dips and anchor
+/// invalidation.
+fn should_transition_scene(
+    previous_key: Option<crate::background::SceneKey>,
+    next_key: crate::background::SceneKey,
+) -> bool {
+    previous_key.is_none_or(|old| old.revision != next_key.revision)
+}
+
 impl Default for Pipeline {
     fn default() -> Self {
         Self {
@@ -157,7 +168,8 @@ impl Default for Pipeline {
             cover_changed: std::time::Instant::now(),
             cover_transition: 0,
             cover_timer: None,
-            full_player_viewport: None,
+            full_player_visible: false,
+            full_cover_viewport: None,
             cover_scene_fallback: None,
             background: BackgroundRequests::default(),
             background_task: None,
@@ -195,7 +207,7 @@ impl Pipeline {
     ) {
         self.revision = artwork.revision;
         self.cover_scene_fallback = None;
-        let keep_cover_visible = self.full_player_viewport.is_some();
+        let keep_cover_visible = self.full_player_visible;
         if !keep_cover_visible {
             self.artwork.clear(cx);
             self.clear_cover_transition(cx);
@@ -278,7 +290,7 @@ impl Pipeline {
         fullscreen_edge: u32,
         cx: &mut Context<Self>,
     ) {
-        let previous = if self.full_player_viewport.is_some() {
+        let previous = if self.full_player_visible {
             self.artwork
                 .fullscreen_pixels
                 .clone()
@@ -287,7 +299,7 @@ impl Pipeline {
             None
         };
         self.artwork.pixels = pixels;
-        if self.full_player_viewport.is_some() {
+        if self.full_cover_viewport.is_some() {
             self.artwork.fullscreen_pixels = fullscreen_pixels;
             self.artwork.fullscreen_edge = fullscreen_edge;
             self.artwork.fullscreen_revision = self.revision;
@@ -303,7 +315,7 @@ impl Pipeline {
     }
 
     fn fullscreen_detail_edge(&self) -> u32 {
-        self.full_player_viewport.map_or(0, |(width, height)| {
+        self.full_cover_viewport.map_or(0, |(width, height)| {
             crate::background::fullscreen_cover_decode_edge(width, height, 1.)
         })
     }
@@ -311,22 +323,27 @@ impl Pipeline {
     pub fn set_full_player_visible(
         &mut self,
         visible: bool,
+        fullscreen_cover: bool,
         width: f32,
         height: f32,
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) {
+        self.full_player_visible = visible;
         let scale_factor = scale_factor.max(1.);
-        let viewport = visible.then(|| {
+        let full_cover_viewport = (visible && fullscreen_cover).then(|| {
             (
                 (width * scale_factor).round().max(1.) as u32,
                 (height * scale_factor).round().max(1.) as u32,
             )
         });
-        let viewport_changed = self.full_player_viewport != viewport;
-        self.full_player_viewport = viewport;
+        let viewport_changed = self.full_cover_viewport != full_cover_viewport;
+        self.full_cover_viewport = full_cover_viewport;
         if !visible {
             self.clear_cover_transition(cx);
+        }
+        if full_cover_viewport.is_none() {
+            self.artwork.clear_fullscreen(cx);
             return;
         }
         if viewport_changed {
@@ -335,7 +352,7 @@ impl Pipeline {
     }
 
     fn decode_fullscreen_artwork(&mut self, cx: &mut Context<Self>) {
-        if self.full_player_viewport.is_none()
+        if self.full_cover_viewport.is_none()
             || self.artwork.pending.is_some()
             || self.artwork.pixels.is_none()
             || self.artwork.fullscreen_decode.is_some()
@@ -361,7 +378,7 @@ impl Pipeline {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.artwork.fullscreen_decode = None;
-                if this.revision != revision || this.full_player_viewport.is_none() {
+                if this.revision != revision || this.full_cover_viewport.is_none() {
                     if let Ok(Some(image)) = result {
                         cx.defer(move |cx| cx.drop_image(image, None));
                     }
@@ -372,13 +389,9 @@ impl Pipeline {
                 this.artwork.fullscreen_revision = revision;
                 match result {
                     Ok(Some(image)) => {
-                        let previous = this
-                            .artwork
-                            .fullscreen_pixels
-                            .clone()
-                            .or_else(|| this.artwork.pixels.clone());
-                        this.artwork.fullscreen_pixels = Some(image);
-                        this.begin_cover_transition(previous, cx);
+                        if let Some(retired) = this.artwork.fullscreen_pixels.replace(image) {
+                            cx.defer(move |cx| cx.drop_image(retired, None));
+                        }
                     }
                     Ok(None) => {}
                     Err(error) => log::warn!("Cannot decode detailed player artwork: {error}"),
@@ -396,7 +409,7 @@ impl Pipeline {
         cx: &mut Context<Self>,
     ) {
         self.clear_cover_transition(cx);
-        if self.full_player_viewport.is_none() {
+        if !self.full_player_visible {
             return;
         }
         let Some(previous) = previous else {
@@ -436,7 +449,7 @@ impl Pipeline {
         self.fade_timer = None;
         self.scene_key = None;
         self.cover_scene_fallback = None;
-        if self.full_player_viewport.is_none() {
+        if self.full_cover_viewport.is_none() {
             self.artwork.clear_fullscreen(cx);
         }
         for scene in [self.scene.take(), self.previous_scene.take()]
@@ -559,18 +572,7 @@ impl Pipeline {
         let current = self.background.finish(key, image.is_ok(), can_commit);
         match image {
             Ok(scene) if current => {
-                let previous_key = self.scene_key;
-                let same_artwork = previous_key.is_some_and(|old| old.revision == key.revision);
-                let cover_refinement = previous_key.is_some_and(|old| {
-                    old.revision == key.revision
-                        && old.fullscreen_cover
-                        && key.fullscreen_cover
-                        && old.high_resolution_cover != key.high_resolution_cover
-                });
-                let should_transition =
-                    !same_artwork || (cover_refinement && self.previous_scene.is_none());
-
-                if should_transition {
+                if should_transition_scene(self.scene_key, key) {
                     if let Some(retired) = self.previous_scene.take() {
                         retired.release(cx);
                     }
@@ -628,7 +630,7 @@ impl Pipeline {
         };
         let cover_alpha = cover_transition_alpha(
             self.cover_changed.elapsed(),
-            reduce_motion || self.previous_cover.is_none() || self.full_player_viewport.is_none(),
+            reduce_motion || self.previous_cover.is_none() || !self.full_player_visible,
         );
         let previous_mask = self
             .previous_scene
@@ -692,6 +694,7 @@ impl ArtworkImage {
     }
 
     fn clear_fullscreen(&mut self, cx: &mut App) {
+        self.fullscreen_decode = None;
         if let Some(image) = self.fullscreen_pixels.take() {
             cx.defer(move |cx| cx.drop_image(image, None));
         }
@@ -873,9 +876,45 @@ mod tests {
         let mut seeds = Default::default();
         let DecodedArtwork { pixels: render, .. } =
             decode(encoded.get_ref(), &mut seeds, 0).unwrap();
-        assert_eq!(render.size(0).width.0, 2048);
-        assert_eq!(render.size(0).height.0, 16);
+        assert_eq!(render.size(0).width.0, BASE_ARTWORK_EDGE as i32);
+        assert_eq!(render.size(0).height.0, 8);
         assert_eq!(&render.as_bytes(0).unwrap()[..4], &[201, 63, 17, 128]);
         assert!(decode(b"invalid artwork", &mut seeds, 0).is_err());
+    }
+
+    #[test]
+    fn same_revision_high_resolution_scene_replaces_in_place() {
+        let base = crate::background::SceneKey {
+            width: 1920,
+            height: 1080,
+            revision: 7,
+            fullscreen_cover: true,
+            high_resolution_cover: false,
+            scale_factor_milli: 1000,
+        };
+        let detailed = crate::background::SceneKey {
+            high_resolution_cover: true,
+            ..base
+        };
+        let next_track = crate::background::SceneKey {
+            revision: 8,
+            ..base
+        };
+
+        assert!(should_transition_scene(None, base));
+        assert!(!should_transition_scene(Some(base), detailed));
+        assert!(should_transition_scene(Some(detailed), next_track));
+    }
+
+    #[test]
+    fn fullscreen_detail_edge_is_zero_when_not_in_full_cover_mode() {
+        let mut pipeline = Pipeline {
+            full_player_visible: true,
+            ..Pipeline::default()
+        };
+        assert_eq!(pipeline.fullscreen_detail_edge(), 0);
+
+        pipeline.full_cover_viewport = Some((1920, 1080));
+        assert!(pipeline.fullscreen_detail_edge() > BASE_ARTWORK_EDGE);
     }
 }

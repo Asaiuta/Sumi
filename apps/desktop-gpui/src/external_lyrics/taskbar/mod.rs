@@ -591,13 +591,22 @@ fn start_refresh(manager: &mut Manager, cx: &mut App) {
     }));
 }
 
+fn next_poll_interval(stable_ticks: u8) -> Duration {
+    match stable_ticks {
+        0..=7 => Duration::from_millis(250),
+        8..=15 => Duration::from_millis(500),
+        _ => Duration::from_secs(1),
+    }
+}
+
 fn start_poll(manager: &mut Manager, cx: &mut App) {
     let Some(handle) = manager.handle else { return };
     let generation = manager.generation;
     manager.poll = Some(cx.spawn(async move |cx| {
+        let mut stable_ticks: u8 = 0;
         loop {
             cx.background_executor()
-                .timer(Duration::from_millis(250))
+                .timer(next_poll_interval(stable_ticks))
                 .await;
             let target = cx.update(|cx| {
                 let (requested, released, current_generation, anchor_right, layout) = {
@@ -642,6 +651,7 @@ fn start_poll(manager: &mut Manager, cx: &mut App) {
                     {
                         return None;
                     }
+                    let mut layout_changed = false;
                     let _ = handle.update(cx, |this, window, cx| {
                         if this.update_layout(
                             anchor_right,
@@ -649,12 +659,21 @@ fn start_poll(manager: &mut Manager, cx: &mut App) {
                             window.scale_factor(),
                             cx,
                         ) {
+                            layout_changed = true;
                             cx.notify();
                         }
                     });
-                    Some(())
+                    Some(layout_changed)
                 })
             });
+            if let Some(layout_changed) = valid {
+                if layout_changed {
+                    stable_ticks = 0;
+                } else {
+                    stable_ticks = stable_ticks.saturating_add(1);
+                }
+                continue;
+            }
             if valid.is_none() {
                 cx.update(|cx| {
                     let mut manager = std::mem::take(cx.global_mut::<Manager>());
@@ -842,5 +861,15 @@ mod tests {
         assert_eq!(super::retry_delay(2), Duration::from_secs(2));
         assert_eq!(super::retry_delay(5), Duration::from_secs(16));
         assert_eq!(super::retry_delay(100), Duration::from_secs(16));
+    }
+
+    #[test]
+    fn taskbar_poll_backs_off_once_layout_is_stable() {
+        assert_eq!(super::next_poll_interval(0), Duration::from_millis(250));
+        assert_eq!(super::next_poll_interval(7), Duration::from_millis(250));
+        assert_eq!(super::next_poll_interval(8), Duration::from_millis(500));
+        assert_eq!(super::next_poll_interval(15), Duration::from_millis(500));
+        assert_eq!(super::next_poll_interval(16), Duration::from_secs(1));
+        assert_eq!(super::next_poll_interval(255), Duration::from_secs(1));
     }
 }

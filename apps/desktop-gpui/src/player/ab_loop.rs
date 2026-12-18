@@ -63,6 +63,7 @@ impl AbLoopDialog {
         self.open = true;
         self.visible = crate::visibility::is_visible(window, cx);
         self.dismissed = false;
+        self.value = None;
         self.error = None;
         self.restore.capture(window, cx);
         self.focus.focus(window, cx);
@@ -81,7 +82,8 @@ impl AbLoopDialog {
     fn stop_reading(&mut self) {
         self.updates = None;
         self.lane.invalidate();
-        self.value = None;
+        // Keep `self.value` intact while the close animation finishes; `render`
+        // releases it once hidden and `open` resets it before subscribing again.
         // An accepted mutation still runs; reopening cannot start a second one.
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -410,6 +412,10 @@ impl Render for AbLoopDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Presentation::sample("ab-loop", self.open, window, cx);
         if !p.visible || self.dismissed {
+            if !self.open {
+                self.value = None;
+                self.error = None;
+            }
             return div().absolute();
         }
         let body = self.body(&p, window, cx);

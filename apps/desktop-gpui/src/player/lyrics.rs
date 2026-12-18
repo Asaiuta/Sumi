@@ -602,10 +602,8 @@ impl LyricView {
         let up = hover.clone();
         let outside = hover.clone();
         let content_left = frame.font_size + lane_left + (lane_width - content_width) * anchor;
-        let hover_left = content_left - frame.font_size * 0.45;
-        let hover_top = frame.font_size * 0.31;
-        let hover_width = content_width + frame.font_size * 0.9;
-        let hover_height = row_height - frame.font_size * 0.5;
+        let (hover_left, hover_top, hover_width, hover_height) =
+            hover_bounds(content_left, content_width, row_height, frame.font_size);
         let fade = edge_alpha((y + row_height / 2.) / frame.panel_height);
         let time = frame.clock.seek(line.time);
         let blur_half_pixels = if frame.style.blur && !blur_suppressed && !active {
@@ -918,6 +916,24 @@ fn uses_timed_subline(
                 .iter()
                 .any(|word| word.roman.as_deref().is_some_and(|text| !text.is_empty())));
     has_annotations || style.word_highlight || style.float_animation || style.emphasize_effect
+}
+
+fn hover_bounds(
+    content_left: f32,
+    content_width: f32,
+    row_height: f32,
+    font_size: f32,
+) -> (f32, f32, f32, f32) {
+    // `row_height` is now pure text height (`text` starts at `top = 0`), with
+    // `0.8 * font_size` inter-row gap placed outside the row in `measure_rows`.
+    // Keep the hover backdrop and hit target padded around `[0, row_height]`
+    // (`-0.09em` top, `+0.21em` bottom) so adjacent rows retain `0.5em` clearance.
+    (
+        content_left - font_size * 0.45,
+        -font_size * 0.09,
+        content_width + font_size * 0.9,
+        row_height + font_size * 0.3,
+    )
 }
 
 #[cfg(test)]
@@ -1291,5 +1307,32 @@ mod tests {
             600.,
         );
         assert!((layout.motion[0].y() - before).abs() > 0.001);
+    }
+
+    #[test]
+    fn hover_bounds_wrap_row_text_without_overlapping_adjacent_rows() {
+        let font_size = 32.;
+        let row_height = font_size * 1.25;
+        let content_left = 48.;
+        let content_width = 240.;
+        let (left, top, width, height) =
+            super::hover_bounds(content_left, content_width, row_height, font_size);
+
+        assert!((left - (content_left - font_size * 0.45)).abs() < 0.001);
+        assert!((width - (content_width + font_size * 0.9)).abs() < 0.001);
+        assert!(top < 0., "hover top should pad above y=0 text start");
+        assert!((top - (-font_size * 0.09)).abs() < 0.001);
+        let bottom = top + height;
+        assert!(
+            bottom > row_height,
+            "hover bottom should pad below row_height"
+        );
+        assert!((bottom - (row_height + font_size * 0.21)).abs() < 0.001);
+
+        let next_row_hover_top = row_height + font_size * 0.8 + top;
+        assert!(
+            next_row_hover_top - bottom > font_size * 0.49,
+            "adjacent row hover boxes must stay separated within the 0.8em inter-row gap"
+        );
     }
 }

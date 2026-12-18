@@ -822,6 +822,7 @@ impl PlayerView {
         self.images.update(cx, |images, cx| {
             images.set_full_player_visible(
                 full_visible,
+                fullscreen_cover,
                 viewport_size.width.into(),
                 viewport_size.height.into(),
                 self.viewport_scale,
