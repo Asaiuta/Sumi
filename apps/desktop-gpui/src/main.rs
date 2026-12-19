@@ -620,7 +620,7 @@ fn run() -> anyhow::Result<()> {
             })
             .detach();
             let bounds = cx.global::<window_state::WindowState>().initial_bounds(cx);
-            if let Err(error) = open_window(
+            let opening = open_window(
                 WindowOptions {
                     window_bounds: Some(bounds),
                     focus: activate,
@@ -641,13 +641,16 @@ fn run() -> anyhow::Result<()> {
                     }
                     cx.new(|cx| Startup::new(ready, window, cx))
                 },
-            ) {
-                log::error!("Cannot open native desktop: {error}");
-                actions::dispatch(actions::Action::Quit, cx);
-            }
-            if activate {
-                cx.activate(true);
-            }
+            );
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    log::error!("Cannot open native desktop: {error}");
+                    cx.update(|cx| actions::dispatch(actions::Action::Quit, cx));
+                } else if activate {
+                    cx.update(|cx| cx.activate(true));
+                }
+            })
+            .detach();
         });
     let owner = runtime.lock().expect("application host poisoned").take();
     if let Some(owner) = owner {

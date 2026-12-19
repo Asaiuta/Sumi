@@ -1,8 +1,10 @@
 # GPUI native desktop contracts
 
 Applies to `apps/desktop-gpui`: runtime, native lifecycle, state ownership and
-presentation. The root workspace pins Rust 1.99.1, GPUI Kit/Component 0.9.1 and
-GPUI Pre 0.3.12. Owner decisions retained: Tauri/SolidJS retirement and installed
+presentation. The root workspace pins Rust 1.100.1, official GPUI 0.3.0 and
+GPUI Kit/Component 1.0.0. The workspace patches `gpui`, `gpui_platform_windows`,
+`gpui_renderer_d3d11` and `gpui-base` from local vendored sources. Owner decisions
+retained: Tauri/SolidJS retirement and installed
 SPlayer-Next 1.2.0 visual authority (2026-11-09). Existing Rust services remain
 the functional authority. A local 1.2.1 checkout is not a verified source match.
 Follow the [no-compatibility policy](../backend/quality-guidelines.md). Persisted
@@ -737,8 +739,10 @@ MiB. The tooltip identifies it as private memory resident in RAM. Sampling uses
 `PrivateWorkingSetSize`, with a resident-page query for older Windows builds.
 Unavailable readings show a dash.
 
-Tray registration follows actual shell presence, deferring when absent and retrying
-on TaskbarCreated; platform code does not inspect test environment variables.
+Tray registration is optional at startup. Retry on TaskbarCreated and verify the
+icon before hiding. If the icon is unavailable, minimize instead of hiding; if
+Explorer cannot restore the icon while hidden, show the main window again.
+Platform code does not inspect test environment variables.
 GPUI activation callbacks may lag native popup activation. Arm from native success,
 check native foreground at callbacks and match typed WindowId across reopen.
 SMTC preference generations increment synchronously on every off/on before wakes.

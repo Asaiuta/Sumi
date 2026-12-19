@@ -11,10 +11,10 @@ members = [
 ]
 default-members = ["apps/desktop-gpui"]
 exclude = [
+    "vendor/gpui",
+    "vendor/gpui-platform-windows",
+    "vendor/gpui-renderer-d3d11",
     "vendor/gpui-base",
-    "vendor/gpui-component",
-    "vendor/gpui-pre",
-    "vendor/gpui-pre-windows",
     "vendor/audio-engine-core",
 ]
 
@@ -44,10 +44,10 @@ windows-core = "0.62"
 windows-sys = "0.61"
 
 [patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_platform_windows = { path = "vendor/gpui-platform-windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui-renderer-d3d11" }
 gpui-base = { path = "vendor/gpui-base" }
-gpui-component = { path = "vendor/gpui-component" }
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [profile.dev]
 # Backtraces keep line numbers; dropping variable/type info keeps the PDB small.

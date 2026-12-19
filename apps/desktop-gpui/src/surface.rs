@@ -106,10 +106,10 @@ pub fn no_songs(loading: bool, cx: &App) -> Div {
 }
 
 pub fn loading(message: &'static str, cx: &App) -> Div {
-    use gpui_component::{Sizable, spinner::Spinner};
+    use gpui_kit::component::{Icon, Sizable, spinner::Spinner};
 
     let spinner = Spinner::new()
-        .icon(gpui_component::Icon::default().path("icons/next/loading.svg"))
+        .icon(Icon::default().path("icons/next/loading.svg"))
         .with_size(px(36.))
         .color(tint(crate::theme::colors(cx).accent, 0.7))
         .ease(|progress| progress);

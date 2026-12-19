@@ -22,7 +22,7 @@ impl WindowState {
         }
     }
     pub fn initial_bounds(&self, cx: &App) -> WindowBounds {
-        let fallback = || WindowBounds::centered(size(px(1280.), px(800.)), cx);
+        let fallback = || WindowBounds::centered(None, size(px(1280.), px(800.)), cx);
         if !cx.global::<Preferences>().remember_window_state {
             return fallback();
         }

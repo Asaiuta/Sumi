@@ -716,8 +716,8 @@ impl NativeOwner {
                 cx.update(|cx| popup::open(state, x, y, cx));
             }
             native::Event::TaskbarCreated => {
-                if let Err(error) = self.host.recreate_tray() {
-                    log::error!("Cannot recreate tray icon: {error:#}");
+                if !self.host.recreate_tray() && !cx.update(|cx| crate::visibility::is_shown(cx)) {
+                    self.show(None, cx);
                 }
             }
             native::Event::TaskbarButtonCreated => {
@@ -801,6 +801,16 @@ impl NativeOwner {
 
     fn hide(&mut self, cx: &mut AsyncApp) {
         if !cx.update(|cx| crate::visibility::is_shown(cx)) {
+            return;
+        }
+        if !self.host.can_hide_to_tray() {
+            cx.update(|cx| {
+                let _ = self.main.update(cx, |_, window, cx| {
+                    cx.stop_active_drag(window);
+                    window.release_pointer();
+                    window.minimize_window();
+                });
+            });
             return;
         }
         cx.update(|cx| {

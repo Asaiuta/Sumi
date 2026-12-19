@@ -724,6 +724,11 @@ mod revision_tests {
         let dir =
             std::env::temp_dir().join(format!("sumi-relative-controls-{}", rand::random::<u64>()));
         let state = test_app_state_for_analysis(&dir, 30, 1);
+        // The synthetic playing session needs a matching warm stream. Resuming it
+        // must not race physical device enumeration on a headless CI worker.
+        state
+            .player_shared
+            .mark_active_output_stream(44_100, 44_100, 2, 2);
         state
             .player_shared
             .state
@@ -786,6 +791,15 @@ mod revision_tests {
         );
         assert!(pause.blocking_result().unwrap().is_paused);
         assert!(play.blocking_result().unwrap().is_playing);
+        state.player.lock().wait_for_commands();
+        assert_eq!(
+            state
+                .player_shared
+                .diagnostics
+                .output_prepare_started_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
         let final_state = playback.snapshot().unwrap().blocking_result().unwrap();
         assert!(final_state.is_playing);
         assert_eq!(final_state.repeat_mode, RepeatMode::All);

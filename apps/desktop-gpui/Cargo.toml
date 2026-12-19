@@ -3,7 +3,7 @@ name = "sumi-desktop-gpui"
 version = "0.1.0"
 edition = "2024"
 publish = false
-rust-version = "1.99"
+rust-version = "1.100"
 description = "Native GPUI desktop application for Sumi"
 
 [dependencies]
@@ -15,8 +15,7 @@ futures-util = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "time", "process", "io-util"] }
 tokio-util = { workspace = true }
 toml_edit = "0.22"
-gpui-kit = { version = "=0.9.1", default-features = false, features = ["component"] }
-gpui-component = { version = "=0.9.1", default-features = false }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component"] }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 rust-i18n = "=4.2.4"
@@ -34,8 +33,8 @@ sha2 = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
 reqwest = { workspace = true, features = ["blocking", "rustls-tls"] }
-icu_collator = "=2.3.0"
-icu_locale = "=2.3.0"
+icu_collator = "=2.4.1"
+icu_locale = "=2.4.1"
 unicode-segmentation = "1.13"
 base64 = { workspace = true }
 ferrous-opencc = { version = "0.4", features = ["full"] }
@@ -44,16 +43,19 @@ ferrous-opencc = { version = "0.4", features = ["full"] }
 embed-resource = "=3.0.12"
 semver = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Kit 1.0 enables Wayland via gpui-pre, but X11 requires an explicit feature.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["x11"] }
+
 [target.'cfg(windows)'.dependencies]
 wry = { version = "=0.54.4", default-features = false }
 windows = { workspace = true, features = ["Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell"] }
 
 [dev-dependencies]
-gpui-kit = { version = "=0.9.1", default-features = false, features = ["component", "test-support"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "test-support"] }
 reqwest = { workspace = true, features = ["blocking", "json"] }
 
 [features]
 default = []
 native-probe = ["windows-sys/Win32_System_Threading", "windows-sys/Win32_Security"]
-

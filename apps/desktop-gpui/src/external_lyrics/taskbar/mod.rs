@@ -80,6 +80,7 @@ struct Manager {
     requested: bool,
     generation: u64,
     handle: Option<WindowHandle<TaskbarLyric>>,
+    opening: Option<Task<()>>,
     scanner: Option<Scanner>,
     scan: Option<Task<()>>,
     poll: Option<Task<()>>,
@@ -122,7 +123,7 @@ pub(super) fn probe_state(cx: &mut App) -> Value {
             manager.handle,
             if manager.handle.is_some() {
                 "visible"
-            } else if manager.scan.is_some() {
+            } else if manager.scan.is_some() || manager.opening.is_some() {
                 "scanning"
             } else if manager.retry.is_some() {
                 "waiting_to_retry"
@@ -167,6 +168,7 @@ pub(super) fn sync(cx: &mut App) {
     if !enabled {
         manager.generation = manager.generation.wrapping_add(1);
         manager.retries = 0;
+        manager.opening = None;
         manager.scan = None;
         manager.poll = None;
         manager.refresh = None;
@@ -211,7 +213,11 @@ pub(super) fn sync(cx: &mut App) {
             manager.settings = Some(settings);
         }
     }
-    if manager.handle.is_none() && manager.scan.is_none() && manager.retry.is_none() {
+    if manager.handle.is_none()
+        && manager.opening.is_none()
+        && manager.scan.is_none()
+        && manager.retry.is_none()
+    {
         begin_scan(&mut manager, cx);
     }
     cx.set_global(manager);
@@ -401,7 +407,9 @@ fn open_window(layout: Layout, manager: &mut Manager, cx: &mut App) -> Result<()
     let (bounds, anchor_right) = placement(&layout, &prefs)?;
     let scale = layout.dpi as f32 / 96.;
     let client = cx.global::<crate::actions::Controller>().client.clone();
-    let handle = cx.open_window(
+    let generation = manager.generation;
+    let is_light = layout.is_light;
+    let opening = cx.open_window(
         WindowOptions {
             titlebar: None,
             kind: WindowKind::PopUp,
@@ -420,15 +428,36 @@ fn open_window(layout: Layout, manager: &mut Manager, cx: &mut App) -> Result<()
             ..Default::default()
         },
         move |window, cx| {
-            cx.new(|cx| TaskbarLyric::new(client, anchor_right, layout.is_light, window, cx))
+            cx.new(|cx| TaskbarLyric::new(client, anchor_right, is_light, window, cx))
         },
-    )?;
-    manager.handle = Some(handle);
-    manager.layout = Some(layout.clone());
-    manager.bounds = Some(bounds);
-    manager.settings = Some(prefs);
-    manager.anchor_right = anchor_right;
-    schedule_configure(handle, layout, bounds, manager.generation, true, cx);
+    );
+    manager.opening = Some(cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let mut manager = std::mem::take(cx.global_mut::<Manager>());
+            manager.opening = None;
+            let current =
+                manager.requested && !manager.released && manager.generation == generation;
+            match opened {
+                Ok(handle) if current => {
+                    manager.handle = Some(handle);
+                    manager.layout = Some(layout.clone());
+                    manager.bounds = Some(bounds);
+                    manager.settings = Some(prefs);
+                    manager.anchor_right = anchor_right;
+                    manager.retries = 0;
+                    schedule_configure(handle, layout, bounds, generation, true, cx);
+                }
+                Ok(handle) => close_window(handle, cx),
+                Err(error) if current => {
+                    log::warn!("Cannot open taskbar lyric window: {error:#}");
+                    retry_after_error(&mut manager, cx, &error);
+                }
+                Err(_) => {}
+            }
+            cx.set_global(manager);
+        });
+    }));
     Ok(())
 }
 
@@ -731,6 +760,7 @@ pub(super) fn closed(id: gpui_kit::WindowId, released: bool, cx: &mut App) {
     let disable_preference = matches && !released && manager.requested;
     if matches {
         manager.handle = None;
+        manager.opening = None;
         manager.poll = None;
         manager.refresh = None;
         manager.retry = None;
@@ -753,6 +783,7 @@ pub(super) fn release(cx: &mut App) {
         manager.requested = false;
         manager.generation = manager.generation.wrapping_add(1);
         manager.retries = 0;
+        manager.opening = None;
         manager.scan = None;
         manager.poll = None;
         manager.refresh = None;

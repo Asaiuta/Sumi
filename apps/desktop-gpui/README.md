@@ -79,7 +79,7 @@ Advanced full-player lyrics preserve structured TTML duet/background voices, rub
 
 ## Build and run on Windows
 
-Requires the root workspace's pinned Rust 1.99.1 toolchain, Visual Studio C++
+Requires the root workspace's pinned Rust 1.100.1 toolchain, Visual Studio C++
 tools and PowerShell 7.4+. The desktop links `sumi-application` directly.
 
 ```powershell
@@ -102,9 +102,11 @@ sign-in. QR and manual sign-in are available independently of WebView2.
 ## Linux status
 
 The Linux code path uses XDG profile directories, shared-mode audio requests and a
-cover-fit artwork fallback. [Linux CI](../../.github/workflows/linux.yml) builds
-the app and runs focused tests, but has not run yet; no Wayland/X11 window or
-local-playback smoke test has been verified.
+cover-fit artwork fallback. GPUI Kit 1.0 enables Wayland through `gpui-pre`.
+The Linux target also enables `x11` explicitly because the desktop disables Kit's
+default features. [Linux CI](../../.github/workflows/linux.yml) builds the app
+and runs focused tests. Window creation on Wayland and X11 and local playback
+still require separate smoke tests.
 
 Linux is not feature-complete. Secure credential protection returns `Unsupported`
 outside Windows; global hotkeys, native file clipboard export, tray/taskbar/SMTC

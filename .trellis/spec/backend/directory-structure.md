@@ -6,7 +6,7 @@
 
 ## Overview
 
-The root is a virtual Cargo workspace with Rust 1.99.1, one workspace lockfile and shared
+The root is a virtual Cargo workspace with Rust 1.100.1, one workspace lockfile and shared
 release settings (thin LTO, 16 codegen units, unwind). The default member is the
 single-process GPUI desktop. The product is an end-user player client, not a
 general HTTP/WebSocket audio server. The retired API host, raw proxy and its

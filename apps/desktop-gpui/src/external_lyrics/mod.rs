@@ -33,7 +33,9 @@ impl Pose {
 
 pub(crate) struct Controller {
     desktop: Option<WindowHandle<DesktopLyric>>,
+    desktop_opening: Option<Task<()>>,
     island: Option<WindowHandle<DynamicIsland>>,
+    island_opening: Option<Task<()>>,
     released: bool,
 }
 impl Global for Controller {}
@@ -41,7 +43,9 @@ impl Global for Controller {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Controller {
         desktop: None,
+        desktop_opening: None,
         island: None,
+        island_opening: None,
         released: false,
     });
     #[cfg(windows)]
@@ -87,11 +91,19 @@ fn sync_taskbar(cx: &mut App) {
 fn sync_desktop(cx: &mut App) {
     let style = cx.global::<Preferences>().desktop_lyric.clone();
     let owner = cx.global::<Controller>();
-    if owner.released || style.enabled == owner.desktop.is_some() {
+    let active = owner.desktop.is_some() || owner.desktop_opening.is_some();
+    if owner.released || style.enabled == active {
         return;
     }
-    if let Some(overlay) = cx.global_mut::<Controller>().desktop.take() {
-        close_desktop(overlay, cx);
+    if !style.enabled {
+        let overlay = {
+            let owner = cx.global_mut::<Controller>();
+            owner.desktop_opening = None;
+            owner.desktop.take()
+        };
+        if let Some(overlay) = overlay {
+            close_desktop(overlay, cx);
+        }
         return;
     }
     let client = cx.global::<crate::actions::Controller>().client.clone();
@@ -103,7 +115,7 @@ fn sync_desktop(cx: &mut App) {
         bounds.origin = point(px(saved.x), px(saved.y));
         bounds.size.width = px(saved.width);
     }
-    let opened = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -120,23 +132,44 @@ fn sync_desktop(cx: &mut App) {
         },
         move |window, cx| cx.new(|cx| DesktopLyric::new(client, window, cx)),
     );
-    match opened {
-        Ok(handle) => cx.global_mut::<Controller>().desktop = Some(handle),
-        Err(error) => {
-            crate::feedback::show(crate::i18n::error(&error), true, cx);
-            preferences::change(cx, |p| p.desktop_lyric.enabled = false);
-        }
-    }
+    let task = cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let owner = cx.global_mut::<Controller>();
+            owner.desktop_opening = None;
+            let keep = !owner.released && cx.global::<Preferences>().desktop_lyric.enabled;
+            match opened {
+                Ok(handle) if keep => {
+                    cx.global_mut::<Controller>().desktop = Some(handle);
+                }
+                Ok(handle) => close_desktop(handle, cx),
+                Err(error) if keep => {
+                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                    preferences::change(cx, |p| p.desktop_lyric.enabled = false);
+                }
+                Err(_) => {}
+            }
+        });
+    });
+    cx.global_mut::<Controller>().desktop_opening = Some(task);
 }
 
 fn sync_island(cx: &mut App) {
     let style = cx.global::<Preferences>().dynamic_island.clone();
     let owner = cx.global::<Controller>();
-    if owner.released || style.enabled == owner.island.is_some() {
+    let active = owner.island.is_some() || owner.island_opening.is_some();
+    if owner.released || style.enabled == active {
         return;
     }
-    if let Some(overlay) = cx.global_mut::<Controller>().island.take() {
-        close_island(overlay, cx);
+    if !style.enabled {
+        let overlay = {
+            let owner = cx.global_mut::<Controller>();
+            owner.island_opening = None;
+            owner.island.take()
+        };
+        if let Some(overlay) = overlay {
+            close_island(overlay, cx);
+        }
         return;
     }
 
@@ -162,7 +195,7 @@ fn sync_island(cx: &mut App) {
             }
         }
     }
-    let opened = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -176,13 +209,26 @@ fn sync_island(cx: &mut App) {
         },
         move |window, cx| cx.new(|cx| DynamicIsland::new(client, window, cx)),
     );
-    match opened {
-        Ok(handle) => cx.global_mut::<Controller>().island = Some(handle),
-        Err(error) => {
-            crate::feedback::show(crate::i18n::error(&error), true, cx);
-            preferences::change(cx, |p| p.dynamic_island.enabled = false);
-        }
-    }
+    let task = cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let owner = cx.global_mut::<Controller>();
+            owner.island_opening = None;
+            let keep = !owner.released && cx.global::<Preferences>().dynamic_island.enabled;
+            match opened {
+                Ok(handle) if keep => {
+                    cx.global_mut::<Controller>().island = Some(handle);
+                }
+                Ok(handle) => close_island(handle, cx),
+                Err(error) if keep => {
+                    crate::feedback::show(crate::i18n::error(&error), true, cx);
+                    preferences::change(cx, |p| p.dynamic_island.enabled = false);
+                }
+                Err(_) => {}
+            }
+        });
+    });
+    cx.global_mut::<Controller>().island_opening = Some(task);
 }
 
 /// Release owned windows before the application runtime shuts down. Their
@@ -197,6 +243,8 @@ pub(crate) fn release(cx: &mut App) {
     let (desktop, island) = {
         let owner = cx.global_mut::<Controller>();
         owner.released = true;
+        owner.desktop_opening = None;
+        owner.island_opening = None;
         (owner.desktop.take(), owner.island.take())
     };
     if let Some(overlay) = desktop {

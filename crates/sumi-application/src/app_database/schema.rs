@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v8_queue_rows_and_sequence_to_v9() {
+    fn migrates_v8_queue_rows_and_sequence_to_current() {
         let database = AppDatabase::in_memory().unwrap();
         let connection = database.conn.lock().unwrap();
         connection
@@ -764,6 +764,35 @@ mod tests {
                 .unwrap(),
             "keep"
         );
+    }
+
+    #[test]
+    fn failed_v9_upgrade_rolls_back_the_first_table_and_version() {
+        let database = AppDatabase::in_memory().unwrap();
+        let connection = database.conn.lock().unwrap();
+        // A collision on the second CREATE must not leave a partial upgrade.
+        connection
+            .execute_batch("DROP TABLE provider_account_state; PRAGMA user_version = 9;")
+            .unwrap();
+        assert!(initialize(&connection).is_err());
+        assert!(connection.is_autocommit());
+        let state = connection
+            .query_row(
+                "SELECT user_version,
+                        EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'provider_account_state'),
+                        EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'provider_accounts')
+                 FROM pragma_user_version",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(state, (9, false, true));
     }
 
     #[test]

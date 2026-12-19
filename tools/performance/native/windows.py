@@ -457,7 +457,8 @@ class VisibleWindowRegion:
             raise RuntimeError("requested desktop capture window is no longer visible")
         bounds = win32gui.GetWindowRect(self.hwnd)
         start = time.perf_counter_ns()
-        image = ImageGrab.grab(bbox=bounds, all_screens=True)
+        # The taskbar lyric overlay is layered; a plain desktop blit can omit it.
+        image = ImageGrab.grab(bbox=bounds, all_screens=True, include_layered_windows=True)
         end = time.perf_counter_ns()
         if image.width == 0 or image.height == 0 or sum(ImageStat.Stat(image).stddev) < 5:
             raise RuntimeError("desktop region capture failed or returned an empty image")

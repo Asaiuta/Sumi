@@ -1,69 +1,34 @@
 {
   "schema_version": 1,
   "packages": {
-    "gpui-base": {
-      "version": "0.9.1",
-      "archive_url": "https://static.crates.io/crates/gpui-base/gpui-base-0.9.1.crate",
-      "archive_sha256": "f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f",
-      "source_manifest": "gpui-base-source.json",
-      "source_manifest_sha256": "bee33648b480b7c6bf2a18d3d3331762599f29f665d72edf49e080326d17fd39",
+    "gpui": {
+      "version": "0.3.0",
+      "archive_url": "https://static.crates.io/crates/gpui/gpui-0.3.0.crate",
+      "archive_sha256": "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
+      "source_manifest": "gpui/upstream-manifest.json",
+      "source_manifest_sha256": "500cfa50685a0fb904b7eacef807e2808e779981b9658fd2c56ee5d7a9e95d8a",
       "changes": {
         "modified": {
-          "src/dialog.rs": "1d4fe434cc073baf4c9201151200f5c83c45d4e7117bc36b5b49acf8b7ce1ad1",
-          "src/input/base/blink_cursor.rs": "8cbcfd1e574c5fab0b0cff207f6210ec2ef0642d61634a96713012bbbcc829b0",
-          "src/input/base/state.rs": "381ecdf6a39c778ab5c96792c5ce171519e578d1af3fda65a01af7284649135a",
-          "src/motion.rs": "baef051fd74fe519c24df6eff04dc556922f7ac45196e259152a258c142b6882",
-          "src/motion/presence.rs": "fd6c1cc887197ad5c3eb540e86db298b4a0b25a611291f4a402eedb47ffe1314",
-          "src/popup.rs": "01d29ee59823c7cc6ee7c5b66985fb2abbaaa9ae77f01a91203eb67807779ca9",
-          "src/positioner.rs": "ee547fd78acb931d4942c8bf9a399644d13ba942149b6d63bb7f2b202acda56d",
-          "src/slider.rs": "0a599481fb07f964d313f14b61a8781de3c95e7783c118f8f0df9fda2039f12d",
-          "src/text/text_view.rs": "cbf930104db19d7cb78e8f5aaf52e1b987cee014c3ebaaed5b3e405f258e783a"
-        },
-        "added": {},
-        "removed": []
-      }
-    },
-    "gpui-component": {
-      "version": "0.9.1",
-      "archive_url": "https://static.crates.io/crates/gpui-component/gpui-component-0.9.1.crate",
-      "archive_sha256": "e155c4914bd809d966660610d596f7b57c5cd38979ca2c132215057a91f23f03",
-      "source_manifest": "gpui-component-source.json",
-      "source_manifest_sha256": "156dc592524fd2626a5ab673152c111a318019a163840b32333e9f73b649103b",
-      "changes": {
-        "modified": {
-          "Cargo.toml": "0142560a46728165b9f3a69b04e0c4e591e754bcee1fa6f08bb1b27b4a62045e"
-        },
-        "added": {},
-        "removed": []
-      }
-    },
-    "gpui-pre": {
-      "version": "0.3.12",
-      "archive_url": "https://static.crates.io/crates/gpui-pre/gpui-pre-0.3.12.crate",
-      "archive_sha256": "29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8",
-      "source_manifest": "gpui-pre/upstream-manifest.json",
-      "source_manifest_sha256": "44b418462180f7cc1e52720566b87f0505148650611b0f75ff4815cfb325d31b",
-      "changes": {
-        "modified": {
-          "Cargo.toml": "320b988a5866ed6845e41d2a08ce5499ae82174a78759c85ed7ba09dc2e8da07",
-          "src/app.rs": "f91ac49a559be8195566b68475025b998249df80c871c11e07421c76792a765f",
-          "src/app/test_context.rs": "e40f65410509020b5756b6c6bccbaf7ddcd705c97951d16911b93af00544725b",
-          "src/assets.rs": "e10c3f4b66cab5d5ec9be01a572b70c21266e0d8bde15bb525058726af867e8e",
-          "src/element.rs": "4def052fbc334adb3f18fa6541d35903c41dc845acf2e99af70f3fe112ec4462",
-          "src/elements/div.rs": "e4fa06d8bf6d4471235a1f71592e33db11f949005f35c8538c74f8a4c7c1c43f",
-          "src/platform.rs": "f648e2480c3876cca5a3cb1c8d18f321df68b0a82290432cbd8d48e80bbd7098",
+          "Cargo.toml": "679fb2ddeef7be7d00e863b17112b72bb4bcc50fe4e4c4cbcca8ea32974bd2bd",
+          "src/app.rs": "ca0e824f480b40c998b0bc6687af4029eee9f379b68e24b621993498fc3e46df",
+          "src/app/test_context.rs": "5e499f8c05c6c8cb21fb847f695f43c5d17770647075457c2018bd467f310132",
+          "src/assets.rs": "e00b738489433bff8638f580b87ed752a090c8df5ce8a97d190311157181d432",
+          "src/element.rs": "8d72f91e9cb7dfd578e70a15bfa5e788bffb7f5810123129a1a7b8517659a071",
+          "src/elements/div.rs": "234070a9653f114f84e1574dde54d8fa388fd5b41f613fc42b69ebdf54ff5066",
+          "src/path_builder.rs": "7ee56c41cde887971299c9ad0551a227a696d26d7370d7b7ad48df38ad5846b3",
+          "src/path_winding.rs": "f87c90771d3cac20416b23429d1c1746cbe728ebe8e526094b62068620e08dbc",
+          "src/platform.rs": "a4cbb0178a2fcd18942e9ad8cacb1562ef8d7bbbbc887cfdb54bc5b5ef6d5d90",
           "src/platform/threaded_dispatcher.rs": "ff25cc73c63527e943fdb1f4d03e6a5288ed07b53d32ab25e77956e5709aa392",
-          "src/profiler.rs": "3871b01e23506da5fa5cb2ce5d8aa92ba180f68f6ccb05afff89875ab9fb87ed",
-          "src/profiler/hang.rs": "f007810cc12aec85535b82879a4fa0444bfae0fef3a2fa1b189ea475c2396b15",
-          "src/profiler/journal.rs": "11192e57e3469f70d85ffc9d7bc8c35ce4a6f6f8ae40ae95d678dc7b2b420c72",
-          "src/scene.rs": "2c7690b2588fda49db4479c81e2c6dc32fbf18726e00c49e727ec403d2cee4bf",
-          "src/text_system/line_layout.rs": "494c2cae4406ef8a7dcf0f3781e075a06e160ce6f05cc5cb1387cf22b30f8040",
-          "src/view.rs": "d87b2693139c00fe57f1b0afd437f4c5ed5482405cb28cb12dfed5857c99cf3d",
-          "src/window.rs": "350d262b357db7311b423aaa58cbb0c505d6952f7cffc3bfd1afd5df2fff299a"
+          "src/profiler.rs": "79ff86413a5f8f7d9c0279253e3572d50d304b202894eda38040cc3ef96a0487",
+          "src/profiler/hang.rs": "04d35df9e9666c2799689258c728708bb0a2d54dc5da2f150ac1024a65aefd5c",
+          "src/profiler/journal.rs": "fa7d6553174c5899799f67b8d44be823f5b76ade5ea585de2010e2ef1dae3dd9",
+          "src/scene.rs": "e4f1bfac8dc6d35395cd812df9a0f7ebc0842001308de2443e4fdbd6194148d3",
+          "src/text_system/line_layout.rs": "7b7ab90d4bf54d6a4056a3a05d1d42f37e014318a96af2aaf8d611483fdf4f51",
+          "src/view.rs": "a9a5a895b76a0ba41873be01f3a3e7cb8778720ada8621126b9186091f69091b",
+          "src/window.rs": "002f97aebbfda8c02ceed0969acdb5da271068f7e4be13363cc6d36ee3db131f",
+          "src/window/native_view.rs": "ea05c2731f0fe8752aa761fd5d377a3b76dcdf4a1c21f03833a5571ee4f7dda4"
         },
-        "added": {
-          "README.sumi.md": "c414db7499f69f59795271c8964b2bacb0947ccd104a3cbf75f1fb488d4508ad"
-        },
+        "added": {},
         "removed": [
           "Cargo.lock",
           "examples/README.md",
@@ -74,6 +39,7 @@
           "examples/data_table.rs",
           "examples/drag_drop.rs",
           "examples/example_support/fonts.rs",
+          "examples/example_support/image_http.rs",
           "examples/focus_visible.rs",
           "examples/gif_viewer.rs",
           "examples/gradient.rs",
@@ -83,6 +49,7 @@
           "examples/image/arrow_circle.svg",
           "examples/image/black-cat-typing.gif",
           "examples/image/color.svg",
+          "examples/image/color.svg.LICENSE",
           "examples/image/image.rs",
           "examples/image_gallery.rs",
           "examples/image_loading.rs",
@@ -91,6 +58,8 @@
           "examples/list_example.rs",
           "examples/mouse_pressure.rs",
           "examples/move_entity_between_windows.rs",
+          "examples/native_view.rs",
+          "examples/native_view_appkit_field.rs",
           "examples/on_window_close_quit.rs",
           "examples/opacity.rs",
           "examples/ownership_post.rs",
@@ -103,6 +72,7 @@
           "examples/shadow.rs",
           "examples/svg/dragon.svg",
           "examples/svg/svg.rs",
+          "examples/svg_animation.rs",
           "examples/system_notifications.rs",
           "examples/tab_stop.rs",
           "examples/testing.rs",
@@ -124,81 +94,77 @@
         ]
       }
     },
-    "gpui-pre-apple": {
-      "version": "0.3.12",
-      "archive_url": "https://static.crates.io/crates/gpui-pre-apple/gpui-pre-apple-0.3.12.crate",
-      "archive_sha256": "a460605ec4e8cbcc9b213462a84b1d6cc3efe4ed8f0e18669659f07b2d5c6aec",
-      "source_manifest": "gpui-pre-apple/upstream-manifest.json",
-      "source_manifest_sha256": "f746f7956fb98ccf6cafa43482204cc77889d7883011901fe08f8b779eb475b8",
+    "gpui-platform-windows": {
+      "version": "0.3.0",
+      "archive_url": "https://static.crates.io/crates/gpui_platform_windows/gpui_platform_windows-0.3.0.crate",
+      "archive_sha256": "95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700",
+      "source_manifest": "gpui-platform-windows/upstream-manifest.json",
+      "source_manifest_sha256": "29d7e839a52e534707a472b8762ed27b91d35148c3e88c00e12047d70447470a",
       "changes": {
         "modified": {
-          "build.rs": "fbad9db6242af95447638d48bb4079e0f64664ddef5b43da7db6d87861f2cca6",
-          "src/dispatcher.rs": "cc079d254e70b5a9cdc50c33c548142c88275ff2edd814f2255b223e0e34828a",
-          "src/metal_renderer.rs": "f99a947615635c9ac98594469e28f1ecc41403ea6c3e72a8ef343b7c6a3a03c3",
-          "src/shaders.metal": "9d22a99a48b5c4dd103aeda638d861771e9571432d862eddcacf5d8318e3ecdc"
-        },
-        "added": {
-          "README.sumi.md": "042776c8854ca446e7d65f30002d19730d43520feae79ec2c0f8231a3a092eb3"
-        },
-        "removed": [
-          "Cargo.lock",
-          "vendor/gpui/src/color.rs",
-          "vendor/gpui/src/geometry.rs",
-          "vendor/gpui/src/platform.rs",
-          "vendor/gpui/src/scene.rs",
-          "vendor/gpui/src/window.rs"
-        ]
-      }
-    },
-    "gpui-pre-linux": {
-      "version": "0.3.12",
-      "archive_url": "https://static.crates.io/crates/gpui-pre-linux/gpui-pre-linux-0.3.12.crate",
-      "archive_sha256": "54bab418d0b7c027af9495f278619b46887362b3bd6446e246c87c5b0fa167df",
-      "source_manifest": "gpui-pre-linux/upstream-manifest.json",
-      "source_manifest_sha256": "a2fa3f309e86ea2d94815d29c6eed81cd330719e1554e236ef43ebf823db8b61",
-      "changes": {
-        "modified": {
-          "src/linux/dispatcher.rs": "2906124827d5f426aadb1f83b7a865cc17266dce7ce5e2d326b8bfc15dcfe180",
-          "src/linux/platform.rs": "f57b781231c552614dc39d2281fcd5ad24f6dce8ed9947695a6b7407995d4b55"
-        },
-        "added": {
-          "README.sumi.md": "14377b4099fa993610efe355068f7dd8960ec2eed8fcdf1d6a66b30e9f1d3acb"
-        },
-        "removed": [
-          "Cargo.lock"
-        ]
-      }
-    },
-    "gpui-pre-windows": {
-      "version": "0.3.12",
-      "archive_url": "https://static.crates.io/crates/gpui-pre-windows/gpui-pre-windows-0.3.12.crate",
-      "archive_sha256": "7201762420222d5b5ce5bdf0056996199212a3349bfb2457a3a0238c688681f3",
-      "source_manifest": "gpui-pre-windows/upstream-manifest.json",
-      "source_manifest_sha256": "aac7595501a40b0fc76a2b4754100ac6b7c8499893d4701c6f34373e39961ec2",
-      "changes": {
-        "modified": {
-          "build.rs": "4c93583ec9c0696b1d6246e41a42922d931e120050e7c6fa9f3fa90a7d19554c",
-          "src/directx_atlas.rs": "7da56fd60e9f6689adc4682431e9586d0fb65c8dcac161b1944a981da2e5825a",
-          "src/directx_renderer.rs": "dec68cb70083efa44c82ef25662a53f0be87c4ad02877eab0d05f27cef448f12",
           "src/dispatcher.rs": "b76e5383643061a8ed4cde8a3ded13d81adcb7ca2fdb32a65b64b606edcef37c",
-          "src/events.rs": "90d100965282e95bb69360ec80293c456db51b91f43ebad7848e466148acc925",
-          "src/gpui_windows.rs": "d2f8baffa0296f021d39ab2650e8e2677ab6ad57e603186af7e92f259f9e9e09",
-          "src/platform.rs": "0ed2a310c498de4d9f2ed7d8296a98b0412ec7569ed04307d798388795ba2713",
-          "src/shaders.hlsl": "ca01a82bac3a09217d7ed41afb5da6a70a02075cddc8161148219402f1274df0",
+          "src/events.rs": "44c7756418420f94090fd6696107a966ceaf73b426a29b16fd6afed3c605a12f",
+          "src/gpui_platform_windows.rs": "25d594059a41b133d485654c22a2a000beec4fa1052e50dbfb7e20617daf29ec",
+          "src/graphics.rs": "eea82263245c3a8d3a1a2cb8c2cf3b94e206ffa1c7ac0f04a01d902bb3b5ae3b",
+          "src/platform.rs": "d0bda9af48c28d6d6c34a8437a8ab91d566992f0ab742884d52adcf03079b93e",
           "src/vsync.rs": "55166ad9f89667e9659dd2bbb50a8cc2b670d2d1f1f50237c8d62e69653e0563",
-          "src/window.rs": "2080f2cbb5eea32a5fce4804836096189a4fad503965b429f9974e5517a126f6"
+          "src/window.rs": "aaf9b751f75ff7f7e0637683daf70917b202e0ab7ecef46a0a71231961072937"
         },
         "added": {
-          "README.sumi.md": "c16362dc6e08a12fe18c740aea6ffb72176d9fe498565f216311164e371ceecc",
-          "src/directx_atlas/tests/blur.rs": "7472f322321e6d6f8acc107233a9ee54bf57531f998e2f13fb3de81948108c26",
-          "src/directx_atlas/tests/mask.rs": "d7ed20602880e308ed905039d90c593700dbe3360af701f3548a10eb4193e241",
-          "src/directx_blur.rs": "759e3b736a85b843885134399216fc6543bd915aed01733bb8ece46a849004e4",
-          "src/image_blur.hlsl": "c6fa0e195e1b5bf9ea273d4b3cd41beaf2b5d7c9091b414fe97e12086e02334e",
           "src/lifecycle.rs": "bbf5f7bcb80ce7020a0b7b58f67175474ba8165dd8e429adc263f56a2369ca2b"
         },
         "removed": [
           "Cargo.lock"
         ]
+      }
+    },
+    "gpui-renderer-d3d11": {
+      "version": "0.3.0",
+      "archive_url": "https://static.crates.io/crates/gpui_renderer_d3d11/gpui_renderer_d3d11-0.3.0.crate",
+      "archive_sha256": "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447",
+      "source_manifest": "gpui-renderer-d3d11/upstream-manifest.json",
+      "source_manifest_sha256": "29adb8c878de2738c1e06f75943fa5b366507bcca1c28b408546fc5dcdc61ff7",
+      "changes": {
+        "modified": {
+          "Cargo.toml": "e3ea523d588da459d3977f918b0059c98e2f9078938c1fe3b7fa1e10d013caba",
+          "build.rs": "6f50e1f14ead09397c34b518ecc20e8fd8f203ec748447ff09ec410d0eb5347b",
+          "src/directx_atlas.rs": "0fd22573d70e6764f6ec51ee7889eb7ceb4b39fdeec905257cd0acb7f9e4b315",
+          "src/directx_renderer.rs": "8c78b6ecd85151269d1745e72668be10d1140bbc3c9a4784178cd02bec70f05e",
+          "src/gpui_renderer_d3d11.rs": "ea725e5bc0e070c5f5f2c2a8983259b80408b6c1d50cce7360b799b80eea3966",
+          "src/shaders.hlsl": "9c559e69d73c417f3f5f23fd5d4983e278817775c325598770ff8427b8726cb8"
+        },
+        "added": {
+          "src/directx_atlas/tests/blur.rs": "51c1f75ed920e76edc4878de26d7c07bd5f23ce9ce4cab03e7b38f38e7bfd90d",
+          "src/directx_atlas/tests/mask.rs": "7dee14b9588e210b9260563a03dc8d45d1232a89067f8794825dd7595b9bb7a7",
+          "src/directx_blur.rs": "8ca08e58bcde2cbc838edb662c43f107c677e1f87720494c34a2742c9cf76e1d",
+          "src/image_blur.hlsl": "e5acab64e7448aa14e4db163beb64e7cb039a131719ba37559515f7351c1d5f1"
+        },
+        "removed": [
+          "Cargo.lock"
+        ]
+      }
+    },
+    "gpui-base": {
+      "version": "1.0.0",
+      "archive_url": "https://static.crates.io/crates/gpui-base/gpui-base-1.0.0.crate",
+      "archive_sha256": "4c7a05a747520b5773fdb405b8b22aec17148831864905274dae850125d58783",
+      "source_manifest": "gpui-base-source.json",
+      "source_manifest_sha256": "c43c40e9d129b75a50bcafe8e2de8108d33444c295d07a3623fd309977e79d15",
+      "changes": {
+        "modified": {
+          "src/dialog.rs": "fd6e45ffb89d9b90e6e0f3782c95aeff749ede95d8ecae188ea4cccbf8a9756b",
+          "src/input/base/blink_cursor.rs": "79026e807975004c2d899a562b6a9a30277ab5313007133c88ed86ddddd86519",
+          "src/input/base/state.rs": "cf4f4b509aa488492b232dd76cf9bc4d7fd4675eb487bf0fbf29e280cd6d9a88",
+          "src/motion.rs": "fc4758ce02574aa2e39f92965d361829a5fc5c902e262d4f2ec035d2f42f53a7",
+          "src/motion/presence.rs": "fd6c1cc887197ad5c3eb540e86db298b4a0b25a611291f4a402eedb47ffe1314",
+          "src/popup.rs": "1ca4e96afe49f17b10fb58e9a1a44f840e2542ca6e59c209aba55267c04e75bd",
+          "src/positioner.rs": "f81946890811c1d98cc1738d833b80c06cc41f7a4b48815e2412273481405dc5",
+          "src/slider.rs": "cab104c12b151002463ae1a64daf4d9d39f561f56d0a7266d4ea3df8590ac1c0",
+          "src/text/text_view.rs": "5880db4cbee3e90f0d2189e2608f65252dea33b2d761d79aab87610890cc67df",
+          "src/text_selection.rs": "1d07b7bac69939f0a013199321c21035bff626ee257374d6c4c4511908e796e5"
+        },
+        "added": {},
+        "removed": []
       }
     }
   }

@@ -1,7 +1,7 @@
 // Local modification (2026-11-15): idempotent lifecycle resume preserves the
 // current caret phase and pause deadline; regression exercises the real timer.
 use gpui::{App, Context, Pixels, Subscription, Task, px};
-use instant::Duration;
+use std::time::Duration;
 use web_time::Instant;
 
 static INTERVAL: Duration = Duration::from_millis(500);
@@ -258,7 +258,10 @@ mod tests {
         cursor.update(cx, |cursor, cx| cursor.pause(cx));
         advance(cx, Duration::from_millis(200));
         cursor.update(cx, |cursor, cx| cursor.start_if_stopped(cx));
-        advance(cx, PAUSE_DELAY - Duration::from_millis(200) - Duration::from_millis(1));
+        advance(
+            cx,
+            PAUSE_DELAY - Duration::from_millis(200) - Duration::from_millis(1),
+        );
         assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
         advance(cx, Duration::from_millis(1));
         assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
