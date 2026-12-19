@@ -3,7 +3,7 @@ use rusqlite::Connection;
 
 mod upgrade;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 10;
 const CURRENT_SCHEMA_SQL: &str = include_str!("schema.sql");
 pub(super) fn initialize(connection: &Connection) -> DbResult<()> {
     register_collation(connection)?;
@@ -14,7 +14,7 @@ pub(super) fn initialize(connection: &Connection) -> DbResult<()> {
 
     match version {
         CURRENT_SCHEMA_VERSION => return Ok(()),
-        6..=8 => return upgrade::run(connection),
+        6..=9 => return upgrade::run(connection),
         0 => {}
         _ => {
             return Err(DbError::Invariant(
@@ -73,6 +73,8 @@ mod tests {
         connection
             .execute_batch(
                 r#"
+                DROP TABLE provider_accounts;
+                DROP TABLE provider_account_state;
                 DROP INDEX idx_media_servers_default_updated;
                 DROP TABLE media_servers;
                 DROP TABLE playback_queue_entries;
@@ -140,6 +142,9 @@ mod tests {
             ("webdav_sources", "password_ciphertext"),
             ("media_servers", "secret_ciphertext"),
             ("media_servers", "revision"),
+            ("provider_accounts", "secret_ciphertext"),
+            ("provider_accounts", "edition"),
+            ("provider_account_state", "revision"),
         ] {
             let exists: bool = connection
                 .query_row(
@@ -414,7 +419,9 @@ mod tests {
         let connection = database.conn.lock().unwrap();
         connection
             .execute_batch(
-                "DROP INDEX idx_media_servers_default_updated;
+                "DROP TABLE provider_accounts;
+                 DROP TABLE provider_account_state;
+                 DROP INDEX idx_media_servers_default_updated;
                  DROP TABLE media_servers;
                  CREATE TABLE retained_v7 (value TEXT NOT NULL);
                  INSERT INTO retained_v7 VALUES ('keep');
@@ -595,12 +602,14 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v8_queue_rows_and_sequence_to_v9() {
+    fn migrates_v8_queue_rows_and_sequence_to_current() {
         let database = AppDatabase::in_memory().unwrap();
         let connection = database.conn.lock().unwrap();
         connection
             .execute_batch(
                 r#"
+                DROP TABLE provider_accounts;
+                DROP TABLE provider_account_state;
                 DROP TABLE playback_queue_entries;
                 CREATE TABLE playback_queue_entries (
                     entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -712,6 +721,78 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn upgrades_v9_to_v10_without_touching_existing_tables() {
+        let database = AppDatabase::in_memory().unwrap();
+        let connection = database.conn.lock().unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE provider_accounts;
+                 DROP TABLE provider_account_state;
+                 CREATE TABLE retained_v9 (value TEXT NOT NULL);
+                 INSERT INTO retained_v9 VALUES ('keep');
+                 PRAGMA user_version = 9;",
+            )
+            .unwrap();
+
+        initialize(&connection).unwrap();
+
+        assert_eq!(
+            connection
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        for table in ["provider_accounts", "provider_account_state"] {
+            assert!(
+                connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                        [table],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap(),
+                "missing upgraded table {table}"
+            );
+        }
+        assert_eq!(
+            connection
+                .query_row("SELECT value FROM retained_v9", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn failed_v9_upgrade_rolls_back_the_first_table_and_version() {
+        let database = AppDatabase::in_memory().unwrap();
+        let connection = database.conn.lock().unwrap();
+        // A collision on the second CREATE must not leave a partial upgrade.
+        connection
+            .execute_batch("DROP TABLE provider_account_state; PRAGMA user_version = 9;")
+            .unwrap();
+        assert!(initialize(&connection).is_err());
+        assert!(connection.is_autocommit());
+        let state = connection
+            .query_row(
+                "SELECT user_version,
+                        EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'provider_account_state'),
+                        EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'provider_accounts')
+                 FROM pragma_user_version",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(state, (9, false, true));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! One-time import of the previous queue layouts into the current schema.
+//! One-time import of supported application databases into the current schema.
 //! Runtime readers and writers only ever see the current layout.
 use super::{CURRENT_SCHEMA_SQL, CURRENT_SCHEMA_VERSION, DbError, DbResult, register_collation};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -13,7 +13,7 @@ pub(super) fn run(connection: &Connection) -> DbResult<()> {
     match version {
         CURRENT_SCHEMA_VERSION => return Ok(()),
         6 => normalize_v6_queue(&tx)?,
-        7 | 8 => {}
+        7..=9 => {}
         _ => {
             return Err(DbError::Invariant(
                 "unsupported app database schema version",
@@ -33,7 +33,11 @@ pub(super) fn run(connection: &Connection) -> DbResult<()> {
         create_objects(&tx, &current, "media_servers", "table")?;
         create_objects(&tx, &current, "media_servers", "index")?;
     }
-    rebuild_queue(&tx, &current, version)?;
+    if version < 9 {
+        rebuild_queue(&tx, &current, version)?;
+    }
+    create_objects(&tx, &current, "provider_account_state", "table")?;
+    create_objects(&tx, &current, "provider_accounts", "table")?;
     let violations = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
