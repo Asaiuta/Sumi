@@ -13,7 +13,7 @@ pub(super) fn run(connection: &Connection) -> DbResult<()> {
     match version {
         CURRENT_SCHEMA_VERSION => return Ok(()),
         6 => normalize_v6_queue(&tx)?,
-        7 | 8 => {}
+        7..=9 => {}
         _ => {
             return Err(DbError::Invariant(
                 "unsupported app database schema version",
@@ -33,7 +33,13 @@ pub(super) fn run(connection: &Connection) -> DbResult<()> {
         create_objects(&tx, &current, "media_servers", "table")?;
         create_objects(&tx, &current, "media_servers", "index")?;
     }
-    rebuild_queue(&tx, &current, version)?;
+    if version < 9 {
+        rebuild_queue(&tx, &current, version)?;
+    }
+    if version < 10 {
+        create_objects(&tx, &current, "provider_account_state", "table")?;
+        create_objects(&tx, &current, "provider_accounts", "table")?;
+    }
     let violations = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",

@@ -42,6 +42,10 @@ thiserror = "2"
 sha2 = { workspace = true }
 sha1 = "0.10"
 md5 = { package = "md-5", version = "0.10" }
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+rsa = "0.10"
+crypto-bigint = "0.7"
 time = { version = "0.3", features = ["parsing"] }
 hex = { workspace = true }
 crc32fast = "1.4"

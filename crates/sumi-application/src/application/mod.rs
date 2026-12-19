@@ -34,6 +34,7 @@ pub mod ncm;
 pub mod network;
 pub mod online;
 pub(crate) mod ordered;
+pub mod provider_accounts;
 pub(crate) mod providers;
 pub mod queue;
 pub mod recognition;

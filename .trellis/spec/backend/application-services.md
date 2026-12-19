@@ -997,19 +997,29 @@ again if absent) and extension. Accept only matching filenames and URL basenames
 reject conflicting track IDs, failed results and preview rows, and retain the
 provider HTTPS host policy.
 
-QQ/Kugou public catalog and stream services remain anonymous until a provider
-issues a documented application authorization suitable for this desktop product.
-QQ Connect OAuth is an identity API and does not grant QQ Music playback rights.
-Kugou's open platform requires an approved app, provider-issued credentials and
-ticket flow; its documented playback components are online-only and do not grant
-download or cache rights. Do not store provider web cookies, replay private login
-protocols, intercept player requests or turn an unofficial client endpoint into an
-"official" account adapter. An authenticated adapter may be added only after the
-provider confirms the desktop target, permitted regions/content, credential
-storage, playback transport and queue/download terms in writing. It must use a
-request-scoped secret, a provider-qualified account revision and a self-contained
-authorized playback result; it must not widen `PublicCatalogService` or the NCM
-account revision path.
+QQ/Kugou public catalog search, details, lyrics, and unauthenticated fallback
+stay on `PublicCatalogService` with anonymous requests. User-initiated
+authenticated playback and download resolution for QQ Music and Kugou use a
+separate pure-Rust provider-account store (`provider_accounts` /
+`provider_account_state`) and `AuthorizedCatalogService`:
+- Persisted QQ/Kugou credentials are DPAPI-protected via
+  `app_database/credentials.rs`, keyed by `(provider, account_id)`, and tracked
+  with a provider-scoped `revision` independent of NCM's `account_revision`.
+- Secrets never cross service snapshots (`ProviderAccountSummary` exposes only
+  redacted profile fields and `has_credentials`), queue metadata, diagnostics,
+  or serialized track data.
+- Login methods for MVP are QR code login plus manual Cookie/Token import:
+  QQ uses pure-HTTPS `ptlogin` (`ptqrshow` -> `ptqrlogin` -> `check_sig` ->
+  `login_jump` -> `authorize` -> `QQConnectLogin.LoginServer/QQLogin`) without
+  MQTT; Kugou supports both Standard (`appid=1005`) and Lite/Concept
+  (`appid=3116`) editions with device registration (`dfid`), QR login, and
+  `v5/login_by_token` refresh.
+- MVP scope covers login/refresh, authenticated stream resolution (queue
+  playback, preload, expired-URL refresh, quality preference), and download URL
+  resolution; personal playlists, likes, and daily recommendations remain
+  future work.
+- All unofficial provider endpoints retain strict host/redirect/body-size
+  bounds and explicit disclaimer wording in user-facing documentation.
 Shared provider metadata types live in `track_metadata`, used directly by
 catalog, queue, storage and adapters without an application-layer re-export.
 

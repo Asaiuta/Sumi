@@ -313,6 +313,27 @@ CREATE TABLE media_servers (
     UNIQUE (protocol, origin, base_path)
 );
 
+CREATE TABLE provider_account_state (
+    provider           TEXT PRIMARY KEY CHECK (provider IN ('qq', 'kugou')),
+    active_account_id  TEXT,
+    revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    updated_at_ms      INTEGER NOT NULL
+);
+
+CREATE TABLE provider_accounts (
+    provider           TEXT NOT NULL CHECK (provider IN ('qq', 'kugou')),
+    account_id         TEXT NOT NULL CHECK (length(trim(account_id)) > 0 AND length(account_id) <= 256),
+    edition            TEXT NOT NULL DEFAULT 'default',
+    nickname           TEXT,
+    avatar_url         TEXT,
+    vip_type           INTEGER,
+    secret_ciphertext  BLOB NOT NULL DEFAULT X'' CHECK (typeof(secret_ciphertext) = 'blob'),
+    expires_at_ms      INTEGER,
+    added_at_ms        INTEGER NOT NULL,
+    refreshed_at_ms    INTEGER NOT NULL,
+    PRIMARY KEY (provider, account_id)
+);
+
 CREATE INDEX idx_analysis_tasks_updated_at
     ON analysis_tasks(updated_at);
 
@@ -578,5 +599,5 @@ BEGIN
     UPDATE catalog_revision SET projection_revision = projection_revision + 1 WHERE id = 1;
 END;
 
-PRAGMA user_version = 9;
+PRAGMA user_version = 10;
 COMMIT;

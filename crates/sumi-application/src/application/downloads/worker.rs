@@ -243,14 +243,30 @@ async fn run(
         };
         let mut url_refreshed = false;
         let received = loop {
-            let source = source::resolve(
-                state.online.ncm_client.clone(),
-                &provider_client,
-                job,
-                cookie,
-                cancel,
-            )
-            .await?;
+            let source = if job.track.track_id.ncm().is_none() {
+                let resolved = crate::application::provider_accounts::resolve_provider_stream(
+                    state,
+                    job.track.track_id,
+                    Some(job.track.provider_metadata.clone()),
+                    Some(job.quality),
+                    false,
+                    cancel,
+                )
+                .await?;
+                source::Source {
+                    url: resolved.url,
+                    quality: resolved.quality,
+                }
+            } else {
+                source::resolve(
+                    state.online.ncm_client.clone(),
+                    &provider_client,
+                    job,
+                    cookie,
+                    cancel,
+                )
+                .await?
+            };
             let source_url = reqwest::Url::parse(&source.url)
                 .map_err(|_| AppError::Upstream("Invalid download URL".into()))?;
             network::validate_destination(&source_url)

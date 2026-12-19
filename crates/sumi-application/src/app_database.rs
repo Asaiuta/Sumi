@@ -33,6 +33,11 @@ mod media_items;
 mod media_servers;
 mod ncm_accounts;
 pub use ncm_accounts::NcmAccountError;
+mod provider_accounts;
+pub use provider_accounts::{
+    AccountProvider, ProviderAccountError, ProviderAccountRecord, ProviderAccountSummary,
+    ProviderAccountUpsert, StoredProviderAccounts,
+};
 mod credentials;
 mod online_queue;
 mod online_track_sources;

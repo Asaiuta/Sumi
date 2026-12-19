@@ -2,7 +2,11 @@ use md5::{Digest, Md5};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub(crate) mod auth;
+pub(crate) mod crypto;
 pub(crate) mod gateway;
+
+pub use crypto::KugouEdition;
 
 const ANDROID_APP_ID: &str = "1005";
 const ANDROID_CLIENT_VERSION: &str = "20489";

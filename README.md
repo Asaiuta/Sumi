@@ -132,9 +132,8 @@ Sumi 用 **Rust + GPUI** 从零重写：界面和过渡动画全部由 GPU 原�
 
 - **曲库与播放器细节** —— 行菜单、多 DPI 缩放、键盘焦点与音频设备切换的交互正在逐项对齐。
 - **实时频谱** —— 已经能画，正在做性能基线与不同缩放下的视觉校准。
-- **QQ / 酷狗播放** —— 已接入匿名音源解析。实际播放和下载取决于服务方授权，目前尚未通过在线验证。
+- **QQ / 酷狗登录与播放** —— 已通过纯 Rust 接入非官方扫码登录与手动凭据导入（酷狗支持标准版 1005 / 概念版 3116 双模式与设备注册、Token 刷新；QQ 走纯 HTTPS `ptlogin` 扫码与 `UrlGetVkey` 鉴权取流，凭据经 Windows DPAPI 按平台隔离保存），支持在线队列播放、预加载、过期链接刷新、音质选择与下载解析；真实账号实机验收与个人歌单 / 红心同步仍在推进中。
 - QQ / 酷狗歌词已用新版 release 和公开匿名样本完成真实接口验证；QQ 译文是否可用仍由歌曲和上游返回决定。
-- **官方授权播放** —— QQ 互联 OAuth 只提供 QQ 身份授权，公开权限没有 QQ 音乐播放接口。酷狗开放平台提供小程序 / H5 和开放组件，但需要开发者审核、平台 appid/appkey/ticket，并以官方规则限制为在线播放；当前没有桌面原生接入凭据或 Windows 适用确认。不会提取网页 Cookie、复用私有登录协议或拦截音频请求。
 
 ### 路线图（TODO）
 
@@ -188,6 +187,7 @@ pwsh -NoProfile -File apps/desktop-gpui/scripts/run.ps1
 - [SPlayer](https://github.com/SPlayer-Dev/SPlayer) / [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) —— 项目设计、播放器体验与界面交互的参考
 - [GPUI](https://www.gpui.rs/) —— 原生 GPU 加速桌面界面框架
 - [NeteaseCloudMusicApi](https://github.com/neteasecloudmusicapienhanced/api-enhanced) —— 网易云音乐 API 参考
+- [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi) / [qq-music-api](https://github.com/yakult-green-tea/qq-music-api) —— 酷狗音乐与 QQ 音乐协议参考
 - [applemusic-like-lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics) —— Apple Music 风格歌词显示参考
 
 ## 开源许可

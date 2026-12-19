@@ -22,6 +22,13 @@ pub(crate) async fn decode_text(
         .map_err(|error| AppError::Upstream(format!("Invalid {provider} text response: {error}")))
 }
 
+pub(crate) async fn decode_bytes(
+    mut response: Response,
+    provider: &str,
+) -> Result<Vec<u8>, AppError> {
+    read_bounded_body(&mut response, provider).await
+}
+
 async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Vec<u8>, AppError> {
     if !response.status().is_success() {
         let status = response.status();

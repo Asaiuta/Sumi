@@ -132,9 +132,8 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 
 - **Library and player details** — row menus, multi-DPI scaling, keyboard focus and audio device switching are being aligned item by item.
 - **Live spectrum** — it already renders; performance baselines and visual calibration across scaling factors are in progress.
-- **QQ / Kugou playback** — Sumi can request streams anonymously. Playback and downloads depend on provider authorization and have yet to pass live verification.
+- **QQ / Kugou sign-in & playback** — pure-Rust unofficial QR sign-in and manual credential import are now wired (Kugou supports Standard 1005 / Lite 3116 editions with device registration and token refresh; QQ uses pure-HTTPS `ptlogin` QR sign-in and authenticated `UrlGetVkey`, with per-provider DPAPI-protected credential storage), covering queue playback, preload, expired-URL refresh, quality preference, and download resolution. Live real-account verification and personal playlists / likes remain in progress.
 - QQ / Kugou lyrics passed live checks against public anonymous samples with the current release. QQ translations remain dependent on what the provider returns for each song.
-- **Official playback authorization** — QQ Connect OAuth provides QQ identity authorization, not a public QQ Music playback API. Kugou's open platform exposes mini-program / H5 and open playback components that require developer review and issued app credentials, with online-only usage rules. Sumi has no approved desktop credentials or Windows applicability confirmation yet; it will not extract web cookies, reuse private login protocols, or intercept audio requests.
 
 ### Roadmap (TODO)
 
@@ -188,6 +187,7 @@ Audio processing and resampling are built on [audio-engine-core](https://github.
 - [SPlayer](https://github.com/SPlayer-Dev/SPlayer) / [SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) — reference for the project design, the player experience and the UI interactions
 - [GPUI](https://www.gpui.rs/) — the native GPU-accelerated desktop UI framework
 - [NeteaseCloudMusicApi](https://github.com/neteasecloudmusicapienhanced/api-enhanced) — reference for the NetEase Cloud Music API
+- [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi) / [qq-music-api](https://github.com/yakult-green-tea/qq-music-api) — references for Kugou and QQ Music protocols
 - [applemusic-like-lyrics](https://github.com/Steve-xmh/applemusic-like-lyrics) — reference for the Apple Music style lyrics display
 
 ## License

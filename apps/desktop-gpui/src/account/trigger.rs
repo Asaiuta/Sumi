@@ -19,7 +19,7 @@ impl AccountView {
 
     pub fn trigger(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = crate::theme::colors(cx);
-        let Some(account) = data::active(&self.accounts) else {
+        let Some(primary) = self.primary_signed_in_platform() else {
             return crate::theme::circle(
                 "account",
                 "account.current_account_signed_out",
@@ -34,6 +34,45 @@ impl AccountView {
             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
             .into_any_element();
         };
+        let (display_name, avatar_url, show_ncm_vip) = match primary {
+            data::AccountPlatform::Ncm => {
+                let account = data::active(&self.accounts).expect("primary NCM is signed in");
+                (
+                    account
+                        .nickname
+                        .clone()
+                        .unwrap_or_else(|| account.user_id.to_string()),
+                    account.avatar_url.clone(),
+                    account.vip_type.is_some_and(|vip| vip > 0),
+                )
+            }
+            data::AccountPlatform::Kugou => {
+                let account = self
+                    .active_provider_summary(AccountProvider::Kugou)
+                    .expect("primary Kugou is signed in");
+                (
+                    account
+                        .nickname
+                        .clone()
+                        .unwrap_or_else(|| account.account_id.clone()),
+                    account.avatar_url.clone(),
+                    false,
+                )
+            }
+            data::AccountPlatform::Qq => {
+                let account = self
+                    .active_provider_summary(AccountProvider::Qq)
+                    .expect("primary QQ is signed in");
+                (
+                    account
+                        .nickname
+                        .clone()
+                        .unwrap_or_else(|| account.account_id.clone()),
+                    account.avatar_url.clone(),
+                    false,
+                )
+            }
+        };
         let compact = crate::theme::narrow_sidebar(window.viewport_size().width.into());
         let hover = window.use_keyed_state("account-hover", cx, |_, _| false);
         let fill = motion::transition(
@@ -43,9 +82,8 @@ impl AccountView {
             window,
             cx,
         );
-        let avatar = account
-            .avatar_url
-            .as_ref()
+        let avatar = avatar_url
+            .as_deref()
             .and_then(|url| self.client.covers.get(url, 32., window));
         let trigger = Button::new("account")
             .accessibility_label(self.label())
@@ -77,7 +115,7 @@ impl AccountView {
                     .justify_center()
                     .child(match avatar {
                         Some(image) => img(image).size_full().rounded_full().into_any_element(),
-                        None => icon(Icon::User, 16., colors.muted).into_any_element(),
+                        None => icon(primary.icon(), 16., colors.muted).into_any_element(),
                     }),
             )
             .when(!compact, |el| {
@@ -87,16 +125,9 @@ impl AccountView {
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .truncate()
-                        .child(label(
-                            account
-                                .nickname
-                                .clone()
-                                .unwrap_or_else(|| account.user_id.to_string()),
-                        )),
+                        .child(label(display_name)),
                 )
-                .when(account.vip_type.is_some_and(|vip| vip > 0), |el| {
-                    el.child(Self::vip_badge())
-                })
+                .when(show_ncm_vip, |el| el.child(Self::vip_badge()))
                 .child(
                     svg()
                         .path(Icon::ChevronDown.path())

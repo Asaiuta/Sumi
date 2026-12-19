@@ -11,19 +11,32 @@ use gpui_kit::{
     component::input::{InputEvent, TextareaState},
     *,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use sumi_application::{
+    app_database::{AccountProvider, ProviderAccountSummary, StoredProviderAccounts},
+    application::provider_accounts::KugouAccountEdition,
+};
 
 pub struct Changed;
 pub struct OpenCollection(pub crate::ncm::Kind);
 pub struct AccountView {
     client: Arc<Client>,
     accounts: data::Accounts,
+    kugou: Option<StoredProviderAccounts>,
+    qq: Option<StoredProviderAccounts>,
+    platform: data::AccountPlatform,
+    panel_entered: Instant,
+    kugou_edition: KugouAccountEdition,
+    relogin_qr: bool,
     counts: data::Counts,
     popup_open: bool,
     popup_focus: FocusHandle,
     popup_restore: FocusRestore,
     trigger_bounds: crate::popup::TriggerBounds,
-    logout_confirm: bool,
+    logout_confirm: Option<data::AccountPlatform>,
     logout_focus: FocusHandle,
     open: bool,
     manual: bool,
@@ -31,7 +44,7 @@ pub struct AccountView {
     accounts_dirty: bool,
     status: &'static str,
     error: Option<crate::i18n::Message>,
-    key: Option<sumi_application::application::accounts::login::QrLoginChallenge>,
+    key: Option<data::QrChallenge>,
     image: Option<Arc<RenderImage>>,
     input: Entity<TextareaState>,
     window: AnyWindowHandle,
@@ -65,7 +78,9 @@ impl AccountView {
                 cx.notify();
             }
         });
-        let account_changes = client.updates.subscribe(crate::updates::ACCOUNTS);
+        let account_changes = client
+            .updates
+            .subscribe(crate::updates::ACCOUNTS | crate::updates::PROVIDERS);
         let accounts_task = crate::updates::observe(account_changes, cx, |this, cx| {
             this.accounts_dirty = true;
             this.refresh_accounts(cx);
@@ -108,12 +123,18 @@ impl AccountView {
                 accounts: Vec::new(),
                 active_user_id: None,
             },
+            kugou: None,
+            qq: None,
+            platform: data::AccountPlatform::Ncm,
+            panel_entered: Instant::now(),
+            kugou_edition: KugouAccountEdition::Lite,
+            relogin_qr: false,
             counts: data::Counts::default(),
             popup_open: false,
             popup_focus: cx.focus_handle(),
             popup_restore: FocusRestore::default(),
             trigger_bounds: Default::default(),
-            logout_confirm: false,
+            logout_confirm: None,
             logout_focus: cx.focus_handle(),
             open: false,
             manual: false,
@@ -175,16 +196,50 @@ impl AccountView {
         }));
     }
     pub fn label(&self) -> String {
-        data::active(&self.accounts)
-            .and_then(|a| a.nickname.clone())
-            .map(|name| crate::tf!("account.current", name = name))
-            .unwrap_or_else(|| crate::tr!("account.current_account_signed_out").into())
+        if let Some(name) = data::active(&self.accounts).and_then(|a| a.nickname.clone()) {
+            return crate::tf!("account.current", name = name);
+        }
+        for provider in [AccountProvider::Kugou, AccountProvider::Qq] {
+            if let Some(account) = self.active_provider_summary(provider) {
+                let name = account
+                    .nickname
+                    .clone()
+                    .unwrap_or_else(|| account.account_id.clone());
+                return crate::tf!("account.current", name = name);
+            }
+        }
+        crate::tr!("account.current_account_signed_out").into()
     }
     pub fn active_user_id(&self) -> Option<u64> {
         data::active_user_id(&self.accounts)
     }
     pub fn revision(&self) -> u64 {
         self.accounts.revision
+    }
+    pub(super) fn active_provider_summary(
+        &self,
+        provider: AccountProvider,
+    ) -> Option<&ProviderAccountSummary> {
+        match provider {
+            AccountProvider::Kugou => self.kugou.as_ref().and_then(data::active_provider),
+            AccountProvider::Qq => self.qq.as_ref().and_then(data::active_provider),
+        }
+    }
+    pub(super) fn platform_signed_in(&self, platform: data::AccountPlatform) -> bool {
+        match platform {
+            data::AccountPlatform::Ncm => data::active(&self.accounts).is_some(),
+            data::AccountPlatform::Kugou => self
+                .active_provider_summary(AccountProvider::Kugou)
+                .is_some(),
+            data::AccountPlatform::Qq => {
+                self.active_provider_summary(AccountProvider::Qq).is_some()
+            }
+        }
+    }
+    pub(super) fn primary_signed_in_platform(&self) -> Option<data::AccountPlatform> {
+        data::AccountPlatform::ALL
+            .into_iter()
+            .find(|platform| self.platform_signed_in(*platform))
     }
     fn apply_accounts(&mut self, accounts: data::Accounts, cx: &mut Context<Self>) {
         if self.accounts.revision != accounts.revision
@@ -201,13 +256,122 @@ impl AccountView {
         );
         cx.emit(Changed);
     }
+    fn apply_provider_snapshot(&mut self, snapshot: StoredProviderAccounts) {
+        match snapshot.provider {
+            AccountProvider::Kugou => {
+                if let Some(active) = data::active_provider(&snapshot)
+                    && let Some(edition) = KugouAccountEdition::parse(&active.edition)
+                {
+                    self.kugou_edition = edition;
+                }
+                self.kugou = Some(snapshot);
+            }
+            AccountProvider::Qq => self.qq = Some(snapshot),
+        }
+    }
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_platform(self.platform, false, window, cx);
+    }
+    pub(super) fn open_platform(
+        &mut self,
+        platform: data::AccountPlatform,
+        manual: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.restore_focus.capture(window, cx);
+        self.stop(cx);
+        self.platform = platform;
+        self.panel_entered = Instant::now();
         self.open = true;
-        self.manual = false;
+        self.manual = manual;
+        self.relogin_qr = self.platform_signed_in(platform);
+        self.key = None;
         self.error = None;
-        window.focus(&self.focus, cx);
-        self.request(data::Job::Accounts, cx);
+        self.status = "account.scan_qr";
+        if let Some(image) = self.image.take() {
+            cx.drop_image(image, Some(window));
+        }
+        if manual {
+            window.focus(&self.input.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        } else {
+            window.focus(&self.focus, cx);
+            self.request(data::Job::Accounts, cx);
+        }
+    }
+    pub(super) fn select_platform(
+        &mut self,
+        platform: data::AccountPlatform,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.platform == platform {
+            return;
+        }
+        self.platform = platform;
+        self.panel_entered = Instant::now();
+        self.error = None;
+        if self.open {
+            self.stop(cx);
+            self.relogin_qr = false;
+            self.key = None;
+            self.status = "account.scan_qr";
+            if let Some(image) = self.image.take() {
+                cx.drop_image(image, Some(window));
+            }
+            if !self.manual && !self.platform_signed_in(platform) {
+                self.request_qr(cx);
+                return;
+            }
+        } else if self.popup_open
+            && platform == data::AccountPlatform::Ncm
+            && let Some(user) = self.active_user_id()
+        {
+            self.request(data::Job::Summary((user, self.revision())), cx);
+            return;
+        }
+        cx.notify();
+    }
+    pub(super) fn toggle_kugou_edition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kugou_edition = match self.kugou_edition {
+            KugouAccountEdition::Lite => KugouAccountEdition::Standard,
+            KugouAccountEdition::Standard => KugouAccountEdition::Lite,
+        };
+        if self.platform == data::AccountPlatform::Kugou
+            && self.open
+            && !self.manual
+            && (!self.platform_signed_in(data::AccountPlatform::Kugou) || self.relogin_qr)
+        {
+            self.stop(cx);
+            self.key = None;
+            if let Some(image) = self.image.take() {
+                cx.drop_image(image, Some(window));
+            }
+            self.request_qr(cx);
+        } else {
+            cx.notify();
+        }
+    }
+    pub(super) fn begin_relogin_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.relogin_qr = true;
+        self.panel_entered = Instant::now();
+        self.key = None;
+        self.error = None;
+        if let Some(image) = self.image.take() {
+            cx.drop_image(image, Some(window));
+        }
+        self.request_qr(cx);
+    }
+    pub(super) fn request_qr(&mut self, cx: &mut Context<Self>) {
+        self.request(
+            data::Job::Create {
+                platform: self.platform,
+                kugou_edition: self.kugou_edition,
+            },
+            cx,
+        );
     }
     fn stop(&mut self, _cx: &mut App) {
         self.cancelled.cancel();
@@ -223,6 +387,7 @@ impl AccountView {
         self.stop(cx);
         self.open = false;
         self.manual = false;
+        self.relogin_qr = false;
         self.key = None;
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -247,7 +412,9 @@ impl AccountView {
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
             window.focus(&self.focus, cx);
-            self.request(data::Job::Create, cx);
+            if !self.platform_signed_in(self.platform) || self.relogin_qr {
+                self.request_qr(cx);
+            }
         }
         cx.notify();
     }
@@ -255,13 +422,20 @@ impl AccountView {
         if self.busy {
             return;
         }
-        let cookie = self.input.read(cx).value().to_string();
-        if cookie.trim().is_empty() {
+        let raw = self.input.read(cx).value().to_string();
+        if raw.trim().is_empty() {
             self.error = Some(crate::tm!("account.enter_cookie"));
             cx.notify();
             return;
         }
-        self.request(data::Job::Login(cookie), cx);
+        self.request(
+            data::Job::Login {
+                platform: self.platform,
+                kugou_edition: self.kugou_edition,
+                raw,
+            },
+            cx,
+        );
     }
     fn request(&mut self, job: data::Job, cx: &mut Context<Self>) {
         self.cancelled.cancel();
@@ -304,20 +478,21 @@ impl AccountView {
                     if this.lane.finish(generation) {
                         this.busy = false;
                         match result {
-                            Ok(data::Outcome::Accounts(accounts)) => {
-                                this.apply_accounts(accounts, cx);
-                                let signed_in = data::active(&this.accounts).is_some();
-                                if !signed_in {
+                            Ok(data::Outcome::Accounts { ncm, providers }) => {
+                                this.apply_accounts(ncm, cx);
+                                for snap in providers {
+                                    this.apply_provider_snapshot(snap);
+                                }
+                                if this.primary_signed_in_platform().is_none() {
                                     this.popup_open = false;
                                 }
-                                if this.open && signed_in {
-                                    this.close(window, cx);
-                                } else if this.open
+                                if this.open
                                     && !this.manual
                                     && !this.web_login_open()
                                     && this.key.is_none()
+                                    && (!this.platform_signed_in(this.platform) || this.relogin_qr)
                                 {
-                                    this.request(data::Job::Create, cx);
+                                    this.request_qr(cx);
                                 }
                             }
                             Ok(data::Outcome::Summary { account, counts }) => {
@@ -327,20 +502,48 @@ impl AccountView {
                                     this.counts = counts;
                                 }
                             }
-                            Ok(data::Outcome::SignedIn(accounts)) => {
+                            Ok(data::Outcome::SignedInNcm(accounts)) => {
                                 this.apply_accounts(accounts, cx);
                                 crate::feedback::show(crate::tm!("account.signed_in"), false, cx);
                                 this.close(window, cx);
                             }
-                            Ok(data::Outcome::Created { key, image }) => {
-                                if let Some(old) =
-                                    this.image.replace(crate::image_decode::render_image(image))
-                                {
-                                    cx.drop_image(old, Some(window));
+                            Ok(data::Outcome::SignedInProvider(snapshot)) => {
+                                this.apply_provider_snapshot(snapshot);
+                                crate::feedback::show(crate::tm!("account.signed_in"), false, cx);
+                                this.close(window, cx);
+                            }
+                            Ok(data::Outcome::ProviderUpdated {
+                                snapshot,
+                                refreshed,
+                            }) => {
+                                this.apply_provider_snapshot(snapshot);
+                                if this.primary_signed_in_platform().is_none() {
+                                    this.popup_open = false;
                                 }
-                                this.key = Some(key);
-                                this.status = "account.scan_qr";
-                                this.poll(cx);
+                                if refreshed {
+                                    crate::feedback::show(
+                                        crate::tm!("account.provider_session_refreshed"),
+                                        false,
+                                        cx,
+                                    );
+                                } else if this.open
+                                    && !this.manual
+                                    && !this.platform_signed_in(this.platform)
+                                {
+                                    this.request_qr(cx);
+                                }
+                            }
+                            Ok(data::Outcome::Created { key, image }) => {
+                                if key.platform() == this.platform {
+                                    if let Some(old) =
+                                        this.image.replace(crate::image_decode::render_image(image))
+                                    {
+                                        cx.drop_image(old, Some(window));
+                                    }
+                                    this.key = Some(key);
+                                    this.status = "account.scan_qr";
+                                    this.poll(cx);
+                                }
                             }
                             Ok(data::Outcome::Waiting) => {
                                 this.status = "account.scan_qr";
@@ -354,7 +557,7 @@ impl AccountView {
                                 this.key = None;
                                 this.status = "account.qr_expired";
                                 if this.open && !this.manual {
-                                    this.request(data::Job::Create, cx);
+                                    this.request_qr(cx);
                                 }
                             }
                             Ok(data::Outcome::Cancelled) => {}
@@ -378,8 +581,12 @@ impl AccountView {
         if !self.open || self.manual {
             return;
         }
+        let delay = match self.platform {
+            data::AccountPlatform::Ncm => Duration::from_secs(1),
+            data::AccountPlatform::Kugou | data::AccountPlatform::Qq => Duration::from_secs(2),
+        };
         self.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 this.timer = None;
                 if this.open

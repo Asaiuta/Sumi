@@ -119,11 +119,12 @@ pub async fn resolve_track(
             "Provider stream refresh requires its catalog metadata"
         );
         return Ok(app
-            .public_catalog()
-            .resolve_stream(
+            .authorized_catalog()
+            .resolve_active_stream(
                 id,
                 None,
                 None,
+                true,
                 sumi_application::application::jobs::Cancellation::default(),
             )?
             .result()

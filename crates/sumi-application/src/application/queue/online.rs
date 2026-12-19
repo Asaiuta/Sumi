@@ -95,11 +95,12 @@ impl Preparation {
                     .await;
             }
             AppServices::from_state(&self.state)
-                .public_catalog()
-                .resolve_stream(
+                .authorized_catalog()
+                .resolve_active_stream(
                     track.track_id,
                     Some(track.provider_metadata.clone()),
                     None,
+                    true,
                     cancel.clone(),
                 )?
                 .result()

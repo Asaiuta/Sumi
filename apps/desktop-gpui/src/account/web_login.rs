@@ -95,12 +95,21 @@ impl AccountView {
                     login.close(cx);
                 }
                 match result {
-                    Some(Ok(cookie)) => this.request(data::Job::Login(cookie), cx),
+                    Some(Ok(cookie)) => this.request(
+                        data::Job::Login {
+                            platform: data::AccountPlatform::Ncm,
+                            kugou_edition: this.kugou_edition,
+                            raw: cookie,
+                        },
+                        cx,
+                    ),
                     Some(Err(())) => {
                         this.error = Some(crate::tm!("account.web_login_unavailable"));
                         cx.notify();
                     }
-                    None if this.open => this.request(data::Job::Create, cx),
+                    None if this.open && this.platform == data::AccountPlatform::Ncm => {
+                        this.request_qr(cx)
+                    }
                     None => {}
                 }
             });

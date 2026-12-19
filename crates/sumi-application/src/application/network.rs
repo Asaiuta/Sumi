@@ -88,6 +88,9 @@ impl NetworkSettings {
 
 pub(crate) struct NetworkHttpClients {
     pub provider: Client,
+    /// Authenticated provider login/exchange client (no automatic redirects so
+    /// cookies and redirect locations are strictly host-validated per hop).
+    pub provider_auth: Client,
     /// Signed Last.fm requests never follow redirects, preventing a signature
     /// or session key from being replayed to another origin.
     pub lastfm: Client,
@@ -105,6 +108,11 @@ impl NetworkHttpClients {
         settings.validate()?;
 
         let provider = build_provider_client(settings)?;
+        let provider_auth = with_proxy(public_client_builder(settings), settings)?
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|error| AppError::Failed(format!("Create provider-auth client: {error}")))?;
         let download = with_proxy(public_client_builder(settings), settings)?
             .redirect(super::transfer_client::cdn_redirects())
             .build()
@@ -150,6 +158,7 @@ impl NetworkHttpClients {
 
         Ok(Self {
             provider,
+            provider_auth,
             lastfm,
             download,
             upload,

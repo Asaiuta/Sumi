@@ -8149,13 +8149,16 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "sumi-application"
 version = "2.0.0"
 dependencies = [
+ "aes",
  "arc-swap",
  "assert_no_alloc",
  "audio-engine-core",
  "base64 0.22.1",
+ "cbc",
  "cpal",
  "crc32fast",
  "crossbeam",
+ "crypto-bigint",
  "encoding_rs",
  "env_logger",
  "flate2",
@@ -8175,6 +8178,7 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
+ "rsa",
  "rusqlite",
  "serde",
  "serde_json",

@@ -5,7 +5,13 @@ use super::{
 use crate::stream_quality::{QqQuality, QualityPreference, StreamQuality};
 use crate::{
     TrackId,
-    application::{AppError, providers::qq},
+    application::{
+        AppError,
+        providers::{
+            qq,
+            qq_auth::{self, QqAccountSecret},
+        },
+    },
     track_metadata::ProviderTrackMetadata,
 };
 use reqwest::Client;
@@ -35,12 +41,167 @@ pub(crate) async fn resolve(
     })
 }
 
-async fn fetch_qq_media_mid(client: &Client, mid: &str) -> Result<Option<String>, AppError> {
+pub(crate) async fn resolve_authenticated(
+    client: &Client,
+    track_id: TrackId,
+    metadata: Option<ProviderTrackMetadata>,
+    requested_level: Option<QualityPreference>,
+    secret: &QqAccountSecret,
+) -> Result<ResolvedCatalogStream, AppError> {
+    let media_mid = match metadata {
+        Some(ProviderTrackMetadata::Qq { media_mid, .. }) => media_mid,
+        Some(_) => {
+            return Err(AppError::InvalidInput(
+                "QQ stream metadata does not match the track identity".into(),
+            ));
+        }
+        None => None,
+    };
+    let (url, quality) =
+        resolve_qq_authenticated(client, track_id, media_mid, requested_level, secret).await?;
+    Ok(ResolvedCatalogStream {
+        track_id,
+        host: super::url_host(&url),
+        url,
+        quality,
+    })
+}
+
+async fn resolve_qq_authenticated(
+    client: &Client,
+    track_id: TrackId,
+    media_mid: Option<String>,
+    requested_level: Option<QualityPreference>,
+    secret: &QqAccountSecret,
+) -> Result<(String, StreamQuality), AppError> {
+    let TrackId::Qq(mid_bytes) = track_id else {
+        unreachable!("QQ resolver receives QQ identities")
+    };
+    let mid = std::str::from_utf8(&mid_bytes).expect("QQ track IDs are validated ASCII");
+    let candidates = qq_quality_candidates(requested_level)?;
+    let media_mid = match media_mid.filter(|value| !value.is_empty()) {
+        Some(value) => Some(value),
+        None => fetch_qq_media_mid(client, mid, Some(secret)).await?,
+    };
+    let filenames = candidates
+        .iter()
+        .map(|candidate| candidate.full_filename(mid, media_mid.as_deref()))
+        .collect::<Vec<_>>();
+    let song_mids = vec![mid; filenames.len()];
+    let song_types = vec![0; filenames.len()];
+    let guid = format!(
+        "{:010}",
+        rand::random::<u32>() % 1_000_000_000 + 1_000_000_000
+    );
+    let cookie = secret.cookie_header();
+    let g_tk = qq_auth::hash33(&secret.musickey, 5381);
+
+    // Try web-player session first (verified across m4a/128/320/flac for signed-in accounts).
+    let web_body = json!({
+        "comm": {
+            "ct": 24,
+            "cv": 4747474,
+            "platform": "yqq.json",
+            "format": "json",
+            "inCharset": "utf-8",
+            "outCharset": "utf-8",
+            "notice": 0,
+            "needNewCode": 1,
+            "uin": secret.musicid,
+            "g_tk": g_tk,
+            "g_tk_new_20200303": g_tk
+        },
+        "req_0": {
+            "module": "music.vkey.GetVkey",
+            "method": "UrlGetVkey",
+            "param": {
+                "guid": guid,
+                "songmid": song_mids,
+                "filename": filenames,
+                "songtype": song_types,
+                "uin": secret.musicid,
+                "loginflag": 1,
+                "platform": "20"
+            }
+        }
+    });
+    let web_response = client
+        .post(qq::NATIVE_ENDPOINT)
+        .header("Content-Type", "application/json")
+        .header("Referer", "https://y.qq.com/")
+        .header("Origin", "https://y.qq.com")
+        .header("Cookie", &cookie)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        .json(&web_body)
+        .send()
+        .await;
+    if let Ok(response) = web_response
+        && let Ok(payload) =
+            crate::application::providers::http::decode_json::<Value>(response, "QQ web stream")
+                .await
+        && let Ok(resolved) = parse_qq_stream(&payload, &candidates, mid, media_mid.as_deref())
+    {
+        return Ok(resolved);
+    }
+
+    // Fallback to Android authenticated vkey identity.
+    let android_body = json!({
+        "comm": {
+            "ct": 11,
+            "cv": 14090008,
+            "v": 14090008,
+            "chid": "10003505",
+            "tmeAppID": "qqmusic",
+            "tmeLoginType": secret.login_type,
+            "uin": secret.musicid,
+            "authst": secret.musickey,
+            "format": "json",
+            "inCharset": "utf-8",
+            "outCharset": "utf-8"
+        },
+        "req_0": {
+            "module": "music.vkey.GetVkey",
+            "method": "UrlGetVkey",
+            "param": {
+                "guid": guid,
+                "songmid": song_mids,
+                "filename": filenames,
+                "songtype": song_types,
+                "uin": secret.musicid,
+                "ctx": 0
+            }
+        }
+    });
+    let response = client
+        .post(qq::NATIVE_ENDPOINT)
+        .header("Content-Type", "application/json")
+        .header("Referer", "https://y.qq.com/")
+        .header("Cookie", &cookie)
+        .header("User-Agent", "QQMusic 14090008(android 15)")
+        .json(&android_body)
+        .send()
+        .await
+        .map_err(|error| {
+            AppError::Upstream(format!("QQ authenticated stream request failed: {error}"))
+        })?;
+    let payload = crate::application::providers::http::decode_json(response, "QQ stream").await?;
+    parse_qq_stream(&payload, &candidates, mid, media_mid.as_deref()).map_err(|_| {
+        AppError::Upstream(
+            "QQ returned no playable quality for this track with the current account".into(),
+        )
+    })
+}
+
+async fn fetch_qq_media_mid(
+    client: &Client,
+    mid: &str,
+    secret: Option<&QqAccountSecret>,
+) -> Result<Option<String>, AppError> {
     let body = json!({
         "comm": {
             "ct": 24,
             "cv": 4747474,
-            "uin": "",
+            "uin": secret.map(|s| s.musicid.as_str()).unwrap_or(""),
             "format": "json",
             "inCharset": "utf-8",
             "outCharset": "utf-8",
@@ -55,16 +216,19 @@ async fn fetch_qq_media_mid(client: &Client, mid: &str) -> Result<Option<String>
     let bytes = serde_json::to_vec(&body)
         .map_err(|error| AppError::Failed(format!("Encode QQ track detail request: {error}")))?;
     let signature = qq::sign(&bytes);
-    let response = client
+    let mut request = client
         .post(qq::NATIVE_ENDPOINT)
         .query(&[("sign", signature)])
         .header("Content-Type", "application/json")
         .header("Referer", "https://y.qq.com/")
-        .header("User-Agent", "QQMusic 14090008(android 15)")
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|error| AppError::Upstream(format!("QQ track detail request failed: {error}")))?;
+        .header("User-Agent", "QQMusic 14090008(android 15)");
+    if let Some(secret) = secret {
+        request = request.header("Cookie", secret.cookie_header());
+    }
+    let response =
+        request.body(bytes).send().await.map_err(|error| {
+            AppError::Upstream(format!("QQ track detail request failed: {error}"))
+        })?;
     let payload: Value =
         crate::application::providers::http::decode_json(response, "QQ track detail").await?;
     let data = qq::req_0_data(&payload, "track detail")?;
@@ -204,7 +368,7 @@ async fn resolve_qq(
     let candidates = qq_quality_candidates(requested_level)?;
     let media_mid = match media_mid.filter(|value| !value.is_empty()) {
         Some(value) => Some(value),
-        None => fetch_qq_media_mid(client, mid).await?,
+        None => fetch_qq_media_mid(client, mid, None).await?,
     };
     let filenames = candidates
         .iter()

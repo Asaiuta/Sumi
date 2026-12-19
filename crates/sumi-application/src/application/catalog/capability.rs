@@ -1,8 +1,9 @@
-//! Provider capability and official-authorization boundary.
+//! Provider capability and authenticated playback boundary.
 //!
-//! QQ/Kugou public catalog work is intentionally anonymous. This module is the
-//! typed seam for a future provider-issued authorization adapter; it must not
-//! grow a cookie, web session, device secret or private-protocol token field.
+//! `PublicCatalogService` remains strictly anonymous for QQ/Kugou search,
+//! collections, and lyrics. Authenticated QQ/Kugou stream resolution runs
+//! through `AuthorizedCatalogService` using DPAPI-protected provider accounts
+//! isolated from NCM's account revision.
 
 use super::{Provider, ResolvedCatalogStream};
 use crate::{
@@ -88,28 +89,98 @@ impl AuthorizedCatalogService {
         Self(services)
     }
 
-    /// Future provider-issued playback entry point.
-    ///
-    /// The adapter is deliberately unavailable until a provider documents and
-    /// approves the desktop authorization, ticket, transport and usage terms.
-    /// Keeping this boundary separate prevents the anonymous public resolver
-    /// from acquiring ambient credentials.
+    /// Resolves a QQ/Kugou stream using the active provider account (with
+    /// anonymous fallback when signed out) and optional verified local download reuse.
+    pub fn resolve_active_stream(
+        &self,
+        track_id: TrackId,
+        metadata: Option<ProviderTrackMetadata>,
+        requested_level: Option<QualityPreference>,
+        allow_local_reuse: bool,
+        cancel: Cancellation,
+    ) -> Result<Ticket<ResolvedCatalogStream>, AppError> {
+        if track_id.ncm().is_some() {
+            return Err(AppError::InvalidInput(
+                "NCM streams must use the NCM playback resolver".into(),
+            ));
+        }
+        let state = self.0.state()?;
+        let owned = std::sync::Arc::clone(&state);
+        state.online.jobs.spawn_drain(async move {
+            crate::application::provider_accounts::resolve_provider_stream(
+                &owned,
+                track_id,
+                metadata,
+                requested_level,
+                allow_local_reuse,
+                &cancel,
+            )
+            .await
+        })
+    }
+
+    /// Resolves a QQ/Kugou stream bound to a specific non-secret provider account
+    /// identity and revision. Rejects mismatches if the active account changed.
     pub fn resolve_stream(
         &self,
         request: AuthorizedStreamRequest,
         cancel: Cancellation,
     ) -> Result<Ticket<ResolvedCatalogStream>, AppError> {
-        let _ = &self.0;
         cancel.check()?;
         if request.identity.provider != Provider::for_track(request.track_id) {
             return Err(AppError::InvalidInput(
                 "Provider account identity does not match the track".into(),
             ));
         }
-        Err(AppError::Unauthorized(format!(
-            "{} official playback authorization is not configured",
-            request.identity.provider.label()
-        )))
+        let account_provider = match request.identity.provider {
+            Provider::Qq => crate::app_database::AccountProvider::Qq,
+            Provider::Kugou => crate::app_database::AccountProvider::Kugou,
+            Provider::Ncm => {
+                return Err(AppError::InvalidInput(
+                    "NCM streams must use the NCM playback resolver".into(),
+                ));
+            }
+        };
+        let state = self.0.state()?;
+        let owned = std::sync::Arc::clone(&state);
+        state.online.jobs.spawn_drain(async move {
+            let db_state = std::sync::Arc::clone(&owned);
+            let (active, revision) = owned
+                .db_jobs
+                .clone()
+                .spawn_blocking(move |c| {
+                    c.check()?;
+                    db_state
+                        .app_db
+                        .active_provider_account(account_provider)
+                        .map_err(AppError::from)
+                })?
+                .result()
+                .await?;
+            let Some(active) = active.filter(|r| r.summary.has_credentials) else {
+                return Err(AppError::Unauthorized(format!(
+                    "{} account is not signed in",
+                    request.identity.provider.label()
+                )));
+            };
+            if active.summary.account_id != request.identity.account_id
+                || revision != request.identity.revision
+            {
+                return Err(AppError::Conflict(format!(
+                    "{} account changed while preparing playback",
+                    request.identity.provider.label()
+                )));
+            }
+            crate::application::provider_accounts::resolve_provider_stream(
+                &owned,
+                request.track_id,
+                Some(request.metadata),
+                request.requested_level,
+                true,
+                &cancel,
+            )
+            .await
+        })
     }
 }
 

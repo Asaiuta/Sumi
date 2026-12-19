@@ -91,10 +91,14 @@ impl AppServices {
         super::catalog::PublicCatalogService::new(self.clone())
     }
 
-    /// Provider-issued authorization seam. QQ/Kugou remain unavailable here
-    /// until an approved desktop adapter and credential contract exist.
+    /// Authenticated QQ/Kugou playback resolution using provider-scoped DPAPI accounts.
     pub fn authorized_catalog(&self) -> super::catalog::AuthorizedCatalogService {
         super::catalog::AuthorizedCatalogService::new(self.clone())
+    }
+
+    /// Third-party provider accounts (QQ Music / Kugou), independent of NCM accounts.
+    pub fn provider_accounts(&self) -> super::provider_accounts::ProviderAccountService {
+        super::provider_accounts::ProviderAccountService::new(self.clone())
     }
 
     pub fn catalog(&self) -> super::catalog::CatalogService {

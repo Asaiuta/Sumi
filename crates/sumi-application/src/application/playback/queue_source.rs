@@ -73,11 +73,12 @@ pub(crate) fn refresh_failed_queue_source(data: &Arc<AppState>, shared: &Arc<Sha
             .online()
             .map(|online| online.metadata.clone());
         let resolved = services
-            .public_catalog()
-            .resolve_stream(
+            .authorized_catalog()
+            .resolve_active_stream(
                 request.track_id,
                 metadata,
                 None,
+                false,
                 crate::application::jobs::Cancellation::default(),
             )?
             .result()
