@@ -739,8 +739,10 @@ MiB. The tooltip identifies it as private memory resident in RAM. Sampling uses
 `PrivateWorkingSetSize`, with a resident-page query for older Windows builds.
 Unavailable readings show a dash.
 
-Tray registration follows actual shell presence, deferring when absent and retrying
-on TaskbarCreated; platform code does not inspect test environment variables.
+Tray registration is optional at startup. Retry on TaskbarCreated and verify the
+icon before hiding. If the icon is unavailable, minimize instead of hiding; if
+Explorer cannot restore the icon while hidden, show the main window again.
+Platform code does not inspect test environment variables.
 GPUI activation callbacks may lag native popup activation. Arm from native success,
 check native foreground at callbacks and match typed WindowId across reopen.
 SMTC preference generations increment synchronously on every off/on before wakes.

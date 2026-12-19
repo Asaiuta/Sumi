@@ -148,7 +148,8 @@ impl NativeHost {
             );
             callback.as_ref().attached.set(true);
         }
-        host.recreate_tray()?;
+        host.recreate_tray();
+        host.ensure_window()?;
         Ok(host)
     }
 
@@ -320,6 +321,9 @@ impl NativeHost {
         // Retain the latest title even if Explorer is restarting; recreation
         // must not restore metadata from the previous track.
         self.title = title;
+        if !self.tray_present {
+            return Ok(());
+        }
         let mut data = self.notify_data();
         data.uFlags = NIF_TIP | NIF_SHOWTIP;
         ensure!(
@@ -350,13 +354,32 @@ impl NativeHost {
         Ok(())
     }
 
-    pub fn recreate_tray(&mut self) -> Result<()> {
+    pub fn recreate_tray(&mut self) -> bool {
+        self.tray_present = false;
+        if let Err(error) = self.register_tray() {
+            log::warn!("Tray unavailable; keeping the taskbar window accessible: {error:#}");
+        }
+        self.tray_present
+    }
+
+    pub fn can_hide_to_tray(&mut self) -> bool {
+        // Explorer can lose the icon before its TaskbarCreated message is handled.
+        if self.tray_present {
+            let mut data = self.notify_data();
+            data.uFlags = NIF_TIP | NIF_SHOWTIP;
+            if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+                return true;
+            }
+        }
+        self.recreate_tray()
+    }
+
+    fn register_tray(&mut self) -> Result<()> {
         self.ensure_window()?;
         // Explorer may be absent (custom desktop or shell restart). TaskbarCreated
         // retries registration when a shell becomes available on this desktop.
         // SAFETY: GetShellWindow takes no pointers and returns a borrowed HWND.
         if unsafe { GetShellWindow() }.0.is_null() {
-            self.tray_present = false;
             return Ok(());
         }
         let mut data = self.notify_data();
@@ -369,7 +392,6 @@ impl NativeHost {
                     || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool(),
                 "could not add notification icon"
             );
-            self.tray_present = true;
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             if !Shell_NotifyIconW(NIM_SETVERSION, &data).as_bool() {
                 if !Shell_NotifyIconW(NIM_DELETE, &data).as_bool() {
@@ -377,10 +399,10 @@ impl NativeHost {
                         "Could not remove the notification icon after version setup failed"
                     );
                 }
-                self.tray_present = false;
                 bail!("notification icon version 4 is unavailable");
             }
         }
+        self.tray_present = true;
         Ok(())
     }
 
