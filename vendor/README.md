@@ -32,7 +32,10 @@ source manifests remain the immutable archive baseline.
   drains in-flight redraw invalidation, and preserves native caption behavior.
 - `gpui_renderer_d3d11` owns the local blur and mask shaders and their Direct3D
   resource lifecycle. The build compiles the local shaders instead of fetching
-  upstream precompiled blobs.
+  upstream precompiled blobs. GPUI groups monochrome sprites by atlas and blend
+  mode. D3D11 reads the mode from the first sprite in each nonempty batch.
+  Keep the upstream `MonochromeSprites { texture_id, range }` shape because the
+  WGPU and Metal renderers match these fields exhaustively.
 - `gpui-base` retains the desktop's input, slider and popup contracts and its
   asymmetric presence reversal behavior.
 

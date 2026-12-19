@@ -883,7 +883,6 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.monochrome_sprites_start = sprites_end;
                 Some(PrimitiveBatch::MonochromeSprites {
                     texture_id,
-                    blend_mode,
                     range: sprites_start..sprites_end,
                 })
             }
@@ -979,7 +978,6 @@ pub enum PrimitiveBatch {
     Underlines(Range<usize>),
     MonochromeSprites {
         texture_id: AtlasTextureId,
-        blend_mode: u32,
         range: Range<usize>,
     },
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -1003,15 +1001,10 @@ impl PrimitiveBatch {
             Self::Quads(range) => format!("quads ({})", range.len()),
             Self::Paths(range) => format!("paths ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
-            Self::MonochromeSprites {
-                texture_id,
-                blend_mode,
-                range,
-            } => {
+            Self::MonochromeSprites { texture_id, range } => {
                 format!(
-                    "monochrome sprites ({}, blend {}) on atlas {}",
+                    "monochrome sprites ({}) on atlas {}",
                     range.len(),
-                    blend_mode,
                     texture_id.index
                 )
             }

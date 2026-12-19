@@ -494,11 +494,11 @@ impl D3D11Renderer {
                     self.draw_paths(tiles_start..path_tile_cursor)
                 }
                 PrimitiveBatch::Underlines(range) => self.draw_underlines(range.start, range.len()),
-                PrimitiveBatch::MonochromeSprites {
-                    texture_id,
-                    blend_mode,
-                    range,
-                } => self.draw_monochrome_sprites(texture_id, blend_mode, range.start, range.len()),
+                PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+                    // Scene batches are nonempty and split on both atlas and glyph blend mode.
+                    let blend_mode = scene.monochrome_sprites[range.start].glyph_effects() & 0b11;
+                    self.draw_monochrome_sprites(texture_id, blend_mode, range.start, range.len())
+                }
                 PrimitiveBatch::SubpixelSprites { texture_id, range } => {
                     self.draw_subpixel_sprites(texture_id, range.start, range.len())
                 }

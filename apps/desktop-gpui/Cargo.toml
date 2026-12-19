@@ -43,6 +43,10 @@ ferrous-opencc = { version = "0.4", features = ["full"] }
 embed-resource = "=3.0.12"
 semver = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Kit 1.0 enables Wayland via gpui-pre, but X11 requires an explicit feature.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["x11"] }
+
 [target.'cfg(windows)'.dependencies]
 wry = { version = "=0.54.4", default-features = false }
 windows = { workspace = true, features = ["Media", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WinRT", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
@@ -55,4 +59,3 @@ reqwest = { workspace = true, features = ["blocking", "json"] }
 [features]
 default = []
 native-probe = ["windows-sys/Win32_System_Threading", "windows-sys/Win32_Security"]
-

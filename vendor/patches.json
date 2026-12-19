@@ -22,7 +22,7 @@
           "src/profiler.rs": "79ff86413a5f8f7d9c0279253e3572d50d304b202894eda38040cc3ef96a0487",
           "src/profiler/hang.rs": "04d35df9e9666c2799689258c728708bb0a2d54dc5da2f150ac1024a65aefd5c",
           "src/profiler/journal.rs": "fa7d6553174c5899799f67b8d44be823f5b76ade5ea585de2010e2ef1dae3dd9",
-          "src/scene.rs": "4f6f7fb751f91897d10f9ba47c7b4617ac6dd714d45beb0651f4e9308f8bcbfb",
+          "src/scene.rs": "e4f1bfac8dc6d35395cd812df9a0f7ebc0842001308de2443e4fdbd6194148d3",
           "src/text_system/line_layout.rs": "7b7ab90d4bf54d6a4056a3a05d1d42f37e014318a96af2aaf8d611483fdf4f51",
           "src/view.rs": "a9a5a895b76a0ba41873be01f3a3e7cb8778720ada8621126b9186091f69091b",
           "src/window.rs": "002f97aebbfda8c02ceed0969acdb5da271068f7e4be13363cc6d36ee3db131f",
@@ -129,7 +129,7 @@
           "Cargo.toml": "e3ea523d588da459d3977f918b0059c98e2f9078938c1fe3b7fa1e10d013caba",
           "build.rs": "6f50e1f14ead09397c34b518ecc20e8fd8f203ec748447ff09ec410d0eb5347b",
           "src/directx_atlas.rs": "0fd22573d70e6764f6ec51ee7889eb7ceb4b39fdeec905257cd0acb7f9e4b315",
-          "src/directx_renderer.rs": "271aab4af87a000457c996bb5cc9e95c0a4254b999253a58ecda07b594952603",
+          "src/directx_renderer.rs": "8c78b6ecd85151269d1745e72668be10d1140bbc3c9a4784178cd02bec70f05e",
           "src/gpui_renderer_d3d11.rs": "ea725e5bc0e070c5f5f2c2a8983259b80408b6c1d50cce7360b799b80eea3966",
           "src/shaders.hlsl": "9c559e69d73c417f3f5f23fd5d4983e278817775c325598770ff8427b8726cb8"
         },
