@@ -9,7 +9,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::{future::Future, pin::Pin};
-use sumi_application::application::{AppError, jobs::Ticket, queue::QueueSource};
+use sumi_application::application::{
+    AppError,
+    jobs::{Cancellation, Ticket},
+};
 
 const MAX_PENDING_REPLIES: usize = 33;
 
@@ -50,7 +53,7 @@ pub(super) struct CommandSender {
     feedback: crate::feedback::Inbox,
     replies: Sender<Message>,
     pending_replies: Arc<AtomicUsize>,
-    admission: Arc<Mutex<()>>,
+    admission: Arc<Mutex<Option<Cancellation>>>,
 }
 
 impl CommandSender {
@@ -104,12 +107,12 @@ impl CommandSender {
             feedback,
             replies,
             pending_replies,
-            admission: Arc::new(Mutex::new(())),
+            admission: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn send(&self, command: Command) {
-        let _admission = self
+        let mut admission = self
             .admission
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -121,7 +124,7 @@ impl CommandSender {
         }
 
         if Self::invalidates_online_preparation(&command) {
-            self.online_generation.fetch_add(1, Ordering::AcqRel);
+            self.advance_generation(&mut admission);
         }
 
         let result = match command {
@@ -263,38 +266,26 @@ impl CommandSender {
             ),
             Command::PreparedOnline {
                 generation,
-                paths,
-                start,
-                append,
+                items,
+                account,
+                action,
             } => {
                 if !self.online_preparation_current(generation) {
                     return;
                 }
-                match paths.get(start) {
-                    None => Err(AppError::InvalidInput(
-                        "Prepared start track is missing".into(),
-                    )),
-                    Some(_) => {
-                        let sources = paths
-                            .into_iter()
-                            .map(|path| QueueSource {
-                                path,
-                                source_key: None,
-                            })
-                            .collect::<Vec<_>>();
-                        if append {
-                            self.submit_reply(
-                                move |app| app.queue().enqueue(sources),
-                                |result| result.map(|_| ()),
-                            )
+                let cancel = Cancellation::default();
+                *admission = Some(cancel.clone());
+                let current = self.online_generation.clone();
+                self.submit_reply(
+                    move |app| app.queue().queue_items(items, account, action, cancel),
+                    move |result| {
+                        if current.load(Ordering::Acquire) == generation {
+                            result
                         } else {
-                            self.submit_reply(
-                                move |app| app.queue().replace_and_play(sources, start),
-                                |result| result.map(|_| ()),
-                            )
+                            Ok(())
                         }
-                    }
-                }
+                    },
+                )
             }
         };
 
@@ -354,10 +345,17 @@ impl CommandSender {
     }
 
     pub fn begin_online_preparation(&self) -> u64 {
-        let _admission = self
+        let mut admission = self
             .admission
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.advance_generation(&mut admission)
+    }
+
+    fn advance_generation(&self, pending: &mut Option<Cancellation>) -> u64 {
+        if let Some(cancel) = pending.take() {
+            cancel.cancel();
+        }
         self.online_generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 

@@ -39,6 +39,70 @@ fn queue_projection(entries: &[(i64, i64)]) -> Vec<Arc<QueueEntryRecord>> {
         .collect()
 }
 
+#[gpui_kit::test]
+fn hidden_views_release_previous_projections_after_queue_exit(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext;
+    let directory =
+        std::env::temp_dir().join(format!("sumi-projection-release-{}", rand::random::<u64>()));
+    let (mut owner, services) = AppRuntime::start(AppOptions::in_directory(&directory)).unwrap();
+    let client = Arc::new(Client::new(services).unwrap());
+    // Freeze background publications so all strong references are under test control.
+    client.shutdown().unwrap();
+    owner.request_shutdown();
+    owner.shutdown().unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::menu::init(cx);
+        let preferences = crate::preferences::Preferences::default();
+        crate::preferences::fonts::apply(&preferences.fonts, cx);
+        cx.set_global(preferences);
+    });
+    client.state.update_catalog(|catalog| {
+        catalog.queue = Arc::new(queue_projection(&[(1, 0), (2, 1)]));
+        catalog.collections = Default::default();
+    });
+    let snapshot = client.state.snapshot();
+    let root = Arc::downgrade(&snapshot);
+    let rows = Arc::downgrade(&snapshot.catalog.queue);
+    let index = Arc::downgrade(&snapshot.catalog.collections);
+    drop(snapshot);
+    let grid = cx.new(|cx| crate::collections::CollectionsView::new(client.clone(), cx));
+    grid.update(cx, |view, cx| {
+        view.activate(true, cx);
+        view.configure(crate::navigation::Route::Albums, cx);
+        view.activate(false, cx);
+    });
+    let queue = cx.new(|cx| crate::queue::QueueView::new(client.clone(), cx));
+    let root_window =
+        cx.add_window(|window, cx| gpui_kit::base::Root::new(queue.clone(), window, cx));
+    let show = |cx: &mut gpui_kit::TestAppContext, open| {
+        queue.update(cx, |view, cx| view.configure(open, false, 0, cx));
+        root_window
+            .update(cx, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    show(cx, true);
+    cx.executor().advance_clock(Duration::from_millis(250));
+    show(cx, true);
+    show(cx, false);
+    client.state.update_catalog(|catalog| {
+        catalog.queue = Default::default();
+        catalog.collections = Default::default();
+    });
+    assert!(root.upgrade().is_none());
+    assert!(index.upgrade().is_none());
+    assert!(
+        rows.upgrade().is_some(),
+        "outgoing panel still paints its rows"
+    );
+    cx.executor().advance_clock(Duration::from_millis(250));
+    show(cx, false);
+    assert!(rows.upgrade().is_none());
+    show(cx, true);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 #[test]
 fn stale_queue_delta_cannot_replace_a_newer_projection() {
     let state = state::State::default();

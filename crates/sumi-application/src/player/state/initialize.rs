@@ -92,6 +92,7 @@ impl LoadState {
             is_loading: AtomicBool::new(false),
             load_progress: AtomicU64::new(0),
             load_error: RwLock::new(None),
+            source_recovery: Mutex::new(SourceRecovery::Idle),
             load_generation: AtomicU64::new(0),
             load_publication: parking_lot::Mutex::new(()),
         }

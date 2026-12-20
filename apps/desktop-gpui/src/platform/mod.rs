@@ -16,8 +16,6 @@ mod smtc;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
-mod taskbar_preview;
-#[cfg(windows)]
 mod tray;
 
 pub(crate) use paths::data_directory;
@@ -97,19 +95,11 @@ const REFRESH_TITLE: u8 = 1 << 0;
 const REFRESH_MEDIA: u8 = 1 << 1;
 #[cfg(windows)]
 const REFRESH_HOTKEYS: u8 = 1 << 2;
-#[cfg(windows)]
-const REFRESH_PREVIEW: u8 = 1 << 3;
 
 enum Message {
     Request(Request),
     #[cfg(windows)]
     Native(native::Event),
-    #[cfg(windows)]
-    CoverDecoded {
-        generation: u64,
-        key: taskbar_preview::Key,
-        pixels: anyhow::Result<image::RgbaImage>,
-    },
     #[cfg(windows)]
     ProbeShortcut {
         generation: u64,
@@ -266,9 +256,6 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
     let mut progress = cx
         .global::<crate::preferences::Preferences>()
         .taskbar_progress;
-    let mut cover_preview = cx
-        .global::<crate::preferences::Preferences>()
-        .taskbar_cover_preview;
     let mut keep_screen_awake = cx
         .global::<crate::preferences::Preferences>()
         .keep_screen_awake;
@@ -278,7 +265,6 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
         let preferences = cx.global::<crate::preferences::Preferences>();
         let next = preferences.system_media_controls;
         let next_progress = preferences.taskbar_progress;
-        let next_cover_preview = preferences.taskbar_cover_preview;
         let mut dirty = 0;
         if preferences.locale != locale {
             locale = preferences.locale;
@@ -287,10 +273,6 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
         if next_progress != progress {
             progress = next_progress;
             dirty |= REFRESH_MEDIA;
-        }
-        if next_cover_preview != cover_preview {
-            cover_preview = next_cover_preview;
-            dirty |= REFRESH_MEDIA | REFRESH_PREVIEW;
         }
         if keep_screen_awake != preferences.keep_screen_awake {
             keep_screen_awake = preferences.keep_screen_awake;
@@ -314,15 +296,13 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
     let worker = cx.spawn(async move |cx| {
         let mut previous_title = None;
         let mut previous_taskbar = None;
-        let mut previous_preview = None;
         let mut media = smtc::RefreshGate::default();
         loop {
-            let (media_enabled, taskbar_progress, preview_enabled) = cx.update(|cx| {
+            let (media_enabled, taskbar_progress) = cx.update(|cx| {
                 let preferences = cx.global::<crate::preferences::Preferences>();
                 (
                     preferences.system_media_controls,
                     preferences.taskbar_progress,
-                    preferences.taskbar_cover_preview,
                 )
             });
             {
@@ -353,15 +333,6 @@ pub fn connect(client: Arc<Client>, cx: &mut App) {
                         break;
                     }
                     previous_taskbar = Some(taskbar);
-                }
-                let preview = preview_enabled
-                    .then(|| taskbar_preview::Key::current(playback, artwork))
-                    .flatten();
-                if previous_preview.as_ref() != Some(&preview) {
-                    if !worker_sender.refresh(REFRESH_PREVIEW) {
-                        break;
-                    }
-                    previous_preview = Some(preview);
                 }
             }
             if updates.recv().await.is_err() || worker_sender.wake.is_closed() {
@@ -433,11 +404,7 @@ pub fn install(
             host,
             display_request: None,
             main,
-            sender: owner_sender,
             refresh_state: owner_refresh,
-            preview_key: None,
-            preview_task: None,
-            preview_requests: crate::latest_request::LatestRequest::default(),
         }
         .run(messages, refreshes, cx)
         .await;
@@ -463,11 +430,7 @@ struct NativeOwner {
     host: native::NativeHost,
     display_request: Option<display_request::DisplayRequest>,
     main: AnyWindowHandle,
-    sender: async_channel::Sender<Message>,
     refresh_state: Arc<RefreshState>,
-    preview_key: Option<taskbar_preview::Key>,
-    preview_task: Option<Task<()>>,
-    preview_requests: crate::latest_request::LatestRequest<(taskbar_preview::Key, Arc<[u8]>)>,
 }
 
 #[cfg(windows)]
@@ -520,17 +483,6 @@ impl NativeOwner {
                 };
                 let _ = reply.try_send(result);
             }
-            Message::CoverDecoded {
-                generation,
-                key,
-                pixels,
-            } => {
-                self.preview_task = None;
-                if self.preview_requests.finish(generation) {
-                    self.publish_preview(key, pixels, cx);
-                }
-                self.start_cover_preview(cx);
-            }
         }
         true
     }
@@ -544,9 +496,6 @@ impl NativeOwner {
         }
         if dirty & REFRESH_MEDIA != 0 {
             self.refresh_media(cx);
-        }
-        if dirty & REFRESH_PREVIEW != 0 {
-            self.refresh_preview(cx);
         }
         if dirty & REFRESH_HOTKEYS != 0 {
             let config = cx.update(hotkeys::config);
@@ -600,111 +549,6 @@ impl NativeOwner {
             .sync_media(generation, media_enabled, &playback, &artwork)
         {
             log::error!("Cannot synchronize system media controls: {error:#}");
-        }
-    }
-
-    fn refresh_preview(&mut self, cx: &mut AsyncApp) {
-        let preview = cx.update(|cx| {
-            if !cx
-                .global::<crate::preferences::Preferences>()
-                .taskbar_cover_preview
-            {
-                return None;
-            }
-            let owner = cx.try_global::<actions::Controller>()?;
-            let snapshot = owner.client.state.snapshot();
-            let playback = &snapshot.playback;
-            let artwork = &snapshot.artwork;
-            Some((
-                taskbar_preview::Key::current(playback, artwork)?,
-                artwork.bytes.clone(),
-            ))
-        });
-        self.refresh_cover_preview(preview, cx);
-    }
-
-    fn refresh_cover_preview(
-        &mut self,
-        preview: Option<(taskbar_preview::Key, Arc<[u8]>)>,
-        cx: &mut AsyncApp,
-    ) {
-        let key = preview.as_ref().map(|(key, _)| key);
-        if self.preview_key.as_ref() == key {
-            return;
-        }
-        self.preview_key = key.cloned();
-        if let Err(error) = self.host.set_cover_preview(None) {
-            log::error!("Cannot clear previous taskbar cover preview: {error:#}");
-        }
-        match preview {
-            Some(preview) => self.preview_requests.replace(preview),
-            None => self.preview_requests.invalidate(),
-        }
-        self.start_cover_preview(cx);
-    }
-
-    fn start_cover_preview(&mut self, cx: &mut AsyncApp) {
-        let Some((generation, (key, bytes))) = self.preview_requests.start() else {
-            return;
-        };
-        // Keep the running task through synchronous decode completion. Dropping
-        // its waiter cannot interrupt a decoder that is already executing.
-        let sender = self.sender.clone();
-        self.preview_task = Some(cx.spawn(async move |cx| {
-            let pixels = cx
-                .background_executor()
-                .spawn(
-                    async move { crate::image_decode::decode(&bytes, taskbar_preview::MAX_EDGE) },
-                )
-                .await;
-            let message = Message::CoverDecoded {
-                generation,
-                key,
-                pixels,
-            };
-            let _ = sender.send(message).await;
-        }));
-    }
-
-    fn preview_is_current(&self, key: &taskbar_preview::Key, cx: &mut AsyncApp) -> bool {
-        if self.preview_key.as_ref() != Some(key) {
-            return false;
-        }
-        cx.update(|cx| {
-            if !cx
-                .global::<crate::preferences::Preferences>()
-                .taskbar_cover_preview
-            {
-                return false;
-            }
-            let Some(owner) = cx.try_global::<actions::Controller>() else {
-                return false;
-            };
-            let snapshot = owner.client.state.snapshot();
-            let playback = &snapshot.playback;
-            let artwork = &snapshot.artwork;
-            taskbar_preview::Key::current(playback, artwork).as_ref() == Some(key)
-        })
-    }
-
-    fn publish_preview(
-        &mut self,
-        key: taskbar_preview::Key,
-        pixels: anyhow::Result<image::RgbaImage>,
-        cx: &mut AsyncApp,
-    ) {
-        if !self.preview_is_current(&key, cx) {
-            return;
-        }
-        let pixels = match pixels {
-            Ok(pixels) => pixels,
-            Err(error) => {
-                log::warn!("Cannot decode taskbar cover preview: {error:#}");
-                return;
-            }
-        };
-        if let Err(error) = self.host.set_cover_preview(Some(pixels)) {
-            log::error!("Cannot publish taskbar cover preview: {error:#}");
         }
     }
 
@@ -778,14 +622,21 @@ impl NativeOwner {
     }
 
     fn show(&mut self, after: Option<actions::Action>, cx: &mut AsyncApp) {
+        let was_shown = cx.update(|cx| {
+            let previous = crate::visibility::is_shown(cx);
+            crate::visibility::set(true, cx);
+            previous
+        });
         if let Err(error) = self.host.show() {
             log::error!("Cannot show main window: {error:#}");
+            if !was_shown {
+                cx.update(|cx| crate::visibility::set(false, cx));
+            }
             return;
         }
         self.host.reset_taskbar();
         cx.update(|cx| {
             self.refresh_state.refresh(REFRESH_MEDIA);
-            crate::visibility::set(true, cx);
             let focus = cx.global_mut::<Controller>().focus.take();
             let _ = self.main.update(cx, |_, window, cx| {
                 if let Some(focus) = focus {
@@ -855,7 +706,6 @@ impl NativeOwner {
                 crate::external_lyrics::release(cx);
             }
         });
-        self.preview_task = None;
     }
 }
 

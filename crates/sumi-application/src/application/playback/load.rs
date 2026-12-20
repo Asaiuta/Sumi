@@ -44,9 +44,12 @@ pub(crate) fn load_queue_entry_for_playback(
     entry: QueueEntryRecord,
     autoplay: bool,
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
-    crate::application::playback::radio::exit(data);
-    data.playback.queue_source_refresh_attempt.lock().take();
-    load_queue_entry(data, entry, autoplay)
+    let state = if autoplay {
+        PlayerState::Playing
+    } else {
+        PlayerState::Stopped
+    };
+    load_queue_entry_for_playback_with_state(data, entry, state)
 }
 
 pub(crate) fn load_queue_entry_for_playback_with_state(
@@ -56,30 +59,6 @@ pub(crate) fn load_queue_entry_for_playback_with_state(
 ) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     crate::application::playback::radio::exit(data);
     data.playback.queue_source_refresh_attempt.lock().take();
-    load_queue_entry_with_state(data, entry, playback_state)
-}
-
-pub(super) fn load_queue_entry(
-    data: &Arc<AppState>,
-    entry: QueueEntryRecord,
-    autoplay: bool,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
-    load_queue_entry_with_state(
-        data,
-        entry,
-        if autoplay {
-            PlayerState::Playing
-        } else {
-            PlayerState::Stopped
-        },
-    )
-}
-
-pub(super) fn load_queue_entry_with_state(
-    data: &Arc<AppState>,
-    entry: QueueEntryRecord,
-    playback_state: PlayerState,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
     load_queue_entry_at(data, entry, playback_state, 0.0)
 }
 
@@ -114,10 +93,6 @@ pub(crate) fn load_queue_entry_at_pre_resolved(
         Some(source) => source,
         None => resolve_queue_media_source(&data.app_db, &entry)?,
     };
-    data.playback
-        .queue_load_autoplay
-        .store(autoplay, Ordering::Release);
-
     let (state_response, shared_state) = {
         let mut player = data.player.lock();
         player
@@ -596,9 +571,6 @@ fn finish_queue_entry_playback_start(
         .to_owned();
     drop(track_identity);
 
-    data.playback
-        .queue_load_autoplay
-        .store(autoplay, Ordering::Release);
     if publish_queue_identity {
         shared_state.set_current_queue_entry_id(Some(entry.entry_id));
         raw_state.current_queue_entry_id = Some(entry.entry_id);

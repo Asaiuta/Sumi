@@ -134,6 +134,11 @@ pub(crate) fn render(
                 .axis(axis)
                 .absolute()
                 .size(px(thumb))
+                .opacity(if style.thumb > 0. {
+                    (thumb / style.thumb).clamp(0., 1.)
+                } else {
+                    0.
+                })
                 .rounded_full()
                 .bg(rgb(style.ink))
                 .shadow_sm()

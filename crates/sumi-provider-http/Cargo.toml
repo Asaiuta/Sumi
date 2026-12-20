@@ -1,0 +1,19 @@
+[package]
+name = "sumi-provider-http"
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.99"
+description = "Bounded response decoders and error classification for Sumi provider clients"
+
+[features]
+test-support = []
+
+[dependencies]
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

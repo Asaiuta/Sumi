@@ -51,13 +51,14 @@ impl PlayerView {
                     .flex_col()
                     .text_size(px(column.title_size))
                     .line_height(px(column.title_size * 1.25))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(tint(ink, 0.9))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(playback.title.clone()),
-                    )
+                    .child(marquee::Title {
+                        text: playback.title.clone(),
+                        size: column.title_size,
+                        height: column.title_size * 1.25,
+                        weight: FontWeight::MEDIUM,
+                        color: tint(ink, 0.9),
+                        centered: false,
+                    })
                     .when_some(metadata.alias.as_ref(), |el, alias| {
                         el.child(
                             div()
@@ -70,8 +71,8 @@ impl PlayerView {
                     })
                     .child(
                         div()
-                            .text_color(tint(ink, 0.64))
-                            .child(metadata.artists(ink, &player)),
+                            .text_color(tint(ink, 0.45))
+                            .child(metadata.artists(ink, &player, true)),
                     )
                     .when_some(metadata.album.as_ref(), |el, album| {
                         el.child(
@@ -188,7 +189,13 @@ impl PlayerView {
                                     ink,
                                 )
                                 .glyph(36.)
-                                .content_opacity(0.45),
+                                .content_opacity(if self.queue { 1. } else { 0.5 })
+                                .fill(if self.queue { 0.08 } else { 0. })
+                                .hover_fill(if self.queue {
+                                    0.14
+                                } else {
+                                    0.1
+                                }),
                                 cx,
                             ),
                         ),

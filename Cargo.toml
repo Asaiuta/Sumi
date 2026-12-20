@@ -4,6 +4,9 @@ members = [
     "apps/desktop-gpui",
     "crates/sumi-application",
     "crates/sumi-ncm-api",
+    "crates/sumi-qq-api",
+    "crates/sumi-kugou-api",
+    "crates/sumi-provider-http",
     "crates/sumi-bench",
     "crates/sumi-mcp",
     "crates/sumi-vcp",
@@ -22,6 +25,9 @@ exclude = [
 # Keep version/default-feature policy here; each member selects its own features.
 sumi-application = { path = "crates/sumi-application" }
 sumi-ncm-api = { path = "crates/sumi-ncm-api" }
+sumi-qq-api = { path = "crates/sumi-qq-api" }
+sumi-kugou-api = { path = "crates/sumi-kugou-api" }
+sumi-provider-http = { path = "crates/sumi-provider-http" }
 anyhow = "1"
 base64 = "0.22"
 cpal = "0.15"

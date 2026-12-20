@@ -73,6 +73,43 @@ fn delete_target(
     Some((media_id, title))
 }
 
+fn full_player_presence_transition(snap: bool, shared: bool) -> Transition {
+    Transition::new(if snap || shared {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(500)
+    })
+    .easing(Easing::CubicBezier {
+        x1: 0.7,
+        y1: 0.,
+        x2: 0.3,
+        y2: 1.,
+    })
+}
+
+fn bar_presence_transition(snap: bool, has_track: bool) -> Transition {
+    Transition::new(if snap {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(300)
+    })
+    .easing(if has_track {
+        Easing::CubicBezier {
+            x1: 0.,
+            y1: 0.,
+            x2: 0.2,
+            y2: 1.,
+        }
+    } else {
+        Easing::CubicBezier {
+            x1: 0.4,
+            y1: 0.,
+            x2: 1.,
+            y2: 1.,
+        }
+    })
+}
+
 fn anchored_cover(
     anchor: crate::shared_cover::Anchor,
     image: Arc<RenderImage>,
@@ -148,6 +185,7 @@ pub struct PlayerView {
     _updates: Task<()>,
     full_visible: bool,
     shell_covered: bool,
+    snap_presence: bool,
     bar_cover: crate::shared_cover::Anchor,
     full_cover: crate::shared_cover::Anchor,
     shared_cover_motion: Option<crate::shared_cover::Motion>,
@@ -168,6 +206,7 @@ pub struct PlayerView {
     toolbox: toolbox::Toolbox,
     settings: Entity<crate::settings::SettingsView>,
     _offset: Subscription,
+    _fm_dialog: Subscription,
     _downloads: Subscription,
 }
 impl EventEmitter<crate::navigation::Navigate> for PlayerView {}
@@ -311,6 +350,7 @@ impl PlayerView {
 
     fn full_player_presence(
         &mut self,
+        snap: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (PresenceSample, bool) {
@@ -320,19 +360,7 @@ impl PlayerView {
             .and_then(|motion| motion.sample());
         let shared = self.shared_player_from;
         let mut presence = Presence::new("full-player-presence", self.full)
-            .transition(
-                Transition::new(if shared.is_some() {
-                    Duration::ZERO
-                } else {
-                    Duration::from_millis(500)
-                })
-                .easing(Easing::CubicBezier {
-                    x1: 0.7,
-                    y1: 0.,
-                    x2: 0.3,
-                    y2: 1.,
-                }),
-            )
+            .transition(full_player_presence_transition(snap, shared.is_some()))
             .sample(window, cx);
         if let (Some(from), Some(cover)) = (shared, cover)
             && cover.phase != crate::shared_cover::MotionPhase::Complete
@@ -543,6 +571,8 @@ impl PlayerView {
                 this.layout_motion = None;
                 this.layout_presentation = None;
                 this.full_visible = false;
+                this.shell_covered = this.full;
+                this.snap_presence = true;
                 this.layout_picker.reset();
                 this.full_visuals.update(cx, |view, cx| view.clear(cx));
                 this.full_hovered = false;
@@ -622,6 +652,7 @@ impl PlayerView {
             _updates: updates_task,
             full_visible: false,
             shell_covered: false,
+            snap_presence: false,
             bar_cover: crate::shared_cover::Anchor::default(),
             full_cover: crate::shared_cover::Anchor::default(),
             shared_cover_motion: None,
@@ -638,6 +669,7 @@ impl PlayerView {
             offset,
             copy_lyrics,
             dialogs,
+            _fm_dialog: cx.observe(&toolbox.fm, |_, _, cx| cx.notify()),
             toolbox,
             settings,
             _offset: offset_subscription,
@@ -734,6 +766,9 @@ impl PlayerView {
         }
         self.transition_to_full_player(full, cx);
         self.full = full;
+        if self.visible {
+            self.snap_presence = false;
+        }
         self.sync_full_metadata(cx);
         self.shell_covered = false;
         if full {
@@ -1003,11 +1038,12 @@ impl PlayerView {
             crate::theme::colors(cx).muted
         };
         let prefix = if full { "full" } else { "bar" };
-        let button = |id, label, icon| {
+        let button = |id, label, icon, selected: bool| {
             circle((ElementId::from(prefix), id), label, icon, 40., ink)
                 .glyph(20.)
-                .content_opacity(if full { 0.5 } else { 1. })
-                .hover_fill(0.1)
+                .content_opacity(if full && !selected { 0.5 } else { 1. })
+                .fill(if selected { 0.08 } else { 0. })
+                .hover_fill(if full && selected { 0.14 } else { 0.1 })
         };
         div()
             .flex()
@@ -1015,47 +1051,48 @@ impl PlayerView {
             .gap(px(4.))
             .when(self.snapshot.playback.fm.is_some(), |el| {
                 el.child(
-                    button("fm-options", "assets.fm_mode_scene", Icon::Radio).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            let options = this.snapshot.playback.fm.clone().unwrap_or_default();
-                            this.toolbox.open(toolbox::Tool::Fm(options), window, cx);
-                        }),
-                    ),
+                    button(
+                        "fm-options",
+                        "assets.fm_mode_scene",
+                        Icon::Radio,
+                        full && self.toolbox.fm.read(cx).is_open(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let options = this.snapshot.playback.fm.clone().unwrap_or_default();
+                        this.toolbox.open(toolbox::Tool::Fm(options), window, cx);
+                    })),
                 )
             })
             .child(self.volume.clone())
             .child(
-                button("desktop-lyrics", "assets.desktop_lyric", Icon::Captions)
-                    .fill(
-                        if cx
-                            .global::<crate::preferences::Preferences>()
-                            .desktop_lyric
-                            .enabled
-                        {
-                            0.08
-                        } else {
-                            0.
-                        },
-                    )
-                    .on_click(|_, _, cx| crate::external_lyrics::toggle_desktop(cx)),
+                button(
+                    "desktop-lyrics",
+                    "assets.desktop_lyric",
+                    Icon::Captions,
+                    cx.global::<crate::preferences::Preferences>()
+                        .desktop_lyric
+                        .enabled,
+                )
+                .on_click(|_, _, cx| crate::external_lyrics::toggle_desktop(cx)),
             )
             .child(self.queue_button(
-                button("queue", "account.play_queue", Icon::ListMusic).fill(if self.queue {
-                    0.08
-                } else {
-                    0.
-                }),
+                button("queue", "account.play_queue", Icon::ListMusic, self.queue),
                 cx,
             ))
             .child(
-                button("more-controls", "assets.more_controls", Icon::MoreVertical)
-                    .dropdown_menu({
-                        let owner = cx.entity().downgrade();
-                        move |menu, _, _| {
-                            Self::utility_menu(menu.when(full, |menu| menu.cover(ink)), &owner)
-                        }
-                    })
-                    .anchor(Anchor::BottomRight),
+                button(
+                    "more-controls",
+                    "assets.more_controls",
+                    Icon::MoreVertical,
+                    false,
+                )
+                .dropdown_menu({
+                    let owner = cx.entity().downgrade();
+                    move |menu, _, _| {
+                        Self::utility_menu(menu.when(full, |menu| menu.cover(ink)), &owner)
+                    }
+                })
+                .anchor(Anchor::BottomRight),
             )
     }
     fn queue_button(
@@ -1113,6 +1150,7 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::render_probe::record(crate::render_probe::PLAYER);
         if !crate::visibility::is_visible(window, cx) {
+            self.snap_presence = true;
             return div().id("player");
         }
         if self
@@ -1124,29 +1162,14 @@ impl Render for PlayerView {
             self.sync_background(cx);
         }
         let size = window.viewport_size();
-        let (presence, shared) = self.full_player_presence(window, cx);
+        let snap = std::mem::take(&mut self.snap_presence);
+        let (presence, shared) = self.full_player_presence(snap, window, cx);
         crate::render_probe::record_full_player_motion(presence, shared);
         let full_visible = presence.should_render();
         let has_track = self.has_track();
         // UnoCSS utility curves, verified against the installed reference.
         let bar_presence = Presence::new("player-bar-presence", has_track)
-            .transition(
-                Transition::new(Duration::from_millis(300)).easing(if has_track {
-                    Easing::CubicBezier {
-                        x1: 0.,
-                        y1: 0.,
-                        x2: 0.2,
-                        y2: 1.,
-                    }
-                } else {
-                    Easing::CubicBezier {
-                        x1: 0.4,
-                        y1: 0.,
-                        x2: 1.,
-                        y2: 1.,
-                    }
-                }),
-            )
+            .transition(bar_presence_transition(snap, has_track))
             .sample(window, cx);
         // Keep the shell's 80px layout slot while the opaque full player covers
         // the bar. During entry/exit the exposed controls must still be painted.
@@ -1286,6 +1309,109 @@ mod clock_tests {
         playback.track_id = None;
         playback.file_path = Some("https://example.invalid/audio".into());
         assert!(super::full::playlist_target(&playback).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn restoring_visibility_snaps_player_presence_without_replaying_entry_motion(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            Context, IntoElement, Render, Window,
+            base::motion::{MotionStatus, Presence, PresencePhase, PresenceSample},
+            div,
+        };
+        use std::time::Duration;
+
+        struct Harness {
+            visible: bool,
+            full: bool,
+            has_track: bool,
+            snap_presence: bool,
+            last_full: Option<PresenceSample>,
+            last_bar: Option<PresenceSample>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                if !self.visible {
+                    return div();
+                }
+                let snap = std::mem::take(&mut self.snap_presence);
+                let full = Presence::new("full-player-presence", self.full)
+                    .transition(super::full_player_presence_transition(snap, false))
+                    .sample(window, cx);
+                let bar = Presence::new("player-bar-presence", self.has_track)
+                    .transition(super::bar_presence_transition(snap, self.has_track))
+                    .sample(window, cx);
+                self.last_full = Some(full);
+                self.last_bar = Some(bar);
+                div()
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, _| Harness {
+            visible: true,
+            full: true,
+            has_track: true,
+            snap_presence: false,
+            last_full: None,
+            last_bar: None,
+        });
+        let draw_frame = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+
+        // Draw the initial frame, then advance past the transition so both presences settle at 1.0.
+        draw_frame(cx);
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw_frame(cx);
+        let settled = view.read_with(cx, |view, _| {
+            (view.last_full.unwrap(), view.last_bar.unwrap())
+        });
+        assert_eq!(settled.0.phase, PresencePhase::Present);
+        assert_eq!(settled.0.progress, 1.0);
+        assert_eq!(settled.0.status, MotionStatus::Finished);
+        assert_eq!(settled.1.phase, PresencePhase::Present);
+        assert_eq!(settled.1.progress, 1.0);
+
+        // Hide and draw an empty frame so GPUI drops keyed element states.
+        view.update(cx, |view, _| {
+            view.visible = false;
+            view.snap_presence = true;
+        });
+        draw_frame(cx);
+
+        // Restore visibility: the first rendered frame must settle immediately at 1.0.
+        view.update(cx, |view, _| {
+            view.visible = true;
+        });
+        draw_frame(cx);
+        let restored = view.read_with(cx, |view, _| {
+            (
+                view.last_full.unwrap(),
+                view.last_bar.unwrap(),
+                view.snap_presence,
+            )
+        });
+        assert_eq!(restored.0.phase, PresencePhase::Present);
+        assert_eq!(restored.0.progress, 1.0);
+        assert_eq!(restored.0.status, MotionStatus::Finished);
+        assert_eq!(restored.1.phase, PresencePhase::Present);
+        assert_eq!(restored.1.progress, 1.0);
+        assert_eq!(restored.1.status, MotionStatus::Finished);
+        assert!(!restored.2);
+
+        // Subsequent user-triggered mode changes still animate normally.
+        view.update(cx, |view, _| {
+            view.full = false;
+        });
+        draw_frame(cx);
+        let exiting = view.read_with(cx, |view, _| view.last_full.unwrap());
+        assert_eq!(exiting.phase, PresencePhase::Exiting);
+        assert_eq!(exiting.status, MotionStatus::Running);
     }
 }
 

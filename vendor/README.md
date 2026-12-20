@@ -25,13 +25,22 @@ source manifests remain the immutable archive baseline.
 ## Patch boundaries
 
 - `gpui` carries application-required paint transforms and image/glyph effect
-  support, plus lifecycle and test-context changes that are absent upstream. Its
+  support, including padded atlas masks for blurred glyph shadows and linear
+  alpha masks on transformed glyphs, emoji and quads. Raster bounds and wrapper
+  pools are bounded. The window tracks glyph and shadow pages independently of
+  image residency, reclaims unused tiles after cached scene replay, and clears
+  stale glyph lookups after eviction. It also carries lifecycle
+  and test-context changes that are absent upstream. Its
   `test-support` feature provides `Hitbox::new_for_test` for downstream fixtures
   whose tests need a placeholder ID and identity transform.
 - `gpui_platform_windows` retires callbacks before app-driven window teardown,
   drains in-flight redraw invalidation, and preserves native caption behavior.
+  Activation defers modifier dispatch while minimized and checks window retirement
+  before delivering the deferred callback.
 - `gpui_renderer_d3d11` owns the local blur and mask shaders and their Direct3D
-  resource lifecycle. The build compiles the local shaders instead of fetching
+  resource lifecycle. Frosted quads sample a mipmapped copy of the already
+  painted region plus a three-sigma margin. Other renderers use the solid
+  tint. The build compiles the local shaders instead of fetching
   upstream precompiled blobs. GPUI groups monochrome sprites by atlas and blend
   mode. D3D11 reads the mode from the first sprite in each nonempty batch.
   Keep the upstream `MonochromeSprites { texture_id, range }` shape because the

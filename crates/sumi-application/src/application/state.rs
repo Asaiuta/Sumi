@@ -143,7 +143,6 @@ pub struct PlaybackDomainState {
     pub(crate) queue_preparation: Mutex<Option<playback::queue_source::PendingQueuePreparation>>,
     pub(crate) queue_source_refresh_attempt:
         Mutex<Option<playback::queue_source::QueueSourceRefreshId>>,
-    pub(crate) queue_load_autoplay: std::sync::atomic::AtomicBool,
     pub(crate) jobs: super::jobs::Jobs,
     pub(in crate::application) intent: PlaybackIntent,
     /// Active playback session id in the domain database

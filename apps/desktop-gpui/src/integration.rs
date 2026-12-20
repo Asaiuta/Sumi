@@ -421,9 +421,12 @@ impl EmbeddedPlaybackScenario {
             let catalog = self.client.state.snapshot().catalog.clone();
             assert!(!crate::queue::entry_is_current(
                 &catalog.queue[0],
-                &playback
+                playback.current_queue_entry_id
             ));
-            assert!(crate::queue::entry_is_current(&catalog.queue[1], &playback));
+            assert!(crate::queue::entry_is_current(
+                &catalog.queue[1],
+                playback.current_queue_entry_id
+            ));
         }
         self.client.send(Command::RemoveQueue(first));
         eventually(
@@ -785,6 +788,13 @@ impl EmbeddedPlaybackScenario {
     }
 
     fn verify_online_preparation_and_playlist_delete(&self) -> Result<()> {
+        use sumi_application::application::queue::{QueueAction, QueueItem, QueueSource};
+        let local = |path: &Path| {
+            QueueItem::Source(QueueSource {
+                path: path.to_string_lossy().into_owned(),
+                source_key: None,
+            })
+        };
         // A later transport intent invalidates a completed online preparation before
         // it can replace the queue. Seek is a barrier on the same command lane;
         // local filters intentionally run independently.
@@ -794,9 +804,9 @@ impl EmbeddedPlaybackScenario {
         assert!(!self.client.online_preparation_current(stale));
         self.client.send(Command::PreparedOnline {
             generation: stale,
-            start: 0,
-            paths: vec![self.audio.to_string_lossy().into_owned()],
-            append: false,
+            items: vec![local(&self.audio)],
+            account: None,
+            action: QueueAction::Play(0),
         });
         self.client.send(Command::Seek(7.));
         eventually(
@@ -819,12 +829,9 @@ impl EmbeddedPlaybackScenario {
         let generation = self.client.begin_online_preparation();
         self.client.send(Command::PreparedOnline {
             generation,
-            start: 1,
-            paths: vec![
-                self.audio.to_string_lossy().into_owned(),
-                self.child.join("second.wav").to_string_lossy().into_owned(),
-            ],
-            append: false,
+            items: vec![local(&self.audio), local(&self.child.join("second.wav"))],
+            account: None,
+            action: QueueAction::Play(1),
         });
         eventually(
             || {
@@ -843,9 +850,9 @@ impl EmbeddedPlaybackScenario {
         let generation = self.client.begin_online_preparation();
         self.client.send(Command::PreparedOnline {
             generation,
-            start: 0,
-            paths: vec![self.audio.to_string_lossy().into_owned()],
-            append: true,
+            items: vec![local(&self.audio)],
+            account: None,
+            action: QueueAction::Append,
         });
         eventually(
             || Ok(self.client.state.snapshot().catalog.clone().queue.len() == 3),

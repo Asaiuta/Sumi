@@ -201,6 +201,7 @@ impl Transport {
                     color,
                 )
                 .glyph(apple.map_or(edge / 2., |column| column.mode_icon * 0.6))
+                .hover_fill(if full { 0.1 } else { 0.08 })
                 .selected(!fm)
                 .on_click(move |_, _, cx| {
                     crate::recommendations::run(

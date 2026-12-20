@@ -385,7 +385,7 @@ struct LiveLoudnessTracker {
     sequential: bool,
     last_integrated: Option<f64>,
     last_short_term: Option<f64>,
-    published_any: bool,
+    queried: bool,
 }
 
 impl LiveLoudnessTracker {
@@ -401,12 +401,13 @@ impl LiveLoudnessTracker {
             sequential: starts_at_beginning,
             last_integrated: None,
             last_short_term: None,
-            published_any: false,
+            queried: false,
         })
     }
 
     fn on_seek(&mut self) {
         self.meter.reset();
+        self.queried = false;
         self.frames_since_query = 0;
         self.sequential = false;
     }
@@ -421,10 +422,11 @@ impl LiveLoudnessTracker {
         if !self.meter.has_reliable_measurement() {
             return;
         }
-        if self.published_any && self.frames_since_query < self.publish_interval_frames {
+        if self.queried && self.frames_since_query < self.publish_interval_frames {
             return;
         }
         self.frames_since_query = 0;
+        self.queried = true;
         self.publish(rt, false);
     }
 
@@ -441,14 +443,12 @@ impl LiveLoudnessTracker {
         if integrated.is_none() && short_term.is_none() {
             return;
         }
-        let changed = !self.published_any
-            || finalized
+        let changed = finalized
             || lufs_changed(self.last_integrated, integrated, Self::MIN_PUBLISH_DELTA_DB)
             || lufs_changed(self.last_short_term, short_term, Self::MIN_PUBLISH_DELTA_DB);
         if !changed {
             return;
         }
-        self.published_any = true;
         self.last_integrated = integrated;
         self.last_short_term = short_term;
         rt.publish_measured_loudness(integrated, short_term, self.meter.true_peak(), finalized);
@@ -1175,6 +1175,19 @@ mod tests {
         assert_eq!(session.rt.retention_floor(), None);
         assert_eq!(session.rt.seek_request().unwrap().target_frame, 40_000);
         assert_eq!(session.rt.seek_telemetry().requests, 1);
+    }
+
+    #[test]
+    fn silent_loudness_queries_observe_interval_before_first_publication() {
+        let mut tracker = super::LiveLoudnessTracker::new(2, 48000, true).unwrap();
+        let rt = StreamingRtView::new();
+        // Preserve the first reliable 400 ms window, then throttle retries.
+        tracker.ingest(&vec![0.; 19200 * 2], &rt);
+        assert!(tracker.queried);
+        assert_eq!(tracker.frames_since_query, 0);
+        tracker.ingest(&[0.; 512], &rt);
+        assert_eq!(tracker.frames_since_query, 256);
+        assert!(rt.measured_loudness().is_none());
     }
 
     #[test]

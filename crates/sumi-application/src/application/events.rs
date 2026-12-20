@@ -166,13 +166,18 @@ async fn handle_control_events(
     let mut payloads = Vec::new();
     let timestamp = now_millis();
 
-    if events & EVENT_LOAD_COMPLETE != 0 {
+    if events & EVENT_LOAD_COMPLETE != 0 && events & EVENT_LOAD_ERROR == 0 {
         payloads.push(handle_load_complete_event(data, shared_state).await);
     }
 
-    if events & EVENT_LOAD_ERROR != 0 {
-        super::playback::queue_source::refresh_failed_queue_source(data, shared_state);
-        payloads.push(handle_load_error_event(shared_state));
+    if events & EVENT_LOAD_ERROR != 0
+        && let Some(error) = shared_state.loading.load_error.read().clone()
+    {
+        if super::playback::queue_source::refresh_failed_queue_source(data, shared_state) {
+            data.changes.publish(&[Domain::Transport]);
+        } else {
+            payloads.push(Event::LoadError(error));
+        }
     }
 
     if events & EVENT_PRELOAD_FAILED != 0 {
@@ -241,17 +246,6 @@ async fn handle_control_events(
     for payload in payloads {
         data.changes.publish_event(payload);
     }
-}
-
-fn handle_load_error_event(shared_state: &Arc<crate::player::SharedState>) -> Event {
-    Event::LoadError(
-        shared_state
-            .loading
-            .load_error
-            .read()
-            .clone()
-            .unwrap_or_else(|| "Load failed".to_string()),
-    )
 }
 
 async fn handle_load_complete_event(

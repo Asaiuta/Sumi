@@ -7,28 +7,41 @@ use crate::{
     theme,
     typography::label,
 };
-use gpui_component::{Sizable, spinner::Spinner};
 use gpui_kit::{
     base::{
         Dialog, Placement, Tab, Tabs,
         motion::{self, Easing},
     },
-    component::input::Textarea,
+    component::{Icon as ComponentIcon, Sizable, input::Textarea, spinner::Spinner},
     prelude::FluentBuilder,
 };
 
+pub(super) enum PlatformRail {
+    Popup,
+    Dialog,
+}
+
 impl AccountView {
-    /// Shared animated icon rail reused by both the signed-in account popup and
-    /// the login dialog. Matches `settings/navigation.rs` and collapsed `shell/sidebar.rs`.
     pub(super) fn platform_rail(
         &self,
-        id_prefix: &'static str,
+        mode: PlatformRail,
         scale: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = theme::colors(cx);
         let unit = |v: f32| px(v * scale);
+        let labeled = matches!(mode, PlatformRail::Dialog);
+        let (id_prefix, width) = match mode {
+            PlatformRail::Popup => ("account-popup-rail", 50.),
+            PlatformRail::Dialog => (
+                "account-dialog-rail",
+                match crate::i18n::Locale::current() {
+                    crate::i18n::Locale::Chinese => 138.,
+                    crate::i18n::Locale::English => 196.,
+                },
+            ),
+        };
         let item_edge = 36.;
         let item_gap = 6.;
         let step = item_edge + item_gap;
@@ -117,26 +130,39 @@ impl AccountView {
                 .selected(selected)
                 .set_position(index + 1, data::AccountPlatform::ALL.len())
                 .accessibility_label(title)
-                .size(unit(item_edge))
+                .w(unit(if labeled { width - 14. } else { item_edge }))
+                .h(unit(item_edge))
                 .rounded(unit(10.))
                 .relative()
                 .flex()
                 .items_center()
-                .justify_center()
+                .when(!labeled, |el| el.justify_center())
+                .when(labeled, |el| el.px(unit(10.)).gap(unit(8.)))
                 .cursor_pointer()
                 .bg(fill)
                 .child(
                     svg()
                         .path(platform.icon().path())
-                        .size(unit(18.))
+                        .size(unit(20.))
+                        .flex_shrink_0()
                         .text_color(ink),
                 )
+                .when(labeled, |el| {
+                    el.child(
+                        div()
+                            .text_size(unit(13.))
+                            .line_height(unit(18.))
+                            .text_color(ink)
+                            .whitespace_nowrap()
+                            .child(label(title)),
+                    )
+                })
                 .when(badge_opacity > 0.01, |el| {
                     el.child(
                         div()
                             .absolute()
-                            .right(unit(4.))
-                            .bottom(unit(4.))
+                            .right(unit(if labeled { 6. } else { 4. }))
+                            .bottom(unit(if labeled { 14.5 } else { 4. }))
                             .size(unit(7.))
                             .rounded_full()
                             .border(unit(1.5))
@@ -155,23 +181,27 @@ impl AccountView {
                 .inset_0()
                 .on_hover(move |value, _, cx| crate::surface::set_hover(&hover, *value, cx));
 
-            let hinted = crate::tooltip::hint(
-                (item_id, "hint"),
-                tab.child(hover_overlay),
-                title,
-                Placement::Right,
-                window,
-                cx,
-            );
-            tabs = tabs.child(hinted);
+            let tab = tab.child(hover_overlay);
+            tabs = if labeled {
+                tabs.child(tab)
+            } else {
+                tabs.child(crate::tooltip::hint(
+                    (item_id, "hint"),
+                    tab,
+                    title,
+                    Placement::Right,
+                    window,
+                    cx,
+                ))
+            };
         }
 
         div()
-            .w(unit(50.))
+            .w(unit(width))
             .flex_shrink_0()
-            .py(unit(12.))
+            .py(unit(if labeled { 20. } else { 12. }))
             .px(unit(6.))
-            .bg(tint(colors.ink, 0.025))
+            .bg(tint(colors.ink, 0.035))
             .border_r(unit(1.))
             .border_color(tint(colors.ink, 0.08))
             .flex()
@@ -464,34 +494,6 @@ impl AccountView {
                     .flex_col()
                     .items_center()
                     .gap(p.unit(8.))
-                    .when(
-                        cfg!(windows) && platform == data::AccountPlatform::Ncm,
-                        |row| {
-                            #[cfg(windows)]
-                            let row = row.child(
-                                ActionButton::labeled(
-                                    "login-web",
-                                    crate::tr!("account.web_login"),
-                                    30.,
-                                )
-                                .scaled(p.scale)
-                                .fill(0.)
-                                .hover_fill(0.08)
-                                .on_click(cx.listener(|this, _, _, cx| this.start_web_login(cx))),
-                            );
-                            row
-                        },
-                    )
-                    .when(platform == data::AccountPlatform::Kugou, |row| {
-                        row.child(
-                            ActionButton::labeled("login-kugou-edition", kugou_edition_label, 30.)
-                                .scaled(p.scale)
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_kugou_edition(window, cx);
-                                })),
-                        )
-                    })
                     .child(
                         div()
                             .flex()
@@ -508,7 +510,7 @@ impl AccountView {
                                     .text_size(p.unit(18.))
                                     .line_height(p.unit(26.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(label(crate::i18n::text(platform.label_key()))),
+                                    .child(label(crate::tr!("account.provider_qr_login"))),
                             ),
                     ),
             )
@@ -549,7 +551,7 @@ impl AccountView {
                                             box_el.child(
                                                 Spinner::new()
                                                     .icon(
-                                                        gpui_component::Icon::default()
+                                                        ComponentIcon::default()
                                                             .path("icons/next/loading.svg"),
                                                     )
                                                     .with_size(p.unit(24.))
@@ -590,8 +592,38 @@ impl AccountView {
                 div()
                     .pt(p.unit(4.))
                     .flex()
+                    .flex_wrap()
+                    .justify_center()
                     .items_center()
                     .gap(p.unit(8.))
+                    .when(
+                        cfg!(windows) && platform == data::AccountPlatform::Ncm,
+                        |row| {
+                            #[cfg(windows)]
+                            let row = row.child(
+                                ActionButton::labeled(
+                                    "login-web",
+                                    crate::tr!("account.web_login"),
+                                    32.,
+                                )
+                                .scaled(p.scale)
+                                .fill(0.)
+                                .hover_fill(0.08)
+                                .on_click(cx.listener(|this, _, _, cx| this.start_web_login(cx))),
+                            );
+                            row
+                        },
+                    )
+                    .when(platform == data::AccountPlatform::Kugou, |row| {
+                        row.child(
+                            ActionButton::labeled("login-kugou-edition", kugou_edition_label, 32.)
+                                .scaled(p.scale)
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_kugou_edition(window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         ActionButton::labeled(
                             "login-manual",
@@ -700,7 +732,7 @@ impl Render for AccountView {
         if p.visible {
             let view = cx.entity().downgrade();
             let open = self.open && !self.manual;
-            let rail = self.platform_rail("account-dialog-rail", p.scale, window, cx);
+            let rail = self.platform_rail(PlatformRail::Dialog, p.scale, window, cx);
             let content = self.panel_content(&p, window, cx);
             root = root.child(
                 p.dialog(cx)
@@ -712,21 +744,24 @@ impl Render for AccountView {
                         let _ = view.update(cx, |this, cx| this.close(window, cx));
                     })
                     .popup(
-                        p.surface(440., window, cx)
+                        p.surface(512., window, cx)
                             .child(
                                 div()
                                     .w_full()
-                                    .min_h(p.unit(332.))
+                                    .min_h_0()
                                     .flex()
                                     .items_stretch()
                                     .child(rail)
-                                    .child(content),
+                                    .child(
+                                        div()
+                                            .id("account-dialog-panel")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_y_scroll()
+                                            .child(content.min_h(p.unit(352.))),
+                                    ),
                             )
-                            .child(
-                                p.footer()
-                                    .justify_center()
-                                    .child(p.cancel(false).icon(Icon::Close)),
-                            ),
+                            .child(p.dismiss_button(false, cx)),
                     ),
             );
         }

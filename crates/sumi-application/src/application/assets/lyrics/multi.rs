@@ -613,14 +613,14 @@ async fn fetch_amll_at(
 
     let raw = if mirror.trim().is_empty() {
         let payload: serde_json::Value =
-            crate::application::providers::http::decode_json(response, "AMLL TTML").await?;
+            sumi_provider_http::decode_json(response, "AMLL TTML").await?;
         payload
             .get("data")
             .and_then(|data| data.get("lyrics"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
     } else {
-        Some(crate::application::providers::http::decode_text(response, "AMLL TTML mirror").await?)
+        Some(sumi_provider_http::decode_text(response, "AMLL TTML mirror").await?)
     }
     .filter(|content| !content.trim().is_empty());
     let Some(raw) = raw else {
@@ -754,14 +754,13 @@ async fn search_amll_ttml_at(
         return Ok(None);
     }
     let payload: serde_json::Value =
-        match crate::application::providers::http::decode_json(response, "AMLL lyric search").await
-        {
+        match sumi_provider_http::decode_json(response, "AMLL lyric search").await {
             Ok(payload) => payload,
             Err(error) => {
                 if let Some(cached) = stale_lyrics {
                     return Ok(Some(cached));
                 }
-                return Err(error);
+                return Err(error.into());
             }
         };
     let items = payload
@@ -832,13 +831,13 @@ async fn search_amll_ttml_at(
         return Ok(None);
     }
     let payload: serde_json::Value =
-        match crate::application::providers::http::decode_json(response, "AMLL lyric").await {
+        match sumi_provider_http::decode_json(response, "AMLL lyric").await {
             Ok(payload) => payload,
             Err(error) => {
                 if let Some(cached) = stale_lyrics {
                     return Ok(Some(cached));
                 }
-                return Err(error);
+                return Err(error.into());
             }
         };
     let Some(content) = payload

@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-4.md`
-- **Total Sessions**: 232
-- **Last Active**: 2026-12-15
+- **Total Sessions**: 235
+- **Last Active**: 2026-12-19
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-4.md` | ~594 | Active |
+| `journal-4.md` | ~645 | Active |
 | `journal-3.md` | ~1985 | Archived |
 | `journal-2.md` | ~2000 | Archived |
 | `journal-1.md` | ~1973 | Archived |
@@ -32,6 +32,9 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 235 | 2026-12-19 | QQ 与酷狗平台协议拆分 | - | `feat/multi-platform-accounts` |
+| 234 | 2026-12-19 | 按改动范围验证，合并不触发复测 | - | `feat/multi-platform-accounts` |
+| 233 | 2026-12-18 | QQ/酷狗纯Rust协议移植策略确认 | - | `codex/preview4-validation-20261216` |
 | 232 | 2026-12-15 | Preview.3 偏好设置启动迁移 | `f512fa0` | `master` |
 | 231 | 2026-12-15 | AppDatabase 打开时一次性升级到 v9 | `19d2da3` | `master` |
 | 230 | 2026-12-15 | Linux移植输出能力归一化 | - | `master` |

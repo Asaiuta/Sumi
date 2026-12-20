@@ -95,7 +95,7 @@ impl WindowsWindowInner {
             // press, `DefWindowProc` never sees it, so the window is never activated at all.
             // So, let's eagerly activate the window.
             WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
-            WM_ACTIVATE => self.handle_activate_msg(wparam),
+            WM_ACTIVATE => self.handle_activate_msg(handle, wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
@@ -801,8 +801,9 @@ impl WindowsWindowInner {
         }
     }
 
-    fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
+    fn handle_activate_msg(self: &Rc<Self>, handle: HWND, wparam: WPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        let minimized = wparam.hiword() != 0;
 
         let events = self
             .state
@@ -824,11 +825,16 @@ impl WindowsWindowInner {
         // This fixes the issue where Alt-Tab away and back leaves stale modifier state
         // (especially the Alt key) because Windows doesn't always send key-up events to
         // windows that have lost focus.
+        // While minimized (HIWORD(wParam) != 0, e.g. restoring from the taskbar before
+        // WM_SIZE clears WS_MINIMIZE), defer dispatching ModifiersChanged so synchronous
+        // key dispatch does not draw a dirty iconic frame and drop keyed element state.
         if activated {
             this.state.last_reported_modifiers.set(None);
             this.state.last_reported_capslock.set(None);
 
-            if let Some(mut func) = this.state.callbacks.input.take() {
+            if !minimized
+                && let Some(mut func) = this.state.callbacks.input.take()
+            {
                 let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                     modifiers: current_modifiers(),
                     capslock: current_capslock(),
@@ -840,6 +846,21 @@ impl WindowsWindowInner {
 
         self.executor
             .spawn(async move {
+                if this.state.is_retired() {
+                    return;
+                }
+                if activated
+                    && minimized
+                    && !unsafe { IsIconic(handle).as_bool() }
+                    && let Some(mut func) = this.state.callbacks.input.take()
+                {
+                    let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers: current_modifiers(),
+                        capslock: current_capslock(),
+                    });
+                    func(input);
+                    this.state.callbacks.input.set(Some(func));
+                }
                 if let Some(mut func) = this.state.callbacks.active_status_change.take() {
                     func(activated);
                     this.state.callbacks.active_status_change.set(Some(func));

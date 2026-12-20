@@ -835,6 +835,15 @@ pub(super) struct KaraokeFrame<'line, 'style> {
     pub(super) line_height_ratio: f32,
 }
 
+fn shadow(window: &mut Window, paint: impl FnOnce(&mut Window)) {
+    window.with_glyph_shadow(
+        point(px(0.), px(4.)),
+        px(6.),
+        tint(tokens::BLACK, 0.2),
+        paint,
+    );
+}
+
 pub(super) fn plain(
     cache: &mut PlainCache,
     text: &str,
@@ -861,11 +870,16 @@ pub(super) fn plain(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
-                    let mut origin = bounds.origin;
-                    for line in shaped.iter() {
-                        let _ = line.paint(origin, line_height, align, Some(bounds), window, cx);
-                        origin.y += line.size(line_height).height;
-                    }
+                    let mut paint = |window: &mut Window| {
+                        let mut origin = bounds.origin;
+                        for line in shaped.iter() {
+                            let _ =
+                                line.paint(origin, line_height, align, Some(bounds), window, cx);
+                            origin.y += line.size(line_height).height;
+                        }
+                    };
+                    shadow(window, &mut paint);
+                    paint(window);
                 },
             )
             .w(px(style.width))
@@ -944,67 +958,80 @@ pub(super) fn karaoke(
     let element = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            for glyph in &geometry.glyphs {
-                let progress = glyph
-                    .word
-                    .map(|index| geometry.words[index].timing.progress(position))
-                    .unwrap_or(0.);
-                let animate_word = style.float_animation && !style.reduced_motion;
-                let origin = bounds.origin
-                    + glyph.origin
-                    + point(
-                        px(0.),
-                        px(word_float_offset(progress, style.size, animate_word)),
-                    );
-                if glyph.emoji {
-                    let _ = window.paint_emoji(origin, glyph.font, glyph.id, px(glyph.size));
-                    continue;
-                }
-                let mut paint = |window: &mut Window, alpha: f32| {
-                    let _ = window.paint_glyph(
-                        origin,
-                        glyph.font,
-                        glyph.id,
-                        px(glyph.size),
-                        tint(
-                            style.ink,
-                            style.opacity * alpha * if glyph.annotation { 0.9 } else { 1. },
-                        ),
-                    );
-                };
-                if glyph.word.is_none() {
-                    paint(
+            let draw = |window: &mut Window, shadows: bool| {
+                for glyph in &geometry.glyphs {
+                    let progress = glyph
+                        .word
+                        .map(|index| geometry.words[index].timing.progress(position))
+                        .unwrap_or(0.);
+                    let animate_word = style.float_animation && !style.reduced_motion;
+                    let origin = bounds.origin
+                        + glyph.origin
+                        + point(
+                            px(0.),
+                            px(word_float_offset(progress, style.size, animate_word)),
+                        );
+                    if glyph.emoji {
+                        let _ = window.paint_emoji(origin, glyph.font, glyph.id, px(glyph.size));
+                        continue;
+                    }
+                    let mut paint = |window: &mut Window, alpha: f32| {
+                        let opacity =
+                            style.opacity * alpha * if glyph.annotation { 0.9 } else { 1. };
+                        let _ = window.paint_glyph(
+                            origin,
+                            glyph.font,
+                            glyph.id,
+                            px(glyph.size),
+                            tint(style.ink, opacity),
+                        );
+                    };
+                    if glyph.word.is_none() {
+                        paint(
+                            window,
+                            if style.word_highlight || style.emphasize_effect {
+                                style.inactive
+                            } else {
+                                1.
+                            },
+                        );
+                        continue;
+                    }
+                    if !style.word_highlight && !style.emphasize_effect {
+                        paint(window, 1.);
+                        continue;
+                    }
+                    let inactive = if style.emphasize_effect {
+                        style.inactive * 0.35
+                    } else {
+                        style.inactive
+                    };
+                    let fade = glyph.size * line_height_ratio * style.fade_width;
+                    let ramp_end = f32::from(origin.x)
+                        + (glyph.ramp_width + fade) * progress
+                        + glyph.ramp_offset;
+                    // Blur the complete glyph once, before the foreground is cut
+                    // into highlight strips. Use coverage at the glyph center.
+                    if shadows {
+                        let center =
+                            f32::from(origin.x + (glyph.extent.left() + glyph.extent.right()) / 2.);
+                        let coverage = ((ramp_end - center) / fade.max(0.001)).clamp(0., 1.);
+                        paint(window, inactive + (1. - inactive) * coverage);
+                        continue;
+                    }
+                    paint_ramp(
                         window,
-                        if style.word_highlight || style.emphasize_effect {
-                            style.inactive
-                        } else {
-                            1.
-                        },
+                        &mut paint,
+                        origin.x + glyph.extent.left(),
+                        origin.x + glyph.extent.right(),
+                        ramp_end - fade,
+                        ramp_end,
+                        inactive,
                     );
-                    continue;
                 }
-                if !style.word_highlight && !style.emphasize_effect {
-                    paint(window, 1.);
-                    continue;
-                }
-                let inactive = if style.emphasize_effect {
-                    style.inactive * 0.35
-                } else {
-                    style.inactive
-                };
-                let fade = glyph.size * line_height_ratio * style.fade_width;
-                let ramp_end =
-                    f32::from(origin.x) + (glyph.ramp_width + fade) * progress + glyph.ramp_offset;
-                paint_ramp(
-                    window,
-                    &mut paint,
-                    origin.x + glyph.extent.left(),
-                    origin.x + glyph.extent.right(),
-                    ramp_end - fade,
-                    ramp_end,
-                    inactive,
-                );
-            }
+            };
+            shadow(window, |window| draw(window, true));
+            draw(window, false);
         },
     )
     .w(px(style.width))

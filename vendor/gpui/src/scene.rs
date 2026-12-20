@@ -22,6 +22,9 @@ pub struct PaintTransform {
     translation: Point<ScaledPixels>,
 }
 
+mod alpha_mask;
+pub(crate) use alpha_mask::AlphaMask;
+
 impl PaintTransform {
     /// Construct an identity paint transform.
     pub fn identity() -> Self {

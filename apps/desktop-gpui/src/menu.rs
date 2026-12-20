@@ -1,8 +1,11 @@
 //! Next menu presentation over native positioning and focus primitives.
-use crate::controls::{reveal, tint};
+use crate::controls::{reveal, standard, tint};
 use crate::modal::FocusRestore;
 use gpui_kit::{
-    base::{Align, Button, Placement, Positioner, Root, RootPlugin, motion::Presence},
+    base::{
+        Align, Button, Placement, Positioner, Root, RootPlugin,
+        motion::{self, Presence},
+    },
     component::Selectable,
     prelude::FluentBuilder,
     *,
@@ -19,6 +22,7 @@ type HeaderArtwork = (std::sync::Arc<crate::cover_cache::CoverCache>, String);
 pub struct MenuItem {
     label: SharedString,
     icon: Option<crate::assets::Icon>,
+    checked: bool,
     disabled: bool,
     action: Option<Handler>,
     submenu: Option<Menu>,
@@ -28,6 +32,7 @@ impl MenuItem {
         Self {
             label: label.into(),
             icon: None,
+            checked: false,
             disabled: false,
             action: None,
             submenu: None,
@@ -35,6 +40,10 @@ impl MenuItem {
     }
     pub fn icon(mut self, icon: crate::assets::Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
         self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -64,11 +73,18 @@ enum Entry {
     },
     Separator,
 }
+#[derive(Clone, Copy)]
+enum Presentation {
+    Standard,
+    Cover(u32),
+    CoverSelect(u32),
+}
+
 #[derive(Clone)]
 pub struct Menu {
     entries: Vec<Entry>,
     min_width: Pixels,
-    cover_ink: Option<u32>,
+    presentation: Presentation,
 }
 impl FluentBuilder for Menu {}
 impl Default for Menu {
@@ -76,7 +92,7 @@ impl Default for Menu {
         Self {
             entries: Vec::new(),
             min_width: px(128.),
-            cover_ink: None,
+            presentation: Presentation::Standard,
         }
     }
 }
@@ -124,7 +140,12 @@ impl Menu {
         self
     }
     pub fn cover(mut self, ink: u32) -> Self {
-        self.cover_ink = Some(ink);
+        self.presentation = Presentation::Cover(ink);
+        self
+    }
+    pub fn cover_select(mut self, ink: u32) -> Self {
+        self.presentation = Presentation::CoverSelect(ink);
+        self.min_width = px(120.);
         self
     }
 }
@@ -156,7 +177,7 @@ impl Origin {
     fn contains(&self, position: Point<Pixels>) -> bool {
         matches!(self, Self::Trigger { bounds, .. } if bounds.contains(position))
     }
-    fn positioner(&self) -> Positioner {
+    fn positioner(&self, offset: Pixels) -> Positioner {
         match self {
             Self::Pointer(position) => Positioner::corner(Anchor::TopLeft, *position),
             Self::Trigger { bounds, anchor } => {
@@ -174,7 +195,7 @@ impl Origin {
                     .tracked_side_bounds(bounds.shared())
                     .placement(placement)
                     .align(align)
-                    .offset(px(4.))
+                    .offset(offset)
             }
         }
     }
@@ -396,6 +417,7 @@ impl Render for Host {
             let measured = crate::popup::TriggerBounds::default();
             bounds.push(measured.clone());
             let selected_row = crate::popup::TriggerBounds::default();
+            let select = matches!(menu.presentation, Presentation::CoverSelect(_));
             let positioner = if let Some(row) = previous_row.take() {
                 Positioner::side(Bounds::default())
                     .tracked_side_bounds(row)
@@ -403,7 +425,7 @@ impl Render for Host {
                     .align(Align::Start)
                     .offset(px(4.))
             } else {
-                self.origin.positioner()
+                self.origin.positioner(px(if select { 8. } else { 4. }))
             };
             let surface = MenuSurface {
                 menu,
@@ -419,7 +441,7 @@ impl Render for Host {
             surfaces.push(
                 deferred(
                     positioner
-                        .margin(px(8.))
+                        .margin(px(if select { 12. } else { 8. }))
                         .occlude()
                         .on_position(move |position| measured.set(position.bounds))
                         .child(surface),
@@ -480,8 +502,11 @@ impl MenuSurface<'_> {
             selected_row,
         } = self;
         let colors = crate::theme::colors(cx);
-        let ink = menu.cover_ink.unwrap_or(colors.ink);
-        let cover = menu.cover_ink.is_some();
+        let (ink, cover, select) = match menu.presentation {
+            Presentation::Standard => (colors.ink, false, false),
+            Presentation::Cover(ink) => (ink, true, false),
+            Presentation::CoverSelect(ink) => (ink, true, true),
+        };
         let mut surface = div()
             .id(("menu-level", depth))
             .role(Role::Menu)
@@ -490,13 +515,15 @@ impl MenuSurface<'_> {
             .line_height(px(20.))
             .text_color(rgb(ink))
             .min_w(menu.min_width)
-            .max_w(window.viewport_size().width - px(16.))
+            .max_w(window.viewport_size().width - px(if select { 24. } else { 16. }))
             .p(px(4.))
             .rounded(px(8.))
-            .bg(if cover {
-                crate::theme::tokens::GLASS_BACKGROUND
-            } else {
-                rgb(colors.bright).into()
+            .bg(match menu.presentation {
+                Presentation::CoverSelect(_) => {
+                    crate::theme::tokens::cover_glass(window.scale_factor())
+                }
+                Presentation::Cover(_) => crate::theme::tokens::GLASS_BACKGROUND.into(),
+                Presentation::Standard => rgb(colors.bright).into(),
             })
             .when(cover, |s| {
                 s.border_1()
@@ -576,13 +603,40 @@ impl MenuSurface<'_> {
                     let hover = state.clone();
                     let click = state.clone();
                     let disabled = item.disabled;
+                    let highlighted = active == Some(index) && !disabled;
+                    let highlight = if select {
+                        let alpha = motion::transition(
+                            ElementId::from(("cover-select", index)),
+                            if highlighted { 0.1 } else { 0. },
+                            standard(200),
+                            window,
+                            cx,
+                        );
+                        tint(crate::theme::tokens::WHITE, alpha)
+                    } else {
+                        tint(
+                            ink,
+                            if !highlighted {
+                                0.
+                            } else if cover {
+                                0.15
+                            } else {
+                                0.12
+                            },
+                        )
+                    };
                     Button::new(("menu-item", index))
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
                         .focusable(false)
                         .disabled(disabled || !open)
                         .h(px(32.))
-                        .px(px(8.))
+                        .when(!select, |e| e.px(px(8.)))
+                        .when(select, |e| {
+                            e.pl(px(10.))
+                                .pr(px(28.))
+                                .text_color(tint(ink, if item.checked { 1. } else { 0.8 }))
+                        })
                         .rounded(px(6.))
                         .relative()
                         .flex()
@@ -591,14 +645,7 @@ impl MenuSurface<'_> {
                         .gap(px(8.))
                         .cursor_pointer()
                         .when(disabled, |e| e.opacity(0.4).cursor_default())
-                        .bg(tint(
-                            ink,
-                            if active == Some(index) && !disabled {
-                                if cover { 0.15 } else { 0.12 }
-                            } else {
-                                0.
-                            },
-                        ))
+                        .bg(highlight)
                         .on_hover(move |value, _, cx| {
                             if !*value || disabled {
                                 return;
@@ -625,6 +672,16 @@ impl MenuSurface<'_> {
                             )
                         })
                         .child(crate::typography::label(item.label.clone()))
+                        .when(item.checked && item.submenu.is_none(), |e| {
+                            e.when(!select, |e| e.child(div().flex_1())).child(
+                                svg()
+                                    .when(select, |s| s.absolute().top(px(9.)).right(px(8.)))
+                                    .path(crate::assets::Icon::Check.path())
+                                    .size(px(14.))
+                                    .text_color(rgb(ink))
+                                    .opacity(if select { 1. } else { 0.85 }),
+                            )
+                        })
                         .when(item.submenu.is_some(), |e| {
                             e.child(div().flex_1()).child(
                                 svg()
@@ -710,6 +767,84 @@ impl RenderOnce for MenuTrigger {
             }
             cx.stop_propagation();
         });
+        div().relative().child(trigger).child(bounds.measure())
+    }
+}
+
+pub fn dropdown_trigger<T>(
+    id: impl Into<ElementId>,
+    trigger: T,
+    anchor: Anchor,
+    builder: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static,
+) -> CustomMenuTrigger<T>
+where
+    T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
+{
+    CustomMenuTrigger {
+        id: id.into(),
+        trigger,
+        builder: Rc::new(builder),
+        anchor,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct CustomMenuTrigger<
+    T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
+> {
+    id: ElementId,
+    trigger: T,
+    builder: Builder,
+    anchor: Anchor,
+}
+
+impl<T: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static> RenderOnce
+    for CustomMenuTrigger<T>
+{
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let bounds = window
+            .use_keyed_state((self.id, "menu-bounds"), cx, |_, _| {
+                crate::popup::TriggerBounds::default()
+            })
+            .read(cx)
+            .clone();
+        let host = host(window, cx);
+        let clicked = bounds.clone();
+        let pressed = bounds.clone();
+        let press_host = host.clone();
+        let builder = self.builder;
+        let trigger = self
+            .trigger
+            .capture_any_mouse_down(move |event, window, cx| {
+                let state = press_host.read(cx);
+                if event.button == MouseButton::Left
+                    && state.open
+                    && matches!(&state.origin, Origin::Trigger { bounds, .. } if pressed.same_trigger(bounds))
+                {
+                    window.prevent_default();
+                }
+            })
+            .on_click(move |_, window, cx| {
+                if host.read(cx).open
+                    && matches!(&host.read(cx).origin, Origin::Trigger { bounds: current, .. } if clicked.same_trigger(current))
+                {
+                    host.update(cx, |s, cx| s.close(window, cx));
+                } else {
+                    let menu = builder(Menu::default(), window, cx);
+                    host.update(cx, |s, cx| {
+                        s.show(
+                            menu,
+                            Origin::Trigger {
+                                bounds: clicked.clone(),
+                                anchor: self.anchor,
+                            },
+                            window,
+                            cx,
+                        )
+                    });
+                }
+                cx.stop_propagation();
+            });
         div().relative().child(trigger).child(bounds.measure())
     }
 }

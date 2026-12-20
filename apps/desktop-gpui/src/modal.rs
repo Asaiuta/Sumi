@@ -186,20 +186,25 @@ impl Presentation {
                             .child(crate::typography::label(description))
                     })),
             )
+            .child(self.dismiss_button(busy, cx))
+    }
+    pub fn dismiss_button(&self, busy: bool, cx: &App) -> Div {
+        div()
+            .absolute()
+            .right(self.unit(12.))
+            .top(self.unit(12.))
             .child(
-                div().absolute().right(unit(12.)).top(unit(12.)).child(
-                    crate::theme::circle(
-                        "modal-dismiss",
-                        "account.close",
-                        Icon::Close,
-                        32.,
-                        colors.ink,
-                    )
-                    .glyph(16.)
-                    .scaled(self.scale)
-                    .disabled(busy)
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
-                ),
+                crate::theme::circle(
+                    "modal-dismiss",
+                    "account.close",
+                    Icon::Close,
+                    32.,
+                    crate::theme::colors(cx).ink,
+                )
+                .glyph(16.)
+                .scaled(self.scale)
+                .disabled(busy)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
             )
     }
     pub fn footer(&self) -> Div {

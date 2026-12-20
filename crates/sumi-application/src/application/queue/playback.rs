@@ -96,16 +96,25 @@ impl QueueService {
             result.projection_requires_reload,
         );
         let queued = queued?;
-        if result.entry_ids.is_empty()
-            && !source_refreshed
+        let current = result.entry_ids.is_empty()
             && state.player_shared.current_queue_entry_id() == Some(id)
-            && state.player_shared.track_identity().file_path.is_some()
-            && !state.player_shared.current_session_requires_reload()
-        {
+            && state.player_shared.track_identity().file_path.is_some();
+        if current && !source_refreshed {
             return super::super::playback::apply_transport(
                 state,
                 super::super::playback::Transport::Play,
             );
+        }
+        if current && state.player_shared.current_session_requires_reload() {
+            let position =
+                crate::application::playback::resume_position_for_recovery(&state.player_shared);
+            return load::load_queue_entry_at(
+                state,
+                queued,
+                crate::player::PlayerState::Playing,
+                position,
+            )
+            .map(|(snapshot, _)| snapshot);
         }
         load::load_queue_entry_for_playback(state, queued, true).map(|(snapshot, _)| snapshot)
     }
@@ -578,20 +587,27 @@ impl QueueService {
             &state.control,
             move || {
                 let entry = select(&prepare)?;
-                let refresh_online = entry.source.is_pending()
-                    || (entry.source.online().is_some()
-                        && prepare.player_shared.current_queue_entry_id() == Some(entry.entry_id)
-                        && prepare.player_shared.current_session_requires_reload());
+                let shared = &prepare.player_shared;
+                let retry = shared.current_queue_entry_id() == Some(entry.entry_id)
+                    && shared.current_session_requires_reload();
+                let position = if retry {
+                    crate::application::playback::resume_position_for_recovery(shared)
+                } else {
+                    0.0
+                };
+                let refresh_online =
+                    entry.source.is_pending() || (retry && entry.source.online().is_some());
                 let intent = prepare.playback.advance_intent();
                 let load_generation = prepare
                     .player_shared
                     .loading
                     .load_generation
                     .load(Ordering::Acquire);
-                Ok((entry, refresh_online, intent, load_generation))
+                Ok((entry, refresh_online, intent, load_generation, position))
             },
             move |receive| async move {
-                let (entry, refresh_online, intent, load_generation) = receive?.result().await?;
+                let (entry, refresh_online, intent, load_generation, position) =
+                    receive?.result().await?;
                 let entry = if refresh_online {
                     QueueService::new(AppServices::from_state(&owned))
                         .prepare_queue_entry(entry, intent)
@@ -636,7 +652,7 @@ impl QueueService {
                             &commit,
                             entry,
                             crate::player::PlayerState::Playing,
-                            0.0,
+                            position,
                             prepared_source,
                         )
                         .map(|(snapshot, _)| snapshot)

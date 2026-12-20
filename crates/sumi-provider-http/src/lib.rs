@@ -1,57 +1,72 @@
-use crate::application::AppError;
+//! Shared response limits and transport errors for native provider clients.
+//! Callers supply the configured client and own cancellation and retries.
+
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
+    #[error("Not found: {0}")]
+    NotFound(String),
+    #[error("Authentication required: {0}")]
+    Unauthorized(String),
+    #[error("Provider rate limited: {0}")]
+    RateLimited(String),
+    #[error("Provider failed: {0}")]
+    Upstream(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
 use reqwest::Response;
 use serde::de::DeserializeOwned;
 
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-pub(crate) async fn decode_json<T: DeserializeOwned>(
+pub async fn decode_json<T: DeserializeOwned>(
     mut response: Response,
     provider: &str,
-) -> Result<T, AppError> {
+) -> Result<T, ApiError> {
     let body = read_bounded_body(&mut response, provider).await?;
     serde_json::from_slice(&body)
-        .map_err(|error| AppError::Upstream(format!("Invalid {provider} response: {error}")))
+        .map_err(|error| ApiError::Upstream(format!("Invalid {provider} response: {error}")))
 }
 
-pub(crate) async fn decode_text(
-    mut response: Response,
-    provider: &str,
-) -> Result<String, AppError> {
+pub async fn decode_text(mut response: Response, provider: &str) -> Result<String, ApiError> {
     let body = read_bounded_body(&mut response, provider).await?;
     String::from_utf8(body)
-        .map_err(|error| AppError::Upstream(format!("Invalid {provider} text response: {error}")))
+        .map_err(|error| ApiError::Upstream(format!("Invalid {provider} text response: {error}")))
 }
 
-pub(crate) async fn decode_bytes(
-    mut response: Response,
-    provider: &str,
-) -> Result<Vec<u8>, AppError> {
+pub async fn decode_bytes(mut response: Response, provider: &str) -> Result<Vec<u8>, ApiError> {
     read_bounded_body(&mut response, provider).await
 }
 
-async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Vec<u8>, AppError> {
+async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Vec<u8>, ApiError> {
     if !response.status().is_success() {
         let status = response.status();
         let message = format!("{provider} returned HTTP {status}");
         return match status.as_u16() {
-            401 | 403 => Err(AppError::Unauthorized(message)),
-            429 => Err(AppError::RateLimited(message)),
-            _ => Err(AppError::Upstream(message)),
+            401 | 403 => Err(ApiError::Unauthorized(message)),
+            429 => Err(ApiError::RateLimited(message)),
+            _ => Err(ApiError::Upstream(message)),
         };
     }
     let expected = response.content_length().unwrap_or_default();
     if expected > MAX_RESPONSE_BYTES {
-        return Err(AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "{provider} response is too large"
         )));
     }
 
     let mut body = Vec::with_capacity(expected as usize);
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        AppError::Upstream(format!("Could not read {provider} response: {error}"))
+        ApiError::Upstream(format!("Could not read {provider} response: {error}"))
     })? {
         if body.len().saturating_add(chunk.len()) as u64 > MAX_RESPONSE_BYTES {
-            return Err(AppError::Upstream(format!(
+            return Err(ApiError::Upstream(format!(
                 "{provider} response is too large"
             )));
         }
@@ -62,8 +77,7 @@ async fn read_bounded_body(response: &mut Response, provider: &str) -> Result<Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_RESPONSE_BYTES, decode_json};
-    use crate::application::AppError;
+    use super::{ApiError, MAX_RESPONSE_BYTES, decode_json};
     use reqwest::Client;
     use std::{
         io::{Read, Write},
@@ -80,7 +94,7 @@ mod tests {
         let response = Client::new().get(endpoint).send().await.unwrap();
         assert!(matches!(
             decode_json::<serde_json::Value>(response, "fixture").await,
-            Err(AppError::Upstream(message)) if message.contains("too large")
+            Err(ApiError::Upstream(message)) if message.contains("too large")
         ));
         server.join().unwrap();
     }
@@ -91,7 +105,7 @@ mod tests {
         let response = Client::new().get(endpoint).send().await.unwrap();
         assert!(matches!(
             decode_json::<serde_json::Value>(response, "fixture").await,
-            Err(AppError::Upstream(message)) if message.contains("too large")
+            Err(ApiError::Upstream(message)) if message.contains("too large")
         ));
         server.join().unwrap();
     }
@@ -112,9 +126,9 @@ mod tests {
             server.join().unwrap();
 
             match expected {
-                "unauthorized" => assert!(matches!(result, Err(AppError::Unauthorized(_)))),
-                "rate-limited" => assert!(matches!(result, Err(AppError::RateLimited(_)))),
-                _ => assert!(matches!(result, Err(AppError::Upstream(_)))),
+                "unauthorized" => assert!(matches!(result, Err(ApiError::Unauthorized(_)))),
+                "rate-limited" => assert!(matches!(result, Err(ApiError::RateLimited(_)))),
+                _ => assert!(matches!(result, Err(ApiError::Upstream(_)))),
             }
         }
     }

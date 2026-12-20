@@ -1,10 +1,20 @@
+//! Kugou endpoints using caller-supplied HTTP clients.
+//! Account selection, persistence, and playback policy belong to the application.
+
+pub mod auth;
+pub mod catalog;
+pub mod comments;
+pub mod lyrics;
+pub mod stream;
+
+pub use sumi_provider_http::ApiError;
+
 use md5::{Digest, Md5};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(crate) mod auth;
-pub(crate) mod crypto;
-pub(crate) mod gateway;
+mod crypto;
+mod gateway;
 
 pub use crypto::KugouEdition;
 
@@ -34,15 +44,13 @@ fn md5_hex(value: &str) -> String {
     format!("{:x}", Md5::digest(value.as_bytes()))
 }
 
-pub(crate) fn validate_business_status(
-    payload: &Value,
-) -> Result<(), crate::application::AppError> {
+pub(crate) fn validate_business_status(payload: &Value) -> Result<(), ApiError> {
     let code = ["error_code", "errcode", "err_code"]
         .iter()
         .find_map(|field| payload.get(field).and_then(Value::as_i64))
         .unwrap_or_default();
     if code != 0 && code != 200 {
-        return Err(crate::application::AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "Kugou request returned error code {code}"
         )));
     }

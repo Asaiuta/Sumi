@@ -12,7 +12,7 @@ impl QueueView {
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let full = self.full;
         let ink = self.ink(cx);
-        let empty = self.snapshot.catalog.queue.is_empty();
+        let empty = self.entries.is_empty();
         div()
             .h(px(if full { 70. } else { 59.5 }))
             .flex_shrink_0()
@@ -48,10 +48,7 @@ impl QueueView {
                             } else {
                                 rgb(crate::theme::colors(cx).muted).into()
                             })
-                            .child(crate::tf!(
-                                "cloud.tracks",
-                                a0 = self.snapshot.catalog.queue.len()
-                            )),
+                            .child(crate::tf!("cloud.tracks", a0 = self.entries.len())),
                     ),
             )
             .child(
@@ -72,11 +69,9 @@ impl QueueView {
                         .hover_fill(if full { 0.22 } else { 0.08 })
                         .disabled(empty)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(index) =
-                                this.snapshot.catalog.queue.iter().position(|entry| {
-                                    super::entry_is_current(entry, &this.snapshot.playback)
-                                })
-                            {
+                            if let Some(index) = this.entries.iter().position(|entry| {
+                                super::entry_is_current(entry, this.current_entry_id)
+                            }) {
                                 this.scroll.scroll_to_item(
                                     index + usize::from(full),
                                     ScrollStrategy::Center,
@@ -124,7 +119,7 @@ impl QueueView {
     fn list(&mut self, dragging: bool, cx: &mut Context<Self>) -> Div {
         let full = self.full;
         let ink = self.ink(cx);
-        let empty = self.snapshot.catalog.queue.is_empty();
+        let empty = self.entries.is_empty();
         let drop_gap = self
             .drag
             .session
@@ -137,18 +132,15 @@ impl QueueView {
         let drop_left = if full { 14. } else { 12. };
         let drop_right = if full { 86. } else { 12. };
         let drop_color = crate::theme::colors(cx).accent;
-        if self.list_shape != (self.snapshot.catalog.queue.len(), full) || self.row_sizes.is_empty()
-        {
-            let mut sizes = vec![
-                size(px(0.), px(if full { 72. } else { 56. }));
-                self.snapshot.catalog.queue.len()
-            ];
+        if self.list_shape != (self.entries.len(), full) || self.row_sizes.is_empty() {
+            let mut sizes =
+                vec![size(px(0.), px(if full { 72. } else { 56. })); self.entries.len()];
             if full {
                 sizes.insert(0, size(px(0.), px(32.)));
                 sizes.push(size(px(0.), px(32.)));
             }
             self.row_sizes = Rc::new(sizes);
-            self.list_shape = (self.snapshot.catalog.queue.len(), full);
+            self.list_shape = (self.entries.len(), full);
         }
         div()
             .flex_1()
@@ -198,10 +190,7 @@ impl QueueView {
                                 move |this, range, window, cx| {
                                     range
                                         .map(|row| {
-                                            if full
-                                                && (row == 0
-                                                    || row == this.snapshot.catalog.queue.len() + 1)
-                                            {
+                                            if full && (row == 0 || row == this.entries.len() + 1) {
                                                 div().h(px(32.)).into_any_element()
                                             } else {
                                                 this.entry(row - usize::from(full), window, cx)
@@ -277,6 +266,9 @@ impl Render for QueueView {
             .transition(standard(if self.full { 600 } else { 200 }))
             .sample(window, cx);
         if !presence.should_render() {
+            if !self.open {
+                self.release_entries();
+            }
             return div().into_any_element();
         }
         let viewport = window.viewport_size();

@@ -82,6 +82,7 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 ### Player and lyrics
 
 - **Four full-screen layouts** — classic, full cover, full lyrics and Apple Music style, with blurred artwork backdrops, automatic immersive mode and a live spectrum.
+- Click the lyric format badge (such as TTML or NO-LRC) in any full-screen layout to change the online lyrics source preference shared with Settings.
 - Word-level highlighting, translations and per-line romanization, spring scrolling with tunable physics, timing offset, and credits filtering; a **local lyrics folder** can be added (TTML / LRC preferred).
 - **Standalone desktop lyrics, Dynamic Island and taskbar lyrics** — desktop lyrics float on top with one-click lock, two-line display, word-level highlighting, outline, translucent backdrop, and per-language fonts for Chinese, Japanese, Korean and English; Dynamic Island and taskbar lyric surfaces are also supported.
 
@@ -96,7 +97,7 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 
 - Light / dark / follow-system / artwork-derived themes, custom window wallpaper, a customizable sidebar, live Chinese/English switching, global hotkeys, HTTP / HTTPS / SOCKS5 proxy settings, selective local cache management, and v3 portable configuration backup and restore.
 - **Last.fm integration** — supports account authorization, Now Playing, scrobbling and love sync (real-account verification still requires configured API credentials).
-- Deep Windows integration: system media controls (SMTC), taskbar playback progress, thumbnail controls and cover preview.
+- Windows integration includes system media controls (SMTC), taskbar playback progress and thumbnail controls. The taskbar and Alt+Tab use the standard Windows preview of the player window instead of album artwork.
 - **Local AI playback control (MCP)** — off by default, with encrypted key storage and configuration for mainstream AI clients. Search the local library, read track details, replace the queue and play, append, or schedule a track next. Read-only resources expose playback status, the queue, lyrics, artwork, the library overview, and local playlists.
 - **VCP integration** — enable the Sumi music node under Settings → AI Integration → VCP to give VCPToolBox agents access to local search, queue context, and playback controls. Queue replacement requires its own grant. [Setup and commands](docs/vcp-integration-design.md)
 
@@ -132,7 +133,7 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 
 - **Library and player details** — row menus, multi-DPI scaling, keyboard focus and audio device switching are being aligned item by item.
 - **Live spectrum** — it already renders; performance baselines and visual calibration across scaling factors are in progress.
-- **QQ / Kugou sign-in & playback** — pure-Rust unofficial QR sign-in and manual credential import are now wired (Kugou supports Standard 1005 / Lite 3116 editions with device registration and token refresh; QQ uses pure-HTTPS `ptlogin` QR sign-in and authenticated `UrlGetVkey`, with per-provider DPAPI-protected credential storage), covering queue playback, preload, expired-URL refresh, quality preference, and download resolution. Live real-account verification and personal playlists / likes remain in progress.
+- **QQ / Kugou sign-in & playback** — separate Rust crates for [QQ Music](crates/sumi-qq-api/) and [Kugou](crates/sumi-kugou-api/) handle unofficial QR sign-in, manual credential import and refresh. Kugou supports Standard and Lite editions. Sumi protects credentials per platform with Windows DPAPI and supports queue playback, preload, expired URL refresh, quality selection and download resolution. Live account verification is pending. Personal playlists and likes are not yet supported.
 - QQ / Kugou lyrics passed live checks against public anonymous samples with the current release. QQ translations remain dependent on what the provider returns for each song.
 
 ### Roadmap (TODO)
@@ -147,6 +148,8 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 | Plugins | Native plugin host, permission model and third-party extensions |
 
 ## Get it and try it
+
+> **Before trying an RC1 build**, quit Sumi completely and back up the entire data folder (default on Windows: `%LOCALAPPDATA%\Sumi`, unless `SUMI_DATA_DIR` is set). On first launch, Sumi automatically upgrades databases from v6–v9 to v10. Preview.4 cannot open a v10 database. To roll back, restore the folder you backed up before upgrading. Portable settings backups do not include the database.
 
 Three options right now:
 

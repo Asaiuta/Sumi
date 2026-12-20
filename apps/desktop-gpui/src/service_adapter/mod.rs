@@ -30,9 +30,9 @@ pub enum Command {
     SetPlaying(bool),
     PreparedOnline {
         generation: u64,
-        paths: Vec<String>,
-        start: usize,
-        append: bool,
+        items: Vec<sumi_application::application::queue::QueueItem>,
+        account: Option<sumi_application::application::ncm::types::NcmAccountIdentity>,
+        action: sumi_application::application::queue::QueueAction,
     },
     Seek(f64),
     SeekRequest {

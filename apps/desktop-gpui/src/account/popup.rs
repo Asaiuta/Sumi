@@ -79,7 +79,7 @@ impl AccountView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let colors = crate::theme::colors(cx);
-        let rail = self.platform_rail("account-popup-rail", 1., window, cx);
+        let rail = self.platform_rail(super::view::PlatformRail::Popup, 1., window, cx);
         let body = self.animate_panel(self.popup_platform_body(window, cx), 1., window, cx);
 
         div()

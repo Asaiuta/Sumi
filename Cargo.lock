@@ -8168,16 +8168,13 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "sumi-application"
 version = "2.0.0"
 dependencies = [
- "aes",
  "arc-swap",
  "assert_no_alloc",
  "audio-engine-core",
  "base64 0.22.1",
- "cbc",
  "cpal",
  "crc32fast",
  "crossbeam",
- "crypto-bigint",
  "encoding_rs",
  "env_logger",
  "flate2",
@@ -8197,13 +8194,14 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
- "rsa",
  "rusqlite",
  "serde",
  "serde_json",
- "sha1",
  "sha2 0.10.9",
+ "sumi-kugou-api",
  "sumi-ncm-api",
+ "sumi-provider-http",
+ "sumi-qq-api",
  "symphonia",
  "thiserror 2.0.21",
  "time",
@@ -8275,6 +8273,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sumi-kugou-api"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "base64 0.22.1",
+ "cbc 0.1.2",
+ "crypto-bigint",
+ "hex",
+ "log",
+ "md-5 0.10.6",
+ "rand 0.8.8",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sumi-provider-http",
+ "tokio",
+]
+
+[[package]]
 name = "sumi-mcp"
 version = "0.1.0"
 dependencies = [
@@ -8321,6 +8339,32 @@ dependencies = [
  "tokio",
  "urlencoding",
  "x25519-dalek",
+]
+
+[[package]]
+name = "sumi-provider-http"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sumi-qq-api"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sumi-provider-http",
+ "tokio",
 ]
 
 [[package]]

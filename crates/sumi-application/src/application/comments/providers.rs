@@ -3,16 +3,13 @@ use super::{
 };
 use crate::{
     TrackId,
-    application::{
-        AppError,
-        providers::{http, kugou::gateway::GatewayRequest, metadata_match::MetadataMatch, qq},
-    },
+    application::{AppError, providers::metadata_match::MetadataMatch},
 };
-use reqwest::{Client, Method};
-use serde_json::{Value, json};
+use reqwest::Client;
+use serde_json::Value;
+use sumi_kugou_api::comments as kugou;
+use sumi_qq_api::comments as qq;
 
-const KUGOU_SEARCH_ENDPOINT: &str = "https://mobilecdn.kugou.com/api/v3/search/song";
-const KUGOU_COMMENT_ENDPOINT: &str = "https://gateway.kugou.com/mcomment/v1/cmtlist";
 #[derive(Clone, Debug)]
 struct ProviderTrack {
     id: String,
@@ -54,7 +51,7 @@ pub(super) async fn comments(
             let offset = usize::try_from(offset)
                 .map_err(|_| AppError::InvalidInput("Comment offset cannot be negative".into()))?;
             let page = offset / limit + 1;
-            read_kugou_comments(client, &provider_track.id, page, limit).await
+            read_kugou_comments_at(client, kugou::ENDPOINT, &provider_track.id, page, limit).await
         }
     }
 }
@@ -81,8 +78,9 @@ async fn find_qq_track(
         Some(artist) => format!("{title} {artist}"),
         None => title.to_owned(),
     };
-    let page = read_qq_search(client, &query).await?;
-    Ok(best_match(&page, title, artist))
+    let songs = qq::search_tracks(client, &query).await?;
+    let tracks: Vec<_> = songs.iter().filter_map(parse_qq_search_track).collect();
+    Ok(best_match(&tracks, title, artist))
 }
 
 async fn find_kugou_track(
@@ -98,7 +96,8 @@ async fn find_kugou_track(
         (None, _, Some(TrackId::Kugou(hash))) => hex::encode(hash),
         _ => return Ok(None),
     };
-    let tracks = read_kugou_search(client, &query).await?;
+    let songs = kugou::search_tracks(client, &query).await?;
+    let tracks: Vec<_> = songs.iter().filter_map(parse_kugou_search_track).collect();
     if let Some(TrackId::Kugou(hash)) = track_id {
         let expected_hash = hex::encode(hash);
         if let Some(track) = tracks.iter().find(|track| {
@@ -134,23 +133,6 @@ fn best_match(
     best
 }
 
-async fn read_qq_search(client: &Client, query: &str) -> Result<Vec<ProviderTrack>, AppError> {
-    let response = qq::search(
-        client,
-        qq::NATIVE_ENDPOINT,
-        query,
-        qq::SearchKind::Track,
-        1,
-        20,
-    )
-    .await?;
-    let songs = response
-        .pointer("/body/item_song")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("QQ search response is missing item_song".into()))?;
-    Ok(songs.iter().filter_map(parse_qq_search_track).collect())
-}
-
 async fn read_qq_comments(
     client: &Client,
     id: &str,
@@ -158,49 +140,12 @@ async fn read_qq_comments(
     page: usize,
     limit: usize,
 ) -> Result<CommentPage, AppError> {
-    let (method, params) = match kind {
-        CommentKind::Hot => (
-            "GetHotCommentList",
-            json!({"BizType": 1, "BizId": id, "LastCommentSeqNo": "", "PageSize": limit, "PageNum": page - 1, "PicEnable": 1, "HotType": 1, "WithAirborne": 0}),
-        ),
-        CommentKind::Latest => (
-            "GetNewCommentList",
-            json!({"BizType": 1, "BizId": id, "LastCommentSeqNo": "", "PageSize": limit, "PageNum": page - 1, "PicEnable": 1, "HashTagID": "", "SelfSeeEnable": 1, "AudioEnable": 1}),
-        ),
+    let kind = match kind {
+        CommentKind::Hot => qq::CommentKind::Hot,
+        CommentKind::Latest => qq::CommentKind::Latest,
     };
-    let response = qq::comments_request(client, qq::NATIVE_ENDPOINT, method, params).await?;
+    let response = qq::fetch(client, id, kind, page, limit).await?;
     parse_qq_page(&response)
-}
-
-async fn read_kugou_search(client: &Client, query: &str) -> Result<Vec<ProviderTrack>, AppError> {
-    let response = client
-        .get(KUGOU_SEARCH_ENDPOINT)
-        .query(&[
-            ("keyword", query),
-            ("page", "1"),
-            ("pagesize", "20"),
-            ("format", "json"),
-            ("showtype", "1"),
-        ])
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .map_err(|error| AppError::Upstream(format!("Kugou search failed: {error}")))?;
-    let payload = http::decode_json::<Value>(response, "Kugou search").await?;
-    let tracks = payload
-        .pointer("/data/info")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("Kugou search response is missing data.info".into()))?;
-    Ok(tracks.iter().filter_map(parse_kugou_search_track).collect())
-}
-
-async fn read_kugou_comments(
-    client: &Client,
-    id: &str,
-    page: usize,
-    limit: usize,
-) -> Result<CommentPage, AppError> {
-    read_kugou_comments_at(client, KUGOU_COMMENT_ENDPOINT, id, page, limit).await
 }
 
 async fn read_kugou_comments_at(
@@ -210,21 +155,7 @@ async fn read_kugou_comments_at(
     page: usize,
     limit: usize,
 ) -> Result<CommentPage, AppError> {
-    let mut request = GatewayRequest::new(Method::POST, endpoint)?;
-    request.query.extend([
-        ("extdata".to_owned(), "0".to_owned()),
-        ("mixsongid".to_owned(), id.to_owned()),
-        ("need_show_image".to_owned(), "1".to_owned()),
-        ("p".to_owned(), page.to_string()),
-        ("pagesize".to_owned(), limit.to_string()),
-        ("show_classify".to_owned(), "0".to_owned()),
-        ("show_hotword_list".to_owned(), "0".to_owned()),
-        (
-            "code".to_owned(),
-            "fc4be23b4e972707f36b8a828a93ba8a".to_owned(),
-        ),
-    ]);
-    let payload = request.send(client).await?;
+    let payload = kugou::fetch(client, endpoint, id, page, limit).await?;
     parse_kugou_page(&payload)
 }
 
@@ -288,23 +219,13 @@ fn parse_kugou_search_track(value: &Value) -> Option<ProviderTrack> {
 }
 
 fn parse_qq_page(payload: &Value) -> Result<CommentPage, AppError> {
-    let data = payload
-        .get("CommentList")
-        .ok_or_else(|| AppError::Upstream("QQ Music response is missing CommentList".into()))?;
-    let comments = data
-        .get("Comments")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("QQ Music response is missing comments".into()))?;
-    let items = comments
+    let page = qq::parse_page(payload)?;
+    let items = page
+        .comments
         .iter()
         .map(parse_qq_comment)
         .collect::<Result<Vec<_>, _>>()?;
-    let total = data
-        .get("Total")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| AppError::Upstream("QQ Music response is missing a valid total".into()))?;
-    let total = usize::try_from(total)
-        .map_err(|_| AppError::Upstream("QQ Music comment total is too large".into()))?;
+    let total = page.total()?;
     Ok(CommentPage { items, total })
 }
 
@@ -366,31 +287,13 @@ fn parse_qq_comment_reply(value: &Value) -> Result<CommentReply, AppError> {
 }
 
 fn parse_kugou_page(payload: &Value) -> Result<CommentPage, AppError> {
-    let error_code = payload
-        .get("error_code")
-        .or_else(|| payload.get("errcode"))
-        .or_else(|| payload.get("err_code"))
-        .and_then(Value::as_i64)
-        .ok_or_else(|| AppError::Upstream("Kugou response is missing a valid error code".into()))?;
-    if error_code != 0 && error_code != 200 {
-        return Err(AppError::Upstream(format!("Kugou error code {error_code}")));
-    }
-    let data = payload
-        .get("data")
-        .ok_or_else(|| AppError::Upstream("Kugou response is missing data".into()))?;
-    let comments = data
-        .get("list")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("Kugou response is missing comments".into()))?;
-    let items = comments
+    let page = kugou::parse_page(payload)?;
+    let items = page
+        .comments
         .iter()
         .map(parse_kugou_comment)
         .collect::<Result<Vec<_>, _>>()?;
-    let total = data.get("count").and_then(Value::as_u64).ok_or_else(|| {
-        AppError::Upstream("Kugou response is missing a valid comment count".into())
-    })?;
-    let total = usize::try_from(total)
-        .map_err(|_| AppError::Upstream("Kugou comment count is too large".into()))?;
+    let total = page.total()?;
     Ok(CommentPage { items, total })
 }
 

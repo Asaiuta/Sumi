@@ -19,6 +19,11 @@ pub const GLASS_BACKGROUND: Hsla = Hsla {
     l: 0.,
     a: 0.55,
 };
+/// SPlayer cover popovers use a 24 DIP blur and 160% saturation.
+pub fn cover_glass(scale: f32) -> gpui_kit::Background {
+    gpui_kit::Background::frosted(GLASS_BACKGROUND, 24. * scale, 1.6)
+}
+
 pub const GLASS_BORDER: Hsla = Hsla {
     h: 0.,
     s: 0.,

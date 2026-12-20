@@ -1,7 +1,10 @@
 //! Recent tracks keep provider identity even when a signed playback URL expires.
-use crate::service_adapter::{Client, state::Playback};
-use anyhow::Result;
+use crate::service_adapter::state::Playback;
 use serde::Deserialize;
+use sumi_application::application::{
+    catalog::{CatalogTrack, CollectionReference},
+    queue::{QueueItem, QueueSource},
+};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Track {
@@ -64,34 +67,52 @@ impl Track {
                 .flatten()
         })
     }
-}
-
-pub async fn resolve(
-    client: &Client,
-    tracks: &[Track],
-    generation: u64,
-) -> Result<Option<Vec<String>>> {
-    let mut paths = Vec::with_capacity(tracks.len());
-    for track in tracks {
-        if !client.online_preparation_current(generation) {
-            return Ok(None);
+    pub fn catalog_track(&self) -> Option<CatalogTrack> {
+        let mut track = CatalogTrack::unresolved(self.track_id?);
+        if let Some(title) = self.title.as_ref().filter(|title| !title.is_empty()) {
+            track.title = title.clone();
         }
-        if let Some(id) = track.track_id {
-            let Some(resolved) = crate::online_playback::resolve(client, &[id], generation).await?
-            else {
-                return Ok(None);
-            };
-            paths.extend(resolved);
-        } else {
-            paths.push(track.source_path.clone());
+        let reference = |name: &String| CollectionReference {
+            id: None,
+            name: name.clone(),
+        };
+        track.artists = self.artist.iter().map(reference).collect();
+        track.album = self.album.as_ref().map(reference);
+        track.duration_secs = self.duration_secs;
+        track.artwork_url = self.external_artwork_url.clone();
+        Some(track)
+    }
+
+    pub fn queue_item(&self) -> QueueItem {
+        match self.catalog_track() {
+            Some(track) => QueueItem::Online(Box::new(track.into_queue_track())),
+            None => QueueItem::Source(QueueSource {
+                path: self.source_path.clone(),
+                source_key: None,
+            }),
         }
     }
-    Ok(Some(paths))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_queue_uses_the_provider_identity_instead_of_the_expired_url() {
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "id": 1, "track_id": "qq:003ABCD1234567", "source_path": "https://example.invalid/expired",
+            "artist": "Singer", "album": "Album", "duration_secs": 60.0, "has_cover_art": false
+        })).unwrap();
+        let QueueItem::Online(online) = track.queue_item() else {
+            panic!("expected a provider track");
+        };
+        assert_eq!(Some(online.id), track.track_id);
+        assert_eq!(online.artist, "Singer");
+        assert_eq!(online.album, "Album");
+        assert_eq!(online.duration_secs, 60.0);
+        assert!(!online.title.contains("expired"));
+    }
+
     #[test]
     fn provider_identity_survives_url_rotation_and_filter_uses_all_terms() {
         let track: Track = serde_json::from_value(serde_json::json!({

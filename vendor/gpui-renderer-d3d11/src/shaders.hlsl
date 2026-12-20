@@ -548,10 +548,35 @@ QuadFragmentInput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_
     output.position = device_position;
     output.position.z = quad_depth(quad_id);
     output.border_color = border_color;
-    bool simple = !is_shaped(quad) && quad.background.tag == 0u;
+    bool simple = !is_shaped(quad) && quad.background.tag == 0u
+        && quad.background.gradient_angle_or_pattern_height == 0.0;
     output.quad_id = quad_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u);
     output.background = prepare_background(quad.background);
     return output;
+}
+
+// Solid backgrounds reserve the unused gradient fields for backdrop filters.
+float4 frosted_fill(Quad quad, float2 position, float4 tint) {
+    float sigma = quad.background.gradient_angle_or_pattern_height;
+    float2 origin = max(0.0, floor(quad.bounds.origin - ceil(3.0 * sigma)));
+    float2 extent;
+    t_sprite.GetDimensions(extent.x, extent.y);
+    float level = max(0.0, log2(sigma * 0.65));
+    float3 blurred = 0.0;
+    float total = 0.0;
+    [unroll] for (int y = -2; y <= 2; ++y) {
+        [unroll] for (int x = -2; x <= 2; ++x) {
+            float weight = exp(-0.5 * float(x * x + y * y));
+            float2 uv = (position - origin + float2(x, y) * sigma) / extent;
+            blurred += weight * t_sprite.SampleLevel(s_sprite, uv, level).rgb;
+            total += weight;
+        }
+    }
+    blurred /= total;
+    float luma = dot(blurred, float3(0.2126, 0.7152, 0.0722));
+    float3 adjusted = saturate(lerp(luma.xxx, blurred, quad.background.colors[0].percentage));
+    float alpha = quad.background.colors[1].percentage;
+    return float4(lerp(adjusted, tint.rgb, alpha), saturate(tint.a / max(alpha, 0.0001)));
 }
 
 float4 quad_fragment(QuadFragmentInput input): SV_Target {
@@ -562,6 +587,9 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
     Quad quad = quads[input.quad_id];
     float4 background =
         background_color(input.background, quad.background, quad.bounds, input.position.xy);
+    [branch] if (quad.background.tag == 0u && quad.background.gradient_angle_or_pattern_height > 0.0) {
+        background = frosted_fill(quad, input.position.xy, background);
+    }
     bool unrounded = !has_rounded_corners(quad.corner_radii);
 
     float2 size = quad.bounds.size;

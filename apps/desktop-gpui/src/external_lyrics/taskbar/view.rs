@@ -282,7 +282,8 @@ impl TaskbarLyric {
             let image = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::image_decode::decode(&bytes, edge).map(crate::image_decode::render_image)
+                    crate::image_decode::playback_thumbnail(&bytes, edge)
+                        .map(crate::image_decode::render_image)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

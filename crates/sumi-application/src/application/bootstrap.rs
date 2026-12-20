@@ -235,7 +235,6 @@ pub(crate) fn create_state(
             sleep_timer: Default::default(),
             queue_preparation: Mutex::new(None),
             queue_source_refresh_attempt: Mutex::new(None),
-            queue_load_autoplay: std::sync::atomic::AtomicBool::new(false),
             jobs: Jobs::new(tokio::runtime::Handle::current(), 8),
             intent: Default::default(),
             active_session_id: Mutex::new(None),

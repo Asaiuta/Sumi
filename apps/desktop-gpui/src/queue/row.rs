@@ -7,7 +7,7 @@ impl QueueView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let entry = self.snapshot.catalog.queue.get(index)?;
+        let entry = self.entries.get(index)?;
         let id = entry.entry_id;
         let element_key = crate::local_track::element_key(id);
         let label = super::entry_label(entry);
@@ -18,7 +18,7 @@ impl QueueView {
         };
         let next_client = self.client.clone();
         let menu_client = next_client.clone();
-        let active = super::entry_is_current(entry, &self.snapshot.playback);
+        let active = super::entry_is_current(entry, self.current_entry_id);
         let colors = crate::theme::colors(cx);
         let ink = if self.full {
             self.ink

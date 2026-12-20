@@ -640,6 +640,16 @@ impl PlayerState {
     }
 }
 
+enum SourceRecovery {
+    Idle,
+    Opening(f64),
+    Failed {
+        generation: u64,
+        state: PlayerState,
+        position: f64,
+    },
+}
+
 /// Atomic wrapper for PlayerState (P0 fix: replaces RwLock<PlayerState>)
 ///
 /// Using AtomicU8 ensures that the audio callback can always update state
@@ -781,6 +791,54 @@ impl SharedState {
     /// Control-side readback from the same publisher used by the DSP.
     pub(crate) fn volume(&self) -> f64 {
         self.volume_params.read().volume
+    }
+
+    pub(in crate::player) fn begin_source_open(&self, position: f64) {
+        *self.loading.source_recovery.lock() = SourceRecovery::Opening(position);
+    }
+
+    pub(in crate::player) fn clear_source_recovery(&self) {
+        *self.loading.source_recovery.lock() = SourceRecovery::Idle;
+    }
+
+    /// Called by the audio owner under load_publication, never by the callback.
+    pub(crate) fn record_source_failure(&self, generation: u64) -> PlayerState {
+        let mut recovery = self.loading.source_recovery.lock();
+        let state = PlayerState::from_u8(
+            self.state
+                .inner
+                .swap(PlayerState::Stopped as u8, Ordering::AcqRel),
+        );
+        let position = match *recovery {
+            SourceRecovery::Opening(start) => start,
+            SourceRecovery::Failed { .. } => return state,
+            SourceRecovery::Idle => {
+                let frame = self
+                    .playback_clock
+                    .pending_position()
+                    .unwrap_or_else(|| self.position_frames());
+                frame as f64 / self.sample_rate.load(Ordering::Acquire).max(1) as f64
+            }
+        };
+        *recovery = SourceRecovery::Failed {
+            generation,
+            state,
+            position,
+        };
+        state
+    }
+
+    pub(crate) fn failed_source(&self) -> Option<(PlayerState, f64)> {
+        match *self.loading.source_recovery.lock() {
+            SourceRecovery::Failed {
+                generation,
+                state,
+                position,
+            } if generation == self.loading.load_generation.load(Ordering::Acquire) => {
+                Some((state, position))
+            }
+            _ => None,
+        }
     }
 
     /// Returns true when a track is loaded on the player but its streaming

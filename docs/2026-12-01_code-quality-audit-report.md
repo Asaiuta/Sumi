@@ -328,7 +328,7 @@ T8–T12 已在追加实施中完成，见下节。全库依赖必要性和 UI �
 | --- | --- | --- |
 | T13 · 网易云歌曲事实多份解释 | browse、summary、detail 各自解释艺人、专辑、封面、时长与音质；空 hr/sq 对象在不同入口产生不同档位。 | [ncm/song.rs](../crates/sumi-application/src/application/ncm/song.rs) 统一别名、有效字段和质量证据；三个入口保留各自投影要求，详情允许缺 ID/title，集合独立解析。 |
 | T14 · 酷狗质量规则散落 | 搜索、歌单、资源详情分别验证 hash、汇集播放候选并推导展示质量。 | [kugou_variants.rs](../crates/sumi-application/src/application/catalog/kugou_variants.rs) 统一规则；wire adapter 只提取每档质量/hash/size。有效 hash 可作播放候选，展示档位另需正文件大小。 |
-| T15 · 请求协议依附搜索/详情服务 | 多套 defaults、标准头、编码、发送和包装解析；播放反向依赖搜索服务。 | [gateway.rs](../crates/sumi-application/src/application/providers/kugou/gateway.rs) 统一请求身份/时间、标准头、正文签名与有界响应解析；搜索、集合、播放、评论只传端点业务参数并解释结果。旧 helper 删除。 |
+| T15 · 请求协议依附搜索/详情服务 | 多套 defaults、标准头、编码、发送和包装解析；播放反向依赖搜索服务。 | [gateway.rs](../crates/sumi-kugou-api/src/gateway.rs) 统一请求身份/时间、标准头、正文签名与有界响应解析；搜索、集合、播放、评论只传端点业务参数并解释结果。旧 helper 删除。 |
 | T16 · 桌面同一曲目投影复制两份 | 搜索与详情分别维护 `catalog_track_entry` 和 NCM 关系 ID 提取。 | [重构前 track_projection.rs](../.tmp/code-taste-fifth-20261201/baseline/apps/desktop-gpui/src/track_projection.rs) 拥有唯一纯投影，两个入口直接使用。 |
 | T17 · 分页协议散在视图中 | Detail、load_more、apply_page 必须共同记住 missing/offset/more/query/continuation 的合法组合。 | [online/data.rs](../apps/desktop-gpui/src/online/data.rs) 的 Pager 表达未加载、完成、有效下一请求；`next_request`/`accept_page` 拥有协议转换，视图保留异步生命周期、代际屏障、选择和渲染。 |
 | T18 · 统计对象兼任删除与播放器锁协议 | scan 用开关混合统计/清理，遍历直接知道播放器锁和路径槽位。 | [cache.rs](../crates/sumi-application/src/application/cache.rs) 的服务拥有暂停/清理，DTO 只作快照，测量只读；播放器 `with_unused_source` 在既有锁序下保护当前/预载来源。诊断服务与旧 cache_usage 模块不再持有清理入口。 |
@@ -413,7 +413,7 @@ T8–T12 已在追加实施中完成，见下节。全库依赖必要性和 UI �
 | 项 | 已实现的职责边界 |
 | --- | --- |
 | T20 | `QueueEntrySource` 表达待解析在线身份或明确路径/访问方式；SQL 解码独自解释空路径、来源字符串与 JSON。`MissingWebDav` 保留失效来源而禁止凭据回退；共享 `track_metadata` 数据类型不依赖应用层。播放、预载、歌词、快照、桌面和 HTTP 直接消费新模型。 |
-| T21 | `providers/qq.rs` 拥有 Lite 请求/搜索、原生评论身份、签名字节和业务响应包装。删除三处重复构造、search-id 与 signed 开关；保留 req_0、Web vkey 和 GET/JSONP 的真实区别。 |
+| T21 | [sumi-qq-api](../crates/sumi-qq-api/src/lib.rs) 拥有 Lite 请求/搜索、原生评论身份、签名字节和业务响应包装。删除三处重复构造、search-id 与 signed 开关；保留 req_0、Web vkey 和 GET/JSONP 的真实区别。 |
 | T22 | `QueueService::queue_tracks` 接受平台无关 `QueueTrack`，拥有准入、意图、持久化和发布。仅 NCM 分支捕获 `QueueSession`。懒准备复用调用者监督任务，不重复占用 playback.jobs；关闭和同一期限约束准入/解析，停止等待时取消 catalog 请求。旧 NCM queue 模块删除。 |
 | T23 | `RecognitionService` 与独立、容量为 4 的任务组拥有采集、指纹、Shazam 识别和关闭；NCM 只提供可选映射。通用有界 HTTP 解码迁至 providers；UI 直接迁移服务入口。 |
 | T24 | `UploadState::Failed { message, retryable }` 将关联信息放入状态；账号失效、领取、排队取消、重试、阶段推进和完成有明确操作。桌面保留展示与主按钮选择。 |

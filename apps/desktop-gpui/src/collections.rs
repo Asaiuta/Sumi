@@ -51,20 +51,16 @@ impl EventEmitter<Navigate> for CollectionsView {}
 impl CollectionsView {
     pub fn new(client: Arc<Client>, cx: &mut Context<Self>) -> Self {
         let updates = client.updates.subscribe(crate::updates::CATALOG);
-        let (collections, status) = {
-            let catalog = client.state.snapshot().catalog.clone();
-            (catalog.collections.clone(), catalog.status.clone())
-        };
         let updates_task = crate::updates::observe(updates, cx, |this, cx| {
             if this.active {
                 this.refresh(cx);
             }
         });
-        let mut this = Self {
+        Self {
             active: false,
             client,
-            collections,
-            status,
+            collections: Default::default(),
+            status: Default::default(),
             route: Route::Artists,
             sort: Sort::Default,
             indices: Vec::new(),
@@ -74,13 +70,15 @@ impl CollectionsView {
             width: px(0.),
             shared_anchors: crate::shared_cover::AnchorSet::default(),
             _updates: updates_task,
-        };
-        this.reindex(cx);
-        this
+        }
     }
     pub fn activate(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active && !active {
             self.shared_anchors.advance_frame();
+            self.requests.invalidate();
+            self.collections = Default::default();
+            self.indices = Vec::new();
+            self.status = Default::default();
         }
         self.active = active;
         if active {
@@ -132,6 +130,9 @@ impl CollectionsView {
         self.shared_anchors.shared_anchor(key)
     }
     fn reindex(&mut self, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
         self.indices.clear();
         self.requests
             .replace((self.collections.clone(), self.route.clone(), self.sort));

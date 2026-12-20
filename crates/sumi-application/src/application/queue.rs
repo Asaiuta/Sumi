@@ -24,6 +24,19 @@ pub struct QueueSource {
     pub source_key: Option<String>,
 }
 
+/// A provider occurrence never carries an expiring playback URL.
+#[derive(Clone, Debug)]
+pub enum QueueItem {
+    Source(QueueSource),
+    Online(Box<QueueTrack>),
+}
+
+impl QueueItem {
+    pub fn needs_ncm(&self) -> bool {
+        matches!(self, Self::Online(track) if track.id.ncm().is_some())
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct AdjacentEntries {
     pub previous_entry_id: Option<i64>,
@@ -88,26 +101,18 @@ pub(super) fn queue_order_changed_for_entries(
     entry_ids: &[i64],
     projection_requires_reload: bool,
 ) {
-    if projection_requires_reload {
+    if projection_requires_reload || entry_ids.len() > super::changes::MAX_QUEUE_DELTA_ROWS {
         queue_order::queue_order_changed(state);
         return;
     }
     if entry_ids.is_empty() {
         return;
     }
-    let entries = entry_ids
-        .iter()
-        .map(|entry_id| {
-            state
-                .app_db
-                .queue_entry_by_id("active", *entry_id)?
-                .ok_or_else(|| AppError::NotFound(format!("Queue entry {entry_id} not found")))
-        })
-        .collect::<Result<Vec<_>, _>>();
-    match entries {
-        Ok(entries) => {
+    match state.app_db.queue_entries_by_ids("active", entry_ids) {
+        Ok(entries) if entries.len() == entry_ids.len() => {
             queue_order::queue_order_changed_with_projection(state, Some((base_revision, entries)));
         }
+        Ok(_) => queue_order::queue_order_changed(state),
         Err(error) => {
             log::warn!("Failed to prepare incremental queue projection: {error}");
             queue_order::queue_order_changed(state);

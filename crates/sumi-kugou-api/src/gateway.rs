@@ -1,5 +1,5 @@
 use super::{ANDROID_APP_ID, ANDROID_CLIENT_VERSION, android_signature, validate_business_status};
-use crate::application::{AppError, providers::http};
+use crate::ApiError;
 use reqwest::{Client, Method};
 use serde_json::Value;
 use std::{
@@ -7,6 +7,7 @@ use std::{
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
+use sumi_provider_http as http;
 
 pub(crate) const ENDPOINT: &str = "https://gateway.kugou.com";
 
@@ -25,12 +26,12 @@ pub(crate) struct GatewayRequest {
 }
 
 impl GatewayRequest {
-    pub fn new(method: Method, endpoint: impl Into<String>) -> Result<Self, AppError> {
+    pub fn new(method: Method, endpoint: impl Into<String>) -> Result<Self, ApiError> {
         static CLIENT_ID: OnceLock<String> = OnceLock::new();
         let client_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|error| {
-                AppError::Failed(format!("System clock is before Unix epoch: {error}"))
+                ApiError::Failed(format!("System clock is before Unix epoch: {error}"))
             })?
             .as_secs();
         Ok(Self {
@@ -53,14 +54,14 @@ impl GatewayRequest {
         self.client_time
     }
 
-    pub async fn send(self, client: &Client) -> Result<Value, AppError> {
+    pub async fn send(self, client: &Client) -> Result<Value, ApiError> {
         let body = self
             .body
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|error| {
-                AppError::Failed(format!("Could not encode Kugou request: {error}"))
+                ApiError::Failed(format!("Could not encode Kugou request: {error}"))
             })?;
         let mut params = self.query;
         params.extend([
@@ -96,7 +97,7 @@ impl GatewayRequest {
                 .body(body);
         }
         let response = request.send().await.map_err(|error| {
-            AppError::Upstream(format!(
+            ApiError::Upstream(format!(
                 "Kugou request to {} failed: {error}",
                 self.endpoint
             ))
@@ -108,7 +109,7 @@ impl GatewayRequest {
     }
 }
 
-fn decode_envelope(text: &str) -> Result<Value, AppError> {
+fn decode_envelope(text: &str) -> Result<Value, ApiError> {
     let text = text.trim();
     let text = text
         .strip_prefix("<!--KG_TAG_RES_START-->")
@@ -119,14 +120,14 @@ fn decode_envelope(text: &str) -> Result<Value, AppError> {
         .unwrap_or(text)
         .trim();
     serde_json::from_str(text)
-        .map_err(|error| AppError::Upstream(format!("Invalid Kugou response: {error}")))
+        .map_err(|error| ApiError::Upstream(format!("Invalid Kugou response: {error}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::test_support::serve_http_once;
     use serde_json::json;
+    use sumi_provider_http::test_support::serve_http_once;
 
     #[tokio::test]
     async fn absent_null_and_json_bodies_sign_the_bytes_actually_sent() {

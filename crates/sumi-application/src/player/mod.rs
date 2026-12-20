@@ -484,6 +484,7 @@ impl AudioPlayer {
 
             self.current_load_cancel = Some(setup_cancel.clone());
             let generation = shared.next_load_generation();
+            shared.begin_source_open(start_position);
             self.begin_loading_track(identity_path, autoplay);
             generation
         };
@@ -612,6 +613,7 @@ impl AudioPlayer {
 
     /// Caller holds `load_publication`.
     fn retire_current_load(&mut self) {
+        self.shared_state.clear_source_recovery();
         let was_loading = self
             .shared_state
             .loading

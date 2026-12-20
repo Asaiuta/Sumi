@@ -75,6 +75,8 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod a11y;
+mod glyph_shadow;
+mod glyph_atlas;
 mod native_view;
 mod prompts;
 
@@ -1736,12 +1738,14 @@ struct CachedGlyph {
 /// changes or when [`PlatformAtlas::take_glyphs_invalidated`] reports that the
 /// atlas was cleared or glyph tiles were removed.
 struct WindowGlyphCache {
+    atlas: glyph_atlas::GlyphAtlasCache,
     entries: FxHashMap<RenderGlyphParams, CachedGlyph>,
 }
 
 impl WindowGlyphCache {
     fn new() -> Self {
         Self {
+            atlas: Default::default(),
             entries: FxHashMap::default(),
         }
     }
@@ -1771,6 +1775,7 @@ impl WindowGlyphCache {
                     Ok(Some((size, Cow::Owned(bytes))))
                 })?
                 .context("missing atlas tile for glyph")?;
+            self.atlas.record(params.clone().into(), tile, sprite_atlas.as_ref());
             Some(tile)
         };
 
@@ -1821,6 +1826,8 @@ pub struct Window {
     pub(crate) element_opacity: f32,
     /// Packed blend mode and blur radius applied to monochrome glyph sprites.
     glyph_effects: u32,
+    glyph_shadow: Option<glyph_shadow::GlyphShadow>,
+    alpha_mask: Option<crate::scene::AlphaMask>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -3040,6 +3047,8 @@ impl Window {
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             glyph_effects: 0,
+            glyph_shadow: None,
+            alpha_mask: None,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -4538,15 +4547,17 @@ impl Window {
             if self.scale_factor != self.last_atlas_scale_factor && self.refreshing {
                 let scale_factor = self.scale_factor;
                 self.sprite_atlas.remove_where(&mut |key| match key {
-                    AtlasKey::Glyph(params) => params.scale_factor != scale_factor,
+                    AtlasKey::Glyph(params) | AtlasKey::GlyphShadow(params, _) => params.scale_factor != scale_factor,
                     AtlasKey::Svg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
                 self.sprite_atlas.take_glyphs_invalidated();
                 self.glyph_cache.clear();
+                self.glyph_cache.atlas.retain_scale(scale_factor);
                 self.last_atlas_scale_factor = scale_factor;
             } else if self.sprite_atlas.take_glyphs_invalidated() {
                 self.glyph_cache.clear();
+                self.glyph_cache.atlas = Default::default();
             }
             self.draw_roots(cx);
             #[cfg(feature = "profiler")]
@@ -4603,6 +4614,10 @@ impl Window {
         self.scene_animation_interval
             .set(self.rendered_frame.scene.animation_frame_interval());
         self.next_frame.clear();
+        if self.glyph_cache.atlas.finish_frame(self.sprite_atlas.as_ref(), &self.rendered_frame.scene) {
+            self.sprite_atlas.take_glyphs_invalidated();
+            self.glyph_cache.clear();
+        }
         self.image_atlas_cache.finish_frame(
             self.sprite_atlas.as_ref(),
             &self.rendered_frame.painted_images,
@@ -5483,8 +5498,29 @@ impl Window {
         result
     }
 
+    /// Mask text, emoji, and quads with a piecewise-linear opacity gradient in
+    /// the current paint space. Stops are ordered (fraction, opacity) pairs.
+    pub fn with_linear_alpha_mask<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        axis: crate::Axis,
+        stops: &[(f32, f32)],
+        paint: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let bounds = self.paint_transform().map_bounds(bounds.scale(self.scale_factor()));
+        let mask = crate::scene::AlphaMask::new(bounds, axis, stops);
+        let previous = self.alpha_mask.replace(mask);
+        let result = paint(self);
+        self.alpha_mask = previous;
+        result
+    }
+
     pub(crate) fn insert_primitive(&mut self, primitive: impl Into<crate::Primitive>) {
         let transform = self.paint_transform();
+        if let Some(mask) = &self.alpha_mask {
+            mask.insert(&mut self.next_frame.scene, primitive.into(), transform);
+            return;
+        }
         self.next_frame
             .scene
             .insert_transformed_primitive(primitive.into(), transform);
@@ -6013,7 +6049,8 @@ impl Window {
 
         let is_rectangle =
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
-        if has_background && is_rectangle {
+        // Backdrop filters need one source snapshot for the entire shape.
+        if has_background && (is_rectangle || quad.background.backdrop_sigma() > 0.) {
             self.insert_primitive(quad);
             return;
         }
@@ -6205,6 +6242,9 @@ impl Window {
             dilation,
         };
 
+        if let Some(shadow) = self.glyph_shadow {
+            return self.paint_shadow_glyph(params, integer_origin, shadow, color.a);
+        }
         let (raster_bounds, tile) =
             self.glyph_cache
                 .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
@@ -6292,6 +6332,9 @@ impl Window {
             dilation: 0,
         };
 
+        if let Some(shadow) = self.glyph_shadow {
+            return self.paint_shadow_glyph(params, integer_origin, shadow, 1.);
+        }
         let (raster_bounds, tile) =
             self.glyph_cache
                 .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;

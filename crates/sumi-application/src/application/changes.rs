@@ -1,7 +1,7 @@
 //! Coalesced domain revisions. Register before reading the initial revision so
 //! a racing publication is visible either initially or through `changed`.
 use super::messages::Event;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use tokio::sync::watch;
 
@@ -49,17 +49,54 @@ pub struct QueueProjectionDelta {
     pub entries: Vec<crate::app_database::QueueEntryRecord>,
 }
 
-#[derive(Clone, Debug)]
-struct PendingQueueProjectionDelta {
-    from_revision: u64,
-    revision: u64,
-    entries: HashMap<i64, crate::app_database::QueueEntryRecord>,
+const MAX_QUEUE_REVISIONS: usize = 64;
+pub(super) const MAX_QUEUE_DELTA_ROWS: usize = 4096;
+
+#[derive(Default)]
+struct QueueHistory {
+    revisions: VecDeque<QueueProjectionDelta>,
+    rows: usize,
+}
+
+impl QueueHistory {
+    fn push(&mut self, delta: QueueProjectionDelta) {
+        self.rows += delta.entries.len();
+        self.revisions.push_back(delta);
+        while self.rows > MAX_QUEUE_DELTA_ROWS || self.revisions.len() > MAX_QUEUE_REVISIONS {
+            self.rows -= self.revisions.pop_front().unwrap().entries.len();
+        }
+    }
+
+    fn merge(&self, from_revision: u64, revision: u64) -> Option<QueueProjectionDelta> {
+        // Other domains share the sequence counter. Follow actual queue links.
+        let mut cursor = from_revision;
+        let mut rows = HashMap::new();
+        for delta in self
+            .revisions
+            .iter()
+            .skip_while(|delta| delta.from_revision != from_revision)
+        {
+            if delta.from_revision != cursor || delta.revision > revision {
+                return None;
+            }
+            rows.extend(delta.entries.iter().map(|entry| (entry.entry_id, entry)));
+            cursor = delta.revision;
+            if cursor == revision {
+                return Some(QueueProjectionDelta {
+                    from_revision,
+                    revision,
+                    entries: rows.into_values().cloned().collect(),
+                });
+            }
+        }
+        None
+    }
 }
 
 pub(crate) struct Changes {
     events: tokio::sync::broadcast::Sender<Event>,
     revisions: watch::Sender<Revisions>,
-    queue_delta: parking_lot::Mutex<Option<PendingQueueProjectionDelta>>,
+    queue_delta: parking_lot::Mutex<QueueHistory>,
 }
 
 impl Default for Changes {
@@ -67,7 +104,7 @@ impl Default for Changes {
         Self {
             events: super::messages::channel(),
             revisions: watch::channel(Revisions::default()).0,
-            queue_delta: parking_lot::Mutex::new(None),
+            queue_delta: Default::default(),
         }
     }
 }
@@ -157,32 +194,18 @@ impl Changes {
             }
             if queue_changed {
                 queue_revision = revisions.queue;
-                let delta = queue_delta
-                    .filter(|(from_revision, _)| *from_revision == previous_queue_revision);
-                delta_accepted = delta.is_some();
-                let mut pending = self.queue_delta.lock();
-                match delta {
-                    Some((from_revision, entries)) => {
-                        if let Some(current) = pending
-                            .as_mut()
-                            .filter(|current| current.revision == from_revision)
-                        {
-                            current.revision = queue_revision;
-                            current
-                                .entries
-                                .extend(entries.into_iter().map(|entry| (entry.entry_id, entry)));
-                        } else {
-                            *pending = Some(PendingQueueProjectionDelta {
-                                from_revision,
-                                revision: queue_revision,
-                                entries: entries
-                                    .into_iter()
-                                    .map(|entry| (entry.entry_id, entry))
-                                    .collect(),
-                            });
-                        }
-                    }
-                    None => *pending = None,
+                let mut history = self.queue_delta.lock();
+                if let Some((from_revision, entries)) = queue_delta.filter(|(from, entries)| {
+                    *from == previous_queue_revision && entries.len() <= MAX_QUEUE_DELTA_ROWS
+                }) {
+                    history.push(QueueProjectionDelta {
+                        from_revision,
+                        revision: queue_revision,
+                        entries,
+                    });
+                    delta_accepted = true;
+                } else {
+                    *history = QueueHistory::default();
                 }
             }
         });
@@ -194,15 +217,7 @@ impl Changes {
     }
 
     pub fn queue_delta(&self, from_revision: u64, revision: u64) -> Option<QueueProjectionDelta> {
-        self.queue_delta
-            .lock()
-            .as_ref()
-            .filter(|delta| delta.from_revision == from_revision && delta.revision == revision)
-            .map(|delta| QueueProjectionDelta {
-                from_revision: delta.from_revision,
-                revision: delta.revision,
-                entries: delta.entries.values().cloned().collect(),
-            })
+        self.queue_delta.lock().merge(from_revision, revision)
     }
 
     pub fn subscribe(&self) -> Subscription {
@@ -257,6 +272,31 @@ mod tests {
             has_cover_art: false,
             external_artwork_url: None,
         }
+    }
+
+    #[test]
+    fn sequential_and_lagging_queue_readers_share_bounded_history() {
+        let changes = Changes::default();
+        for from in 0..100 {
+            assert!(changes.publish_queue_delta(from, vec![queue_entry(from as i64, "item")]));
+            let delta = changes.queue_delta(from, from + 1).unwrap();
+            assert_eq!(delta.entries.len(), 1);
+            assert_eq!(delta.entries[0].entry_id, from as i64);
+        }
+        assert!(changes.queue_delta(35, 100).is_none());
+        assert_eq!(changes.queue_delta(36, 100).unwrap().entries.len(), 64);
+        assert_eq!(changes.queue_delta(52, 70).unwrap().entries.len(), 18);
+        changes.publish(&[Domain::Queue]);
+        assert!(changes.queue_delta(99, 101).is_none());
+        assert!(!changes.publish_queue_delta(100, vec![]));
+        assert!(changes.publish_queue_delta(102, vec![queue_entry(1, "a"); MAX_QUEUE_DELTA_ROWS]));
+        assert!(changes.publish_queue_delta(103, vec![queue_entry(2, "b")]));
+        assert!(changes.queue_delta(102, 104).is_none());
+        assert!(changes.queue_delta(103, 104).is_some());
+        assert!(
+            !changes.publish_queue_delta(104, vec![queue_entry(1, "a"); MAX_QUEUE_DELTA_ROWS + 1])
+        );
+        assert!(changes.queue_delta(104, 105).is_none());
     }
 
     #[test]

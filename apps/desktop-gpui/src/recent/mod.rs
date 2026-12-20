@@ -265,7 +265,7 @@ impl RecentView {
         else {
             return;
         };
-        let Some(id) = track.track_id else {
+        let Some(online) = track.catalog_track() else {
             self.client.send(Command::PlaySourceNow(
                 sumi_application::application::queue::QueueSource {
                     path: track.source_path.clone(),
@@ -279,7 +279,7 @@ impl RecentView {
         }
         self.prepare = crate::online_playback::queue_task(
             self.client.clone(),
-            vec![sumi_application::application::catalog::CatalogTrack::unresolved(id)],
+            vec![online],
             None,
             crate::online_playback::QueueAction::PlayNow,
             cx,
@@ -294,22 +294,26 @@ impl RecentView {
     }
 
     fn play(&mut self, start: usize, cx: &mut Context<Self>) {
-        if self.prepare.is_some() {
+        if self.prepare.is_some() || start >= self.visible.len() {
             return;
         }
-        let tracks: Vec<_> = self
+        let Some(items) = self
             .visible
             .iter()
-            .filter_map(|&i| self.tracks.get(i).cloned())
-            .collect();
-        if tracks.is_empty() {
+            .map(|&i| self.tracks.get(i).map(Track::queue_item))
+            .collect::<Option<Vec<_>>>()
+        else {
             return;
-        }
+        };
         let client = self.client.clone();
         let generation = client.begin_online_preparation();
         let work = cx.background_executor().spawn(async move {
-            data::resolve(&client, &tracks, generation)
+            let needs_ncm = items
+                .iter()
+                .any(sumi_application::application::queue::QueueItem::needs_ncm);
+            crate::online_playback::queue_account(&client, needs_ncm, None)
                 .await
+                .map(|account| (items, account))
                 .map_err(|e| crate::i18n::error(&e))
         });
         self.prepare = Some(cx.spawn(async move |this, cx| {
@@ -318,13 +322,12 @@ impl RecentView {
                 this.prepare = None;
                 if this.client.online_preparation_current(generation) {
                     match result {
-                        Ok(Some(paths)) => this.client.send(Command::PreparedOnline {
+                        Ok((items, account)) => this.client.send(Command::PreparedOnline {
                             generation,
-                            paths,
-                            start,
-                            append: false,
+                            items,
+                            account,
+                            action: crate::online_playback::QueueAction::Play(start),
                         }),
-                        Ok(None) => {}
                         Err(error) => crate::feedback::show(error, true, cx),
                     }
                 }

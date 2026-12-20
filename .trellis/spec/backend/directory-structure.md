@@ -15,7 +15,7 @@ do not establish a separate product requirement. See the root README for the
 current product boundary. Core remains a separate pinned Git dependency.
 
 Shared direct dependency versions and default-feature policy live in the root
-`[workspace.dependencies]`; members select their own features. All seven first-party
+`[workspace.dependencies]`; members select their own features. All first-party
 workspace members use edition 2024, declared in each crate's manifest.
 GPUI patches retain stable source paths for offline builds;
 their provenance, omitted publication files and verification command are owned
@@ -37,6 +37,10 @@ crates/
     src/download/        # Download models shared by services and persistence
     src/app_database/schema.sql # Canonical current SQLite schema
   sumi-bench/            # Rust benchmark targets and shared reporting support
+  sumi-ncm-api/          # NetEase protocol and transport
+  sumi-qq-api/           # QQ Music endpoints and response envelopes
+  sumi-kugou-api/        # Kugou endpoints and response envelopes
+  sumi-provider-http/    # Bounded HTTP response decoding and error types
   sumi-mcp/              # Streamable HTTP adapter over AppServices
   windows-runtime-stage/ # Windows PE dependency closure verification
 scripts/                 # Workspace build and staging entrypoints

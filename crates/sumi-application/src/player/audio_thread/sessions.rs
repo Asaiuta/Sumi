@@ -82,14 +82,8 @@ impl StreamingSessions {
 
     pub(super) fn needs_polling(&self) -> bool {
         let active_loudness_pending = self.active.as_ref().is_some_and(|session| {
-            let revision = session.rt.measured_loudness_revision();
-            revision != self.applied_loudness_revision
-                || (self.applied_loudness_revision == 0
-                    && matches!(
-                        session.rt.producer().decode_state,
-                        crate::player::streaming::rt_view::StreamingDecodeState::Loading
-                            | crate::player::streaming::rt_view::StreamingDecodeState::Ready
-                    ))
+            // Idle maintenance will pick up the first measurement even for paused tracks.
+            session.rt.measured_loudness_revision() != self.applied_loudness_revision
         });
         self.deferred_active.is_some()
             || self.deferred_pending.is_some()
@@ -258,7 +252,10 @@ impl StreamingSessions {
                 .total_frames
                 .store(active.total_frames, Ordering::Release);
             let frame = (start_position * f64::from(active.output_sample_rate)) as u64;
-            if frame > 0 && frame < active.total_frames {
+            if frame > 0
+                && (frame < active.total_frames
+                    || (active.total_frames == 0 && active.capabilities.seekable))
+            {
                 request_persistent_source_seek(active, start_position);
                 shared.request_seek_to_frame(frame);
             }
@@ -273,7 +270,7 @@ impl StreamingSessions {
                 &self.shared_state,
                 &self.loudness_state,
                 crate::player::track_loudness::LoadedTrackLoudness {
-                    metadata: &active.metadata,
+                    metadata: (&active.metadata).into(),
                     cached_loudness: cached_loudness.as_ref(),
                     live_loudness,
                     sample_rate: active.output_sample_rate,
@@ -538,20 +535,18 @@ impl StreamingSessions {
         if let Some(session) = self.active.as_ref() {
             session
                 .reown_window(crate::player::streaming::memory::DecodedMemoryOwner::ActiveWindow);
-            let pending_metadata = self
-                .shared_state
-                .pending_metadata
-                .read()
-                .clone()
-                .unwrap_or_else(|| session.metadata.clone());
-            let pending_cached_loudness = self.shared_state.pending_cached_loudness.read().clone();
+            let (metadata, pending_cached_loudness) =
+                crate::player::track_loudness::pending_loudness_inputs(
+                    &self.shared_state,
+                    Some(&session.metadata),
+                );
             let live_loudness = session.rt.measured_loudness();
             self.applied_loudness_revision = live_loudness.map_or(0, |measured| measured.revision);
             crate::player::track_loudness::apply_loaded_track_loudness(
                 &self.shared_state,
                 &self.loudness_state,
                 crate::player::track_loudness::LoadedTrackLoudness {
-                    metadata: &pending_metadata,
+                    metadata,
                     cached_loudness: pending_cached_loudness.as_ref(),
                     live_loudness,
                     sample_rate: session.output_sample_rate,
@@ -634,7 +629,7 @@ impl StreamingSessions {
                 &self.shared_state,
                 &self.loudness_state,
                 crate::player::track_loudness::LoadedTrackLoudness {
-                    metadata: &metadata,
+                    metadata,
                     cached_loudness: cached_loudness.as_ref(),
                     live_loudness: Some(live_loudness),
                     sample_rate: session.output_sample_rate,
@@ -792,12 +787,11 @@ pub(crate) fn apply_streaming_session_state(
     let generation = session.producer.generation();
     let producer = session.rt.producer();
     if producer.decode_state == crate::player::streaming::rt_view::StreamingDecodeState::Failed {
+        let was_active = shared_state.record_source_failure(generation) != PlayerState::Stopped;
         shared_state
             .loading
             .is_loading
             .store(false, Ordering::Release);
-        let was_active = shared_state.state.load() != PlayerState::Stopped;
-        shared_state.state.store(PlayerState::Stopped);
         *autoplay_pending = false;
         let mut flags = 0;
         if was_active {
@@ -841,6 +835,7 @@ pub(crate) fn apply_streaming_session_state(
         return false;
     }
     *ready_generation = generation;
+    shared_state.clear_source_recovery();
     // The streaming session has produced enough retained PCM to be usable for
     // this generation: this is the `streaming_ready` endpoint of both the
     // request-returned and seek-returned ready deltas.

@@ -1307,3 +1307,146 @@ fn highest_priority_baseline_does_not_admit_an_impossible_upgrade() {
         .unwrap();
     assert_eq!(result.source.as_deref(), Some("lrc"));
 }
+
+#[test]
+fn online_queue_entry_provides_track_id_and_metadata_for_kugou_and_qq_streams() {
+    let f = Fixture::new();
+    let state = f.app.state().unwrap();
+    let stream_url = "https://webfs.kugou.com/fixture/stream.mp3";
+    let track_id = crate::TrackId::Kugou([0xab; 16]);
+    let metadata = crate::track_metadata::ProviderTrackMetadata::Kugou {
+        album_audio_id: Some("12345".into()),
+        album_id: Some("678".into()),
+        quality_hashes: Vec::new(),
+    };
+    state
+        .app_db
+        .append_queue_entry_with_source(
+            "active",
+            &crate::app_database::QueueEntryInput::resolved_online(
+                stream_url,
+                crate::app_database::OnlineQueueTrack {
+                    track_id,
+                    user_id: None,
+                    provider_metadata: metadata.clone(),
+                    display: Default::default(),
+                    title: "Kugou Song".into(),
+                    artist: "Kugou Artist".into(),
+                    album: "Kugou Album".into(),
+                    duration_secs: 215.5,
+                    artwork_url: None,
+                },
+            ),
+        )
+        .unwrap();
+    let entry_id = state
+        .app_db
+        .list_queue_entries("active")
+        .unwrap()
+        .remove(0)
+        .entry_id;
+    let owned = state.clone();
+    state
+        .control
+        .submit(move || {
+            let shared = &owned.player_shared;
+            shared.set_current_queue_entry_id(Some(entry_id));
+            let mut identity = shared.test_track_identity();
+            identity.current_path = Some(stream_url.into());
+            identity.metadata.title = None;
+            identity.metadata.artist = None;
+            identity.metadata.lyrics = None;
+            shared
+                .loading
+                .load_generation
+                .fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        })
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    let result = f
+        .read_with(LyricsRequestControl::default(), move |key, _| async move {
+            seen_tx.send(key).unwrap();
+            Ok(read_embedded_lyric_lines("[00:01.00]Kugou line"))
+        })
+        .blocking_result()
+        .unwrap();
+    assert_eq!(result.lyrics[0].text, "Kugou line");
+    assert_eq!(
+        seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        OnlineLyricKey::Track {
+            id: track_id,
+            metadata: Some(metadata),
+            title: "Kugou Song".into(),
+            artist: Some("Kugou Artist".into()),
+            duration_secs: Some(215),
+        }
+    );
+}
+
+#[test]
+fn mismatched_queue_entry_does_not_leak_track_id_to_different_stream() {
+    let f = Fixture::new();
+    let state = f.app.state().unwrap();
+    state
+        .app_db
+        .append_queue_entry_with_source(
+            "active",
+            &crate::app_database::QueueEntryInput::resolved_online(
+                "https://webfs.kugou.com/fixture/other.mp3",
+                crate::app_database::OnlineQueueTrack {
+                    track_id: crate::TrackId::Kugou([0xcd; 16]),
+                    user_id: None,
+                    provider_metadata: crate::track_metadata::ProviderTrackMetadata::Kugou {
+                        album_audio_id: None,
+                        album_id: None,
+                        quality_hashes: Vec::new(),
+                    },
+                    display: Default::default(),
+                    title: "Other Song".into(),
+                    artist: "Other Artist".into(),
+                    album: "Other Album".into(),
+                    duration_secs: 180.0,
+                    artwork_url: None,
+                },
+            ),
+        )
+        .unwrap();
+    let entry_id = state
+        .app_db
+        .list_queue_entries("active")
+        .unwrap()
+        .remove(0)
+        .entry_id;
+    let owned = state.clone();
+    state
+        .control
+        .submit(move || {
+            let shared = &owned.player_shared;
+            shared.set_current_queue_entry_id(Some(entry_id));
+            let mut identity = shared.test_track_identity();
+            identity.current_path = Some("https://webfs.kugou.com/fixture/current.mp3".into());
+            identity.metadata.title = None;
+            identity.metadata.artist = None;
+            identity.metadata.lyrics = None;
+            shared
+                .loading
+                .load_generation
+                .fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        })
+        .unwrap()
+        .blocking_result()
+        .unwrap();
+
+    let result = f
+        .read_with(LyricsRequestControl::default(), |_, _| async {
+            panic!("mismatched queue entry must not trigger online lyric fetch")
+        })
+        .blocking_result()
+        .unwrap();
+    assert!(result.lyrics.is_empty());
+}

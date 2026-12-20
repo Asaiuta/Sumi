@@ -1875,6 +1875,7 @@ pub fn get_gamma_correction_ratios(gamma: f32) -> [f32; 4] {
 #[expect(missing_docs)]
 pub enum AtlasKey {
     Glyph(RenderGlyphParams),
+    GlyphShadow(RenderGlyphParams, u16),
     Svg(RenderSvgParams),
     Image(RenderImageParams),
 }
@@ -1892,7 +1893,7 @@ impl AtlasKey {
                     AtlasTextureKind::Monochrome
                 }
             }
-            AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
+            AtlasKey::GlyphShadow(..) | AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
             AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
         }
     }
@@ -2073,7 +2074,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
     pub fn remove(&mut self, key: &AtlasKey) {
         if let Some(tile) = self.tiles_by_key.remove(key) {
             self.backend.remove(tile);
-            if matches!(key, AtlasKey::Glyph(_)) {
+            if matches!(key, AtlasKey::Glyph(_) | AtlasKey::GlyphShadow(..)) {
                 self.glyphs_invalidated.mark();
             }
         }
@@ -2084,7 +2085,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
         let mut removed_glyph = false;
         self.tiles_by_key.retain(|key, tile| {
             if predicate(key) {
-                removed_glyph |= matches!(key, AtlasKey::Glyph(_));
+                removed_glyph |= matches!(key, AtlasKey::Glyph(_) | AtlasKey::GlyphShadow(..));
                 backend.remove(*tile);
                 false
             } else {
@@ -4147,7 +4148,7 @@ mod atlas_tests {
         state.remove_where(|key| matches!(key, AtlasKey::Image(_)));
         assert!(!invalidated.take());
 
-        state.remove_where(|key| matches!(key, AtlasKey::Glyph(_)));
+        state.remove_where(|key| matches!(key, AtlasKey::Glyph(_) | AtlasKey::GlyphShadow(..)));
         assert!(invalidated.take());
         assert!(!invalidated.take());
 

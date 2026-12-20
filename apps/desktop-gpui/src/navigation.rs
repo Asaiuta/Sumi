@@ -251,18 +251,25 @@ impl SidebarItem {
 
 pub struct Navigate(pub Route);
 
+const HISTORY_LIMIT: usize = 256;
+
 #[derive(Default)]
 pub struct History {
     pub current: Route,
-    back: Vec<Route>,
-    forward: Vec<Route>,
+    back: std::collections::VecDeque<Route>,
+    forward: std::collections::VecDeque<Route>,
 }
 impl History {
     pub fn push(&mut self, route: Route) -> bool {
         if self.current == route {
             return false;
         }
-        self.back.push(std::mem::replace(&mut self.current, route));
+        // Back/forward moves preserve the total. Only a new navigation can grow it.
+        if self.back.len() == HISTORY_LIMIT {
+            self.back.pop_front();
+        }
+        self.back
+            .push_back(std::mem::replace(&mut self.current, route));
         self.forward.clear();
         true
     }
@@ -273,18 +280,19 @@ impl History {
         !self.forward.is_empty()
     }
     pub fn back(&mut self) -> bool {
-        let Some(route) = self.back.pop() else {
+        let Some(route) = self.back.pop_back() else {
             return false;
         };
         self.forward
-            .push(std::mem::replace(&mut self.current, route));
+            .push_back(std::mem::replace(&mut self.current, route));
         true
     }
     pub fn forward(&mut self) -> bool {
-        let Some(route) = self.forward.pop() else {
+        let Some(route) = self.forward.pop_back() else {
             return false;
         };
-        self.back.push(std::mem::replace(&mut self.current, route));
+        self.back
+            .push_back(std::mem::replace(&mut self.current, route));
         true
     }
 }
@@ -292,6 +300,22 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_evicts_oldest_route_and_drops_forward_branch() {
+        let mut history = History::default();
+        for i in 0..=HISTORY_LIMIT {
+            assert!(history.push(Route::Artist(i.to_string())));
+        }
+        for _ in 0..HISTORY_LIMIT {
+            assert!(history.back());
+        }
+        assert!(!history.back());
+        assert_eq!(history.current, Route::Artist("0".into()));
+        assert!(history.forward());
+        assert!(history.push(Route::Albums));
+        assert!(!history.can_forward());
+    }
 
     #[test]
     fn search_history_restores_provider_identity() {

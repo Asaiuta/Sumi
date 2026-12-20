@@ -3,7 +3,6 @@ use crate::{
     application::{
         AppError,
         lyrics::{self, LyricLine, OnlineLyricFormat},
-        providers::{http, kugou, qq},
     },
     track_metadata::ProviderTrackMetadata,
 };
@@ -11,10 +10,8 @@ use base64::Engine;
 use reqwest::Client;
 use serde_json::Value;
 use std::time::{Duration, Instant};
-
-const QQ_LYRIC: &str = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg";
-const KUGOU_SEARCH: &str = "https://lyrics.kugou.com/search";
-const KUGOU_DOWNLOAD: &str = "https://lyrics.kugou.com/download";
+use sumi_kugou_api::lyrics as kugou;
+use sumi_qq_api as qq;
 
 #[cfg(test)]
 mod tests;
@@ -55,10 +52,24 @@ pub(crate) async fn resolve(
         )),
         TrackId::Qq(mid) => {
             let mid = std::str::from_utf8(&mid).expect("QQ track IDs are validated ASCII");
-            fetch_qq_lyric(client, mid, deadline, QQ_LYRIC, qq::NATIVE_ENDPOINT).await
+            fetch_qq_lyric(
+                client,
+                mid,
+                deadline,
+                qq::lyrics::ENDPOINT,
+                qq::NATIVE_ENDPOINT,
+            )
+            .await
         }
         TrackId::Kugou(hash) => {
-            fetch_kugou_lyric(client, &hash, request, KUGOU_SEARCH, KUGOU_DOWNLOAD).await
+            fetch_kugou_lyric(
+                client,
+                &hash,
+                request,
+                kugou::SEARCH_ENDPOINT,
+                kugou::DOWNLOAD_ENDPOINT,
+            )
+            .await
         }
     }
 }
@@ -70,69 +81,26 @@ async fn fetch_qq_lyric(
     endpoint: &str,
     translation_endpoint: &str,
 ) -> Result<ResolvedCatalogLyrics, AppError> {
-    let response = client
-        .get(endpoint)
-        .query(&[
-            ("songmid", mid),
-            ("format", "json"),
-            ("nobase64", "1"),
-            ("g_tk", "5381"),
-            ("loginUin", "0"),
-            ("hostUin", "0"),
-            ("inCharset", "utf8"),
-            ("outCharset", "utf-8"),
-            ("notice", "0"),
-            ("platform", "yqq.json"),
-            ("needNewCode", "0"),
-        ])
-        .header("Referer", "https://y.qq.com/")
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .map_err(|error| AppError::Upstream(format!("QQ lyric request failed: {error}")))?;
-    let text = http::decode_text(response, "QQ lyric").await?;
-    let payload = parse_qq_json(&text)?;
-    if ["code", "retcode"].iter().any(|key| {
-        payload
-            .get(*key)
-            .is_some_and(|code| code.as_i64() != Some(0))
-    }) {
-        return Err(AppError::Upstream(
-            "QQ lyric provider returned an error".into(),
-        ));
-    }
-    let main = payload
-        .get("lyric")
-        .and_then(Value::as_str)
-        .filter(|lyric| !lyric.trim().is_empty())
-        .ok_or_else(|| AppError::NotFound("QQ returned no lyrics for this track".into()))?;
-    let inline = payload
-        .get("trans")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let primary = qq::lyrics::fetch(client, endpoint, mid).await?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     let budget = remaining
         .saturating_sub(Duration::from_millis(250))
         .min(Duration::from_secs(2));
-    let translation = match inline {
-        Some(text) if text.contains('[') => Some(text.to_owned()),
-        Some(encoded) => qq::decode_translation(encoded),
-        None if payload["code"].as_i64() == Some(0) && !budget.is_zero() => {
-            match tokio::time::timeout(
-                budget,
-                qq::lyric_translation(client, translation_endpoint, mid),
-            )
-            .await
-            {
-                Ok(Ok(text)) => text,
-                Ok(Err(_)) | Err(_) => None,
-            }
+    let translation = if primary.can_supplement && !budget.is_zero() {
+        match tokio::time::timeout(
+            budget,
+            qq::lyric_translation(client, translation_endpoint, mid),
+        )
+        .await
+        {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) | Err(_) => None,
         }
-        None => None,
+    } else {
+        primary.translation
     };
-    let lines =
-        lyrics::read_translated_lrc(main, translation.as_deref()).map_err(AppError::Failed)?;
+    let lines = lyrics::read_translated_lrc(&primary.main, translation.as_deref())
+        .map_err(AppError::Failed)?;
     if lyrics::is_instrumental_placeholder(&lines) {
         return Ok(ResolvedCatalogLyrics {
             lines: Vec::new(),
@@ -154,96 +122,57 @@ async fn fetch_kugou_lyric(
     search_endpoint: &str,
     download_endpoint: &str,
 ) -> Result<ResolvedCatalogLyrics, AppError> {
-    let hash = hex::encode(hash);
-    let duration = request
-        .duration_secs
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| value.floor() as u64)
-        .unwrap_or_default()
-        .to_string();
     let title = if request.title.trim().is_empty() {
         request.artist.as_deref().unwrap_or_default()
     } else {
         &request.title
     };
-    let response = client
-        .get(search_endpoint)
-        .query(&[
-            ("ver", "1"),
-            ("man", "yes"),
-            ("client", "pc"),
-            ("lrctxt", "1"),
-            ("keyword", title),
-            ("hash", hash.as_str()),
-            ("timelength", duration.as_str()),
-        ])
-        .header("KG-RC", "1")
-        .header("KG-THash", "expand_search_manager.cpp:852736169:451")
-        .header("User-Agent", "KuGou2012-9020-ExpandSearchManager")
-        .send()
-        .await
-        .map_err(|error| AppError::Upstream(format!("Kugou lyric search failed: {error}")))?;
-    let search: Value = http::decode_json(response, "Kugou lyric search").await?;
-    kugou::validate_business_status(&search)?;
-    let candidate = search
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|rows| rows.first())
-        .ok_or_else(|| AppError::NotFound("Kugou returned no lyric candidate".into()))?;
-    let id = candidate
-        .get("id")
-        .and_then(value_text)
-        .ok_or_else(|| AppError::Upstream("Kugou lyric candidate is missing its ID".into()))?;
-    let access_key = candidate
-        .get("accesskey")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            AppError::Upstream("Kugou lyric candidate is missing its access key".into())
-        })?;
+    let candidates =
+        kugou::search_candidates(client, search_endpoint, hash, title, request.duration_secs)
+            .await?;
     let order = &request.format_order;
-    if OnlineLyricFormat::Krc.priority_in(order) < OnlineLyricFormat::Lrc.priority_in(order) {
-        let payload = download_kugou(client, download_endpoint, &id, access_key, "krc").await?;
-        if let Some(lyrics) = parse_kugou_lyric(&payload)? {
-            return Ok(lyrics);
+    let prefer_krc =
+        OnlineLyricFormat::Krc.priority_in(order) < OnlineLyricFormat::Lrc.priority_in(order);
+    let mut last_error = None;
+    for candidate in candidates.iter().take(3) {
+        if prefer_krc {
+            match kugou::download(client, download_endpoint, candidate, "krc").await {
+                Ok(payload) => {
+                    if let Some(lyrics) = parse_kugou_lyric(&payload)? {
+                        return Ok(lyrics);
+                    }
+                }
+                Err(error) => {
+                    let app_error = AppError::from(error);
+                    if matches!(
+                        app_error,
+                        AppError::Unauthorized(_) | AppError::RateLimited(_)
+                    ) {
+                        return Err(app_error);
+                    }
+                    last_error = Some(app_error);
+                }
+            }
+        }
+        match kugou::download(client, download_endpoint, candidate, "lrc").await {
+            Ok(payload) => {
+                if let Some(lyrics) = parse_kugou_lyric(&payload)? {
+                    return Ok(lyrics);
+                }
+            }
+            Err(error) => {
+                let app_error = AppError::from(error);
+                if matches!(
+                    app_error,
+                    AppError::Unauthorized(_) | AppError::RateLimited(_)
+                ) {
+                    return Err(app_error);
+                }
+                last_error = Some(app_error);
+            }
         }
     }
-    let payload = download_kugou(client, download_endpoint, &id, access_key, "lrc").await?;
-    parse_kugou_lyric(&payload)?
-        .ok_or_else(|| AppError::NotFound("Kugou returned no timed lyrics".into()))
-}
-
-async fn download_kugou(
-    client: &Client,
-    endpoint: &str,
-    id: &str,
-    access_key: &str,
-    format: &str,
-) -> Result<Value, AppError> {
-    let response = client
-        .get(endpoint)
-        .query(&[
-            ("ver", "1"),
-            ("client", "pc"),
-            ("charset", "utf8"),
-            ("id", id),
-            ("accesskey", access_key),
-            ("fmt", format),
-        ])
-        .header("KG-RC", "1")
-        .header("KG-THash", "expand_search_manager.cpp:852736169:451")
-        .header("User-Agent", "KuGou2012-9020-ExpandSearchManager")
-        .send()
-        .await
-        .map_err(|error| {
-            AppError::Upstream(format!(
-                "Kugou lyric download failed: {}",
-                error.without_url()
-            ))
-        })?;
-    let payload: Value = http::decode_json(response, "Kugou lyric").await?;
-    kugou::validate_business_status(&payload)?;
-    Ok(payload)
+    Err(last_error.unwrap_or_else(|| AppError::NotFound("Kugou returned no timed lyrics".into())))
 }
 
 fn parse_kugou_lyric(payload: &Value) -> Result<Option<ResolvedCatalogLyrics>, AppError> {
@@ -283,22 +212,4 @@ fn parse_kugou_lyric(payload: &Value) -> Result<Option<ResolvedCatalogLyrics>, A
         format,
         instrumental: false,
     }))
-}
-
-fn value_text(value: &Value) -> Option<String> {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| value.as_u64().map(|number| number.to_string()))
-        .filter(|value| !value.is_empty())
-}
-
-fn parse_qq_json(text: &str) -> Result<Value, AppError> {
-    let text = text.trim().trim_end_matches(';');
-    let text = text
-        .strip_prefix("MusicJsonCallback(")
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(text);
-    serde_json::from_str(text)
-        .map_err(|error| AppError::Upstream(format!("Invalid QQ lyric response: {error}")))
 }

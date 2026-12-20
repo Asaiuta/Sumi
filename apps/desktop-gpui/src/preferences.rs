@@ -32,6 +32,7 @@ pub use local_lyrics::LocalLyricLibrary;
 mod lyric_offsets;
 mod lyrics;
 pub use lyric_offsets::LyricOffsets;
+pub(crate) use lyrics::lyric_source_label;
 pub use lyrics::{
     LyricAlignment, LyricBlendMode, LyricCjkTransform, LyricExclusion, LyricProcessing, LyricStyle,
 };
@@ -123,7 +124,6 @@ preferences! {
     system_media_controls: bool = true => Passive;
     orpheus_protocol_enabled: bool = false => Passive;
     taskbar_progress: bool = true => Passive;
-    taskbar_cover_preview: bool = true => Passive;
     sleep_timer_minutes: u16 = 30 => Passive;
     sleep_timer_wait_track_end: bool = false => Passive;
     fm_options: sumi_application::application::ncm::radio::FmOptions = Default::default() => Passive;

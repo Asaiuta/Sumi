@@ -21,7 +21,7 @@ pub(super) struct Toolbox {
     speed: Entity<speed::SpeedDialog>,
     ab_loop: Entity<ab_loop::AbLoopDialog>,
     sleep_timer: Entity<sleep_timer::SleepTimerDialog>,
-    fm: Entity<fm::FmDialog>,
+    pub(super) fm: Entity<fm::FmDialog>,
 }
 
 impl Toolbox {

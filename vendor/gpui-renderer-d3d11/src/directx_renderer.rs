@@ -106,7 +106,10 @@ pub(crate) struct DirectXRendererDevices {
     annotation: Option<ID3DUserDefinedAnnotation>,
 }
 
+mod backdrop;
+
 struct DirectXResources {
+    backdrop: Option<backdrop::Snapshot>,
     // Direct3D rendering objects
     swap_chain: IDXGISwapChain1,
     render_target: Option<ID3D11Texture2D>,
@@ -483,7 +486,7 @@ impl D3D11Renderer {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    self.draw_quads(range.start, range.len())
+                    self.draw_quads(&scene.quads, range)
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -793,7 +796,21 @@ impl D3D11Renderer {
         )
     }
 
-    fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
+    fn draw_quads(&mut self, quads: &[Quad], range: Range<usize>) -> Result<()> {
+        let mut start = range.start;
+        for index in range.clone() {
+            let quad = &quads[index];
+            if quad.background.backdrop_sigma() <= 0. {
+                continue;
+            }
+            self.draw_plain_quads(start, index - start)?;
+            self.draw_backdrop(quad, index)?;
+            start = index + 1;
+        }
+        self.draw_plain_quads(start, range.end - start)
+    }
+
+    fn draw_plain_quads(&mut self, start: usize, len: usize) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
@@ -1004,6 +1021,7 @@ impl DirectXResources {
 
         Ok(Self {
             swap_chain,
+            backdrop: None,
             render_target: Some(render_target),
             render_target_view,
             depth_stencil_texture,
@@ -1026,6 +1044,7 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &self.swap_chain, width, height)?;
+        self.backdrop = None;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.depth_stencil_texture = depth_stencil_texture;

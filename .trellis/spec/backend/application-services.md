@@ -100,6 +100,11 @@ position publication. `Changes` owns both domain revisions and typed event
 broadcasts; playback producers do not call back into the bridge. A queue delta
 publishes its revision once before `notify_queue_updated` sends the typed event,
 so notifying subscribers cannot erase the delta or advance its revision twice.
+The queue journal retains at most 64 linked publications and 4,096 changed rows
+in total. Merge by occurrence ID, following queue revision links across unrelated
+domain changes. A stale writer, full invalidation or oversized batch breaks the
+chain. Readers outside the retained chain reload. For eligible inserts, project
+up to 500 IDs per query in one read snapshot and invalidate on missing rows.
 Typed subscribers are optional. Callback flags are coalesced and polled by the
 bridge at 50 ms because callback producers cannot wake it. Coalesced transport
 flags publish the final player state; transport snapshot invalidation is a
@@ -335,8 +340,14 @@ concurrency, worker limits and supervisors, including close/drain.
 playlist import supervisors belong to playback. WebDAV owns its default source
 and probe metrics. Startup timing and the runtime cache budget are runtime-wide
 AppState values; diagnostics project owner snapshots without mutating them.
-`application::providers::{qq, kugou}` owns shared signing algorithms and protocol
-constants. `providers::kugou::gateway::GatewayRequest` owns the anonymous client
+`sumi-qq-api` and `sumi-kugou-api` own their respective login and refresh
+protocols, search, collection, lyric, comment and stream requests, and wire
+envelope validation. They accept application-configured HTTP clients and do
+not depend on each other or `sumi-application`. The application owns credential
+storage, account revisions, cancellation, domain mapping, cross-source matching,
+quality selection, URL admission, and fallback decisions.
+
+`sumi_kugou_api::gateway::GatewayRequest` owns the anonymous client
 identity/time, Android defaults/headers, exact-body signing, bounded response
 decoding and KG envelope handling. Catalog search, collection, stream and comment
 adapters supply endpoint-specific fields and parse domain results. `None` sends
@@ -983,7 +994,7 @@ the recognition operation rather than publish a late match.
 
 ## Provider response bounds
 
-`providers::qq` owns Lite request/search construction, native comment requests,
+`sumi-qq-api` owns Lite request/search construction, native comment requests,
 their exact encoded signature bytes and the `code` / `request.code` /
 `request.data` envelope. Lite requests use the anonymous client identity;
 native comments use their own identity without a cookie or signature. Missing
@@ -1023,9 +1034,11 @@ separate pure-Rust provider-account store (`provider_accounts` /
 Shared provider metadata types live in `track_metadata`, used directly by
 catalog, queue, storage and adapters without an application-layer re-export.
 
-Read QQ Music, Kugou, and Shazam responses through the bounded
-`application::providers::http` decoders: `decode_json<T>` for JSON, `decode_text` before
-provider-specific envelopes such as Kugou's KG markers. Both reject declared
+Read QQ Music, Kugou, Shazam and AMLL responses through the bounded
+`sumi-provider-http` decoders: `decode_json<T>` for JSON, `decode_text` before
+provider-specific envelopes such as Kugou's KG markers, and `decode_bytes` for
+binary responses. Map `ApiError` into `AppError` at the application boundary,
+preserving authentication and rate-limit classifications. All decoders reject declared
 bodies above 2 MiB before allocation and stream chunked bodies under the same cap;
 JSON deserialization uses the bounded buffer. Do not use
 `Response::json` or `Response::bytes` for these external responses. Tests cover

@@ -5,12 +5,23 @@ use crate::theme::tokens;
 mod apple;
 mod layout;
 mod layout_picker;
+mod marquee;
 mod metadata;
 pub(super) use layout::{AppleColumn, LayoutMotion, LayoutPresentation};
 use layout::{Cover, CoverPresentation, FullLayout, LyricVisibility};
 pub(super) use layout_picker::LayoutPicker;
 use metadata::TrackMetadata;
 pub(super) use metadata::{MetadataRequest, local_track};
+
+fn cover_button(
+    id: &'static str,
+    label: &str,
+    icon: Icon,
+    edge: f32,
+    ink: u32,
+) -> crate::controls::ActionButton {
+    circle(id, label, icon, edge, ink).hover_fill(0.1)
+}
 
 impl PlayerView {
     pub(super) fn full_player(
@@ -243,11 +254,7 @@ impl PlayerView {
             })
             .when(mode == PlayerLayout::Apple, |el| {
                 el.child(
-                    control_regions.track(
-                        self.collapse_handle(width, cx)
-                            .opacity(controls_alpha * layout_alpha)
-                            .when(controls_alpha * layout_alpha < 0.001, |el| el.invisible()),
-                    ),
+                    control_regions.track(self.collapse_handle(width, cx).opacity(layout_alpha)),
                 )
             })
             .child(
@@ -263,7 +270,7 @@ impl PlayerView {
                         .gap(px(12.))
                         .child(self.layout_picker.render(mode, ink, window, cx))
                         .child(
-                            circle(
+                            cover_button(
                                 "full-fullscreen",
                                 "assets.enter_full_screen",
                                 Icon::Maximize,
@@ -271,23 +278,28 @@ impl PlayerView {
                                 ink,
                             )
                             .glyph(20.)
-                            .hover_fill(0.1)
                             .on_click(|_, window, _| window.toggle_fullscreen()),
                         )
                         .child(
-                            circle("full-minimize", "assets.minimize", Icon::Minus, 40., ink)
+                            cover_button("full-minimize", "assets.minimize", Icon::Minus, 40., ink)
                                 .glyph(16.)
                                 .on_click(|_, window, _| window.minimize_window()),
                         )
                         .child(
-                            circle("full-maximize", "assets.maximize", Icon::Square, 40., ink)
-                                .glyph(16.)
-                                .on_click(|_, window, _| {
-                                    crate::window_chrome::toggle_maximize(window);
-                                }),
+                            cover_button(
+                                "full-maximize",
+                                "assets.maximize",
+                                Icon::Square,
+                                40.,
+                                ink,
+                            )
+                            .glyph(16.)
+                            .on_click(|_, window, _| {
+                                crate::window_chrome::toggle_maximize(window);
+                            }),
                         )
                         .child(
-                            circle("full-close", "account.close", Icon::Close, 40., ink)
+                            cover_button("full-close", "account.close", Icon::Close, 40., ink)
                                 .glyph(20.)
                                 .on_click(|_, _, cx| {
                                     cx.defer(|cx| {
@@ -320,6 +332,12 @@ impl PlayerView {
         if !layout.centered && !self.queue {
             view = view.child(self.lyric_actions(height, window, cx));
         }
+        let bottom_alpha = layout_alpha
+            * if mode == PlayerLayout::Apple {
+                1.
+            } else {
+                controls_alpha
+            };
         let controls = if let Some((column, cover)) = layout.apple.zip(cover) {
             self.apple_controls(
                 column,
@@ -350,8 +368,8 @@ impl PlayerView {
             div()
                 .absolute()
                 .inset_0()
-                .opacity(controls_alpha * layout_alpha)
-                .when(controls_alpha * layout_alpha < 0.001, |el| el.invisible())
+                .opacity(bottom_alpha)
+                .when(bottom_alpha < 0.001, |el| el.invisible())
                 .child(controls),
         )
         .child(self.track_full_pointer(control_regions, lyric_hover, cx))
@@ -437,7 +455,7 @@ impl PlayerView {
     ) -> crate::controls::ActionButton {
         let apple = mode == PlayerLayout::Apple;
         let visible = !self.pure && !self.queue && !self.snapshot.lyrics.lines.is_empty();
-        circle(
+        cover_button(
             "lyric-toggle",
             if self.pure || self.queue {
                 "player.show_lyrics"
@@ -457,8 +475,15 @@ impl PlayerView {
             self.ink,
         )
         .glyph(if apple { 36. } else { 20. })
-        .content_opacity(if apple { 0.45 } else { 1. })
-        .hover_fill(0.1)
+        .content_opacity(if apple && visible {
+            1.
+        } else if apple {
+            0.5
+        } else {
+            1.
+        })
+        .fill(if apple && visible { 0.08 } else { 0. })
+        .hover_fill(if apple && visible { 0.14 } else { 0.1 })
         .disabled(mode == PlayerLayout::FullCover || self.snapshot.lyrics.lines.is_empty())
         .opacity(if !apple && (self.pure || self.queue) {
             0.4
@@ -494,7 +519,7 @@ impl PlayerView {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        circle(
+                        cover_button(
                             "close-player",
                             "assets.close_full_player",
                             Icon::ChevronDown,
@@ -512,10 +537,11 @@ impl PlayerView {
                             20.,
                             ink,
                         )
-                        .ghost(ink),
+                        .ghost(ink)
+                        .hover_fill(0.1),
                     )
                     .child(
-                        circle(
+                        cover_button(
                             "full-comment",
                             "assets.comments",
                             Icon::MessageCircle,
@@ -531,7 +557,7 @@ impl PlayerView {
                             crate::downloads::playback_track(&self.snapshot.playback),
                             |el, track| {
                                 el.child(
-                                    circle(
+                                    cover_button(
                                         "full-download",
                                         "assets.download_song",
                                         Icon::Download,
@@ -553,7 +579,7 @@ impl PlayerView {
                     })
                     .when_some(add_target, |el, target| {
                         el.child(
-                            circle(
+                            cover_button(
                                 "full-add",
                                 "assets.add_to_playlist",
                                 Icon::ListPlus,
@@ -744,6 +770,7 @@ struct InfoPlacement {
 struct TrackInfoStyle {
     font_size: f32,
     metadata_line: Pixels,
+    alias_line: Pixels,
 }
 
 impl TrackInfoStyle {
@@ -754,9 +781,12 @@ impl TrackInfoStyle {
         let font_size = (14. * height / 1080.).clamp(12., 16.);
         let metadata_line =
             crate::typography::normal_line_height(&app_font(cx), font_size * 1.2, window);
+        let alias_line =
+            crate::typography::normal_line_height(&app_font(cx), font_size * 1.4, window);
         Self {
             font_size,
             metadata_line,
+            alias_line,
         }
     }
 
@@ -768,12 +798,17 @@ impl TrackInfoStyle {
     }
 
     fn height(self, has_album: bool, has_alias: bool) -> f32 {
-        let metadata_rows = 1. + f32::from(u8::from(has_album) + u8::from(has_alias));
+        let metadata_rows = 1. + f32::from(u8::from(has_album));
         let badge_row = self.font_size + 2. * (1. + Self::BADGE_PADDING_Y + Self::BADGE_MARGIN_Y);
         self.title_line()
             + badge_row
+            + if has_alias {
+                f32::from(self.alias_line)
+            } else {
+                0.
+            }
             + metadata_rows * f32::from(self.metadata_line)
-            + (metadata_rows + 1.) * self.gap()
+            + (metadata_rows + 1. + f32::from(has_alias)) * self.gap()
     }
 }
 
@@ -938,23 +973,22 @@ impl VisualFrame {
             .when(self.key.mode == PlayerLayout::FullLyric, |el| {
                 el.items_center().text_center()
             })
-            .child(
-                div()
-                    .max_w_full()
-                    .text_size(px(size * 2.))
-                    .line_height(px(style.title_line()))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(crate::typography::label(self.key.title.clone())),
-            )
+            .child(marquee::Title {
+                text: self.key.title.clone(),
+                size: size * 2.,
+                height: style.title_line(),
+                weight: FontWeight::SEMIBOLD,
+                color: rgb(ink).into(),
+                centered: self.key.mode == PlayerLayout::FullLyric,
+            })
             .when_some(metadata.alias.as_ref(), |el, alias| {
                 el.child(
                     div()
                         .max_w_full()
                         .truncate()
-                        .h(style.metadata_line)
-                        .text_size(px(size * 1.2))
-                        .line_height(style.metadata_line)
+                        .h(style.alias_line)
+                        .text_size(px(size * 1.4))
+                        .line_height(style.alias_line)
                         .text_color(tint(ink, 0.4))
                         .child(alias.clone()),
                 )
@@ -966,7 +1000,7 @@ impl VisualFrame {
             )
             .child(
                 self.metadata_row(Icon::Mic)
-                    .child(metadata.artists(ink, &self.player)),
+                    .child(metadata.artists(ink, &self.player, false)),
             )
             .when_some(metadata.album.as_ref(), |el, album| {
                 el.child(self.metadata_row(Icon::Disc).child(album.render(

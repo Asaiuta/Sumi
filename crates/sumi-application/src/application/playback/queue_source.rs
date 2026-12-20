@@ -1,4 +1,4 @@
-use super::load::{load_queue_entry, load_queue_entry_at};
+use super::load::load_queue_entry_at;
 use super::queue_order::emit_queue_updated_from_shared;
 use super::queue_preload::queue_next_from_persistent_queue;
 use crate::app_database::QueueEntryRecord;
@@ -36,7 +36,8 @@ pub(crate) struct QueueSourceRefreshId {
     pub load_generation: u64,
 }
 
-pub(crate) fn refresh_failed_queue_source(data: &Arc<AppState>, shared: &Arc<SharedState>) {
+/// True when the supervisor owns the terminal error notification for this attempt.
+pub(crate) fn refresh_failed_queue_source(data: &Arc<AppState>, shared: &Arc<SharedState>) -> bool {
     let services = crate::application::AppServices::from_state(data);
     refresh_failed_queue_source_with(data, shared, move |request| async move {
         if let Some(song_id) = request.track_id.ncm() {
@@ -91,7 +92,7 @@ pub(crate) fn refresh_failed_queue_source(data: &Arc<AppState>, shared: &Arc<Sha
             duration_secs: None,
             cover_url: None,
         })
-    });
+    })
 }
 
 struct QueueSourceRefreshRequest {
@@ -113,26 +114,30 @@ fn refresh_failed_queue_source_with<F, Fut>(
     data: &Arc<AppState>,
     shared: &Arc<SharedState>,
     resolve: F,
-) where
+) -> bool
+where
     F: FnOnce(QueueSourceRefreshRequest) -> Fut + Send + 'static,
     Fut: Future<Output = Result<QueueSourceResolution, super::AppError>> + Send + 'static,
 {
+    let intent = data.playback.current_intent();
+    let generation = shared.loading.load_generation.load(Ordering::Acquire);
+    let Some((playback_state, position)) = shared.failed_source() else {
+        return false;
+    };
     let Some(entry_id) = shared.current_queue_entry_id() else {
-        return;
+        return false;
     };
     let Some(source_path) = shared.track_identity().current_path.clone() else {
-        return;
+        return false;
     };
-    let generation = shared.loading.load_generation.load(Ordering::Acquire);
-    let intent = data.playback.current_intent();
     let Ok(Some(entry)) = data.app_db.queue_entry_by_id("active", entry_id) else {
-        return;
+        return false;
     };
     if !matches!(&entry.source, crate::app_database::QueueEntrySource::Path {
         path, access: crate::app_database::QueueSourceAccess::Public, ..
     } if path == &source_path)
     {
-        return;
+        return false;
     }
     let track_source = data
         .app_db
@@ -143,7 +148,7 @@ fn refresh_failed_queue_source_with<F, Fut>(
         .track_id()
         .or_else(|| track_source.as_ref().map(|source| source.track_id))
     else {
-        return;
+        return false;
     };
     let attempt = QueueSourceRefreshId {
         entry_id,
@@ -151,8 +156,11 @@ fn refresh_failed_queue_source_with<F, Fut>(
     };
     {
         let mut attempted = data.playback.queue_source_refresh_attempt.lock();
-        if *attempted == Some(attempt) {
-            return;
+        if *attempted == Some(attempt)
+            || !data.playback.is_intent_current(intent)
+            || shared.loading.load_generation.load(Ordering::Acquire) != generation
+        {
+            return false;
         }
         *attempted = Some(attempt);
     }
@@ -164,12 +172,11 @@ fn refresh_failed_queue_source_with<F, Fut>(
     };
     let owned = Arc::clone(data);
     let retry_shared = Arc::clone(shared);
-    let autoplay = data.playback.queue_load_autoplay.load(Ordering::Acquire);
     let job = data.playback.jobs.spawn_drain(async move {
         let resolved = match resolve(request).await {
             Ok(track) => track,
             Err(error) => {
-                clear_queue_source_refresh_attempt(&owned, attempt);
+                report_refresh_failure(&owned, intent, attempt);
                 log::warn!("Queue source refresh failed for entry {entry_id}: {error}");
                 return Ok(());
             }
@@ -207,6 +214,18 @@ fn refresh_failed_queue_source_with<F, Fut>(
                         "Queue entry changed while refreshing an expired URL".into(),
                     ));
                 }
+                if track_id.ncm().is_none()
+                    && crate::source_policy::looks_like_http_url(&fresh_path)
+                    && let Err(error) =
+                        commit
+                            .app_db
+                            .record_online_track_source(&fresh_path, track_id, None)
+                {
+                    log::warn!(
+                        "Failed to persist refreshed online track source for {}: {error}",
+                        track_id.provider()
+                    );
+                }
                 emit_queue_updated_from_shared(&retry_shared);
                 commit
                     .changes
@@ -216,8 +235,15 @@ fn refresh_failed_queue_source_with<F, Fut>(
                     load_generation: generation + 1,
                 };
                 *commit.playback.queue_source_refresh_attempt.lock() = Some(retry_attempt);
-                if let Err(error) = load_queue_entry(&commit, refreshed, autoplay) {
+                if let Err(error) =
+                    load_queue_entry_at(&commit, refreshed, playback_state, position)
+                {
                     clear_queue_source_refresh_attempt(&commit, retry_attempt);
+                    commit
+                        .changes
+                        .publish_event(crate::application::messages::Event::LoadError(
+                            error.to_string(),
+                        ));
                     return Err(error);
                 }
                 Ok(())
@@ -228,7 +254,7 @@ fn refresh_failed_queue_source_with<F, Fut>(
             Err(error) => Err(error),
         };
         if let Err(error) = result {
-            clear_queue_source_refresh_attempt(&owned, attempt);
+            report_refresh_failure(&owned, intent, attempt);
             log::warn!("Queue source refresh commit failed for entry {entry_id}: {error}");
         }
         Ok(())
@@ -236,7 +262,26 @@ fn refresh_failed_queue_source_with<F, Fut>(
     if let Err(error) = job {
         clear_queue_source_refresh_attempt(data, attempt);
         log::warn!("Failed to start queue source refresh for entry {entry_id}: {error}");
+        return false;
     }
+    true
+}
+
+fn report_refresh_failure(
+    data: &AppState,
+    intent: PlaybackIntentToken,
+    attempt: QueueSourceRefreshId,
+) {
+    let shared = &data.player_shared;
+    if data.playback.is_intent_current(intent)
+        && shared.loading.load_generation.load(Ordering::Acquire) == attempt.load_generation
+        && shared.current_queue_entry_id() == Some(attempt.entry_id)
+        && let Some(error) = shared.loading.load_error.read().clone()
+    {
+        data.changes
+            .publish_event(crate::application::messages::Event::LoadError(error));
+    }
+    clear_queue_source_refresh_attempt(data, attempt);
 }
 
 fn clear_queue_source_refresh_attempt(data: &AppState, attempt: QueueSourceRefreshId) {
@@ -476,9 +521,6 @@ mod tests {
         for _ in 0..10 {
             data.playback.advance_intent();
         }
-        data.playback
-            .queue_load_autoplay
-            .store(true, Ordering::Release);
         (
             data,
             temp_dir,
@@ -540,6 +582,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mid_song_refresh_restores_the_decoder_window_at_the_interrupted_position() {
+        for state in [PlayerState::Playing, PlayerState::Paused] {
+            verify_mid_song_refresh(state).await;
+        }
+    }
+
+    fn fail_source(shared: &SharedState, state: PlayerState) {
+        shared.state.store(state);
+        shared.record_source_failure(shared.loading.load_generation.load(Ordering::Acquire));
+        *shared.loading.load_error.write() = Some("expired source".into());
+    }
+
+    async fn verify_mid_song_refresh(state: PlayerState) {
+        let (data, temp_dir, shared, _, fresh_path, entry_id) = queue_source_refresh_fixture(
+            "provider-refresh-resume",
+            crate::TrackId::Ncm(42),
+            crate::track_metadata::ProviderTrackMetadata::Ncm,
+        );
+        if state == PlayerState::Paused {
+            shared.request_seek_to_frame(22_050);
+        } else {
+            shared
+                .playback_clock
+                .callback
+                .position_frames
+                .store(22_050, Ordering::Release);
+        }
+        shared.total_frames.store(44_100, Ordering::Release);
+        fail_source(&shared, state);
+        let mut events = data.changes.subscribe_events();
+        assert!(refresh_failed_queue_source_with(
+            &data,
+            &shared,
+            move |_| async move {
+                Ok(QueueSourceResolution {
+                    stream_url: fresh_path,
+                    title: None,
+                    artist: None,
+                    album: None,
+                    duration_secs: None,
+                    cover_url: None,
+                })
+            }
+        ));
+        data.playback.jobs.drain().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while shared.loading.is_loading.load(Ordering::Acquire) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(shared.current_queue_entry_id(), Some(entry_id));
+        let rt = shared.streaming.windowed_session_rt.load_full().unwrap();
+        let window = rt.window_snapshot().unwrap();
+        assert_eq!(
+            window.origin_frame(),
+            shared.sample_rate.load(Ordering::Acquire) / 2
+        );
+        assert_eq!(shared.state.load(), state);
+        assert!(shared.failed_source().is_none());
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(
+                event,
+                crate::application::messages::Event::LoadError(_)
+            ));
+        }
+        fail_source(&shared, state);
+        assert!(!refresh_failed_queue_source_with(
+            &data,
+            &shared,
+            |_| async { panic!("a failed refresh must not recurse") }
+        ));
+        drop(window);
+        drop(rt);
+        drop(shared);
+        drop(data);
+        let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    #[tokio::test]
+    async fn refresh_failure_reports_the_terminal_error_and_keeps_the_resume_point() {
+        let (data, dir, shared, _, _, _) = queue_source_refresh_fixture(
+            "provider-refresh-failure",
+            crate::TrackId::Ncm(42),
+            crate::track_metadata::ProviderTrackMetadata::Ncm,
+        );
+        shared.request_seek_to_frame(22_050);
+        fail_source(&shared, PlayerState::Paused);
+        let mut events = data.changes.subscribe_events();
+        assert!(refresh_failed_queue_source_with(
+            &data,
+            &shared,
+            |_| async { Err(super::super::AppError::Failed("offline".into())) }
+        ));
+        data.playback.jobs.drain().await.unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(crate::application::messages::Event::LoadError(_))
+        ));
+        assert!(events.try_recv().is_err());
+        assert_eq!(super::super::resume_position_for_recovery(&shared), 0.5);
+        data.player.lock().stop();
+        assert!(shared.failed_source().is_none());
+        drop(shared);
+        drop(data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn expired_provider_fixture_refreshes_and_plays_the_same_queue_entry() {
         let (data, temp_dir, shared, expired_path, fresh_path, entry_id) =
             queue_source_refresh_fixture(
@@ -547,6 +699,7 @@ mod tests {
                 crate::TrackId::Ncm(42),
                 crate::track_metadata::ProviderTrackMetadata::Ncm,
             );
+        fail_source(&shared, PlayerState::Playing);
         let fixture_data = Arc::clone(&data);
         let fixture_path = fresh_path.clone();
         let expected_expired_path = expired_path.clone();
@@ -616,6 +769,7 @@ mod tests {
                 provider_metadata.clone(),
             );
         let fixture_path = fresh_path.clone();
+        fail_source(&shared, PlayerState::Playing);
         let expected_metadata = provider_metadata.clone();
         refresh_failed_queue_source_with(&data, &shared, move |request| async move {
             assert_eq!(request.track_id, track_id);
@@ -659,6 +813,7 @@ mod tests {
                 crate::TrackId::Ncm(42),
                 crate::track_metadata::ProviderTrackMetadata::Ncm,
             );
+        fail_source(&shared, PlayerState::Playing);
         let (started, request_ready) = tokio::sync::oneshot::channel();
         let (release, wait) = tokio::sync::oneshot::channel();
         let fixture_path = fresh_path.clone();

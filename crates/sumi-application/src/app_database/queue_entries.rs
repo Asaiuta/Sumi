@@ -884,6 +884,38 @@ impl AppDatabase {
             .map_err(|source| DbError::sqlite("read queue entry by ID", source))
     }
 
+    /// Unordered projection for distinct occurrence IDs in a single read snapshot.
+    pub(crate) fn queue_entries_by_ids(
+        &self,
+        queue_id: &str,
+        ids: &[i64],
+    ) -> DbResult<Vec<QueueEntryRecord>> {
+        let conn = self.read_snapshot("reading changed queue entries")?;
+        let mut entries = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "{QUEUE_ENTRY_SELECT_WITH_METADATA} WHERE q.queue_id = ? AND q.entry_id IN ({placeholders})"
+            );
+            let mut statement = conn
+                .prepare_cached(&sql)
+                .map_err(|error| DbError::sqlite("prepare changed queue entries", error))?;
+            let params = std::iter::once(&queue_id as &dyn rusqlite::ToSql)
+                .chain(chunk.iter().map(|id| id as &dyn rusqlite::ToSql));
+            let rows = statement
+                .query_map(rusqlite::params_from_iter(params), queue_entry_from_row)
+                .map_err(|error| DbError::sqlite("read changed queue entries", error))?;
+            for row in rows {
+                entries.push(
+                    row.map_err(|error| DbError::sqlite("decode changed queue entry", error))?,
+                );
+            }
+        }
+        Ok(entries)
+    }
+
     pub fn queue_entry_exists(&self, queue_id: &str, entry_id: i64) -> DbResult<bool> {
         let conn = self.read_snapshot("checking whether a queue entry exists")?;
         conn.query_row(
@@ -1594,6 +1626,30 @@ impl AppDatabase {
 #[cfg(test)]
 mod tests {
     use super::{AppDatabase, QueueEntryError, QueueEntryInput, QueueSourceSelection};
+
+    #[test]
+    fn changed_queue_entries_span_batches_and_filter_by_queue() {
+        let db = AppDatabase::in_memory().unwrap();
+        let paths = (0..1001).map(|i| format!("{i}.wav")).collect::<Vec<_>>();
+        db.append_queue_entries("active", &paths).unwrap();
+        let mut ids = db
+            .list_queue_entries("active")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect::<Vec<_>>();
+        ids.reverse();
+        let mut rows = db
+            .queue_entries_by_ids("active", &ids)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        rows.sort();
+        assert_eq!(rows, ids);
+        assert!(db.queue_entries_by_ids("other", &ids).unwrap().is_empty());
+    }
 
     #[test]
     fn queue_mutations_distinguish_database_errors_from_queue_semantics() {

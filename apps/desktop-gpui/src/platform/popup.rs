@@ -116,8 +116,15 @@ fn open_inner(state: TrayState, x: i32, y: i32, cx: &mut App) -> Result<()> {
     let icons = Icon::ALL
         .into_iter()
         .map(|icon| {
-            crate::image_decode::decode(tray::icon_bytes(icon, dark), 64)
-                .map(|image| (icon, crate::image_decode::render_image(image)))
+            // These are bundled 100px PNGs. Opening a native menu on the UI
+            // thread must never wait for the background artwork budget.
+            let pixels = ::image::load_from_memory_with_format(
+                tray::icon_bytes(icon, dark),
+                ::image::ImageFormat::Png,
+            )?
+            .thumbnail(64, 64)
+            .into_rgba8();
+            Ok((icon, crate::image_decode::render_image(pixels)))
         })
         .collect::<Result<HashMap<_, _>>>()?;
     let bounds = Bounds::new(

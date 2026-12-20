@@ -908,6 +908,26 @@ impl LinearColorStop {
 }
 
 impl Background {
+    /// A translucent solid over a blurred, saturation-adjusted backdrop on
+    /// D3D11. Other backends retain the solid tint. Sigma is in device pixels.
+    pub fn frosted(tint: Hsla, sigma: f32, saturation: f32) -> Self {
+        // Keep the existing shader ABI. Solid fills do not use gradient data.
+        let mut fill = solid_background(tint);
+        fill.gradient_angle_or_pattern_height = sigma.clamp(0., 128.);
+        fill.colors[0].percentage = saturation.clamp(0., 4.);
+        fill.colors[1].percentage = tint.a;
+        fill
+    }
+
+    /// Nonzero for solid quads which need a copy of the scene behind them.
+    pub fn backdrop_sigma(&self) -> f32 {
+        if self.tag == BackgroundTag::Solid {
+            self.gradient_angle_or_pattern_height
+        } else {
+            0.
+        }
+    }
+
     /// Returns the solid color if this is a solid background, None otherwise.
     pub fn as_solid(&self) -> Option<Hsla> {
         if self.tag == BackgroundTag::Solid {

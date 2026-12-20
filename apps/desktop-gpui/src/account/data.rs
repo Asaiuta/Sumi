@@ -40,16 +40,16 @@ impl AccountPlatform {
 
     pub const fn icon(self) -> crate::assets::Icon {
         match self {
-            Self::Ncm => crate::assets::Icon::Cloud,
-            Self::Kugou => crate::assets::Icon::Headphones,
-            Self::Qq => crate::assets::Icon::Music,
+            Self::Ncm => crate::assets::Icon::NetEaseMusic,
+            Self::Kugou => crate::assets::Icon::KugouMusic,
+            Self::Qq => crate::assets::Icon::QqMusic,
         }
     }
 
     pub const fn label_key(self) -> &'static str {
         match self {
             Self::Ncm => "onboarding.netease",
-            Self::Kugou => "player.comments_kugou",
+            Self::Kugou => "account.kugou_music",
             Self::Qq => "player.comments_qq",
         }
     }

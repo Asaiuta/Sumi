@@ -333,15 +333,6 @@ impl SettingsView {
                         cx,
                     ),
                     #[cfg(windows)]
-                    self.toggle(
-                        "taskbar-cover-preview",
-                        settings::TASKBAR_COVER_PREVIEW,
-                        |p| p.taskbar_cover_preview,
-                        |p, enabled| p.taskbar_cover_preview = enabled,
-                        window,
-                        cx,
-                    ),
-                    #[cfg(windows)]
                     self.row(
                         settings::ORPHEUS_PROTOCOL,
                         |window, cx| {
@@ -510,11 +501,6 @@ describe_settings! {
         Category::General,
         "settings.taskbar_progress",
         "settings.show_playback_progress_on_the_taskbar_icon",
-    ).when(windows_only);
-    TASKBAR_COVER_PREVIEW = Setting::text(
-        Category::General,
-        "settings.taskbar_cover_preview",
-        "settings.show_current_artwork_in_the_taskbar_hover_preview",
     ).when(windows_only);
     ORPHEUS_PROTOCOL = Setting::text(
         Category::General,

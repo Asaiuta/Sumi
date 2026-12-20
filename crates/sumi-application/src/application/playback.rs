@@ -395,7 +395,10 @@ pub(super) fn stop_after_queue_removal(state: &Arc<AppState>) -> Result<(), AppE
     apply_transport(state, Transport::Stop).map(|_| ())
 }
 
-fn resume_position_for_recovery(shared: &SharedState) -> f64 {
+pub(super) fn resume_position_for_recovery(shared: &SharedState) -> f64 {
+    if let Some((_, position)) = shared.failed_source() {
+        return position;
+    }
     let duration = shared.duration_secs();
     let position = shared.current_time_secs();
     if !position.is_finite()

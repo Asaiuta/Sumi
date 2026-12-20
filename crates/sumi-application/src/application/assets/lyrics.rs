@@ -41,8 +41,13 @@ struct CurrentTrack {
     embedded: parking_lot::Mutex<local::EmbeddedLyrics>,
     title: Option<String>,
     artist: Option<String>,
+    queue_track_id: Option<crate::TrackId>,
     provider_metadata: Option<ProviderTrackMetadata>,
     duration_secs: Option<f64>,
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
 }
 
 impl CurrentTrack {
@@ -66,17 +71,39 @@ impl CurrentTrack {
             Some(id) => state.app_db.queue_entry_by_id("active", id)?,
             None => None,
         };
-        let provider_metadata = queue_entry
+        let matching_entry = queue_entry.filter(|entry| {
+            path.as_deref()
+                .zip(entry.source.path())
+                .is_some_and(|(current_path, entry_path)| {
+                    crate::app_database::media_id_for_path(current_path)
+                        == crate::app_database::media_id_for_path(entry_path)
+                })
+        });
+        let queue_track_id = matching_entry.as_ref().and_then(|entry| entry.track_id());
+        let provider_metadata = matching_entry
             .as_ref()
             .and_then(|entry| entry.source.online())
             .map(|online| online.metadata.clone());
-        let duration_secs = queue_entry.and_then(|entry| entry.duration_secs);
+        let duration_secs = matching_entry
+            .as_ref()
+            .and_then(|entry| entry.duration_secs);
+        let title = non_empty(title).or_else(|| {
+            matching_entry
+                .as_ref()
+                .and_then(|entry| non_empty(entry.title.clone()))
+        });
+        let artist = non_empty(artist).or_else(|| {
+            matching_entry
+                .as_ref()
+                .and_then(|entry| non_empty(entry.artist.clone()))
+        });
         Ok(Self {
             generation,
             path,
             embedded: parking_lot::Mutex::new(local::EmbeddedLyrics::from_runtime(lyrics)),
             title,
             artist,
+            queue_track_id,
             provider_metadata,
             duration_secs,
         })
@@ -238,7 +265,8 @@ fn prepare(
         .app_db
         .online_track_source_for_path(path)
         .map_err(AppError::Database)?
-        .map(|source| source.track_id);
+        .map(|source| source.track_id)
+        .or(track.queue_track_id);
     if stored_id
         .zip(input.song_id)
         .is_some_and(|(stored, requested)| stored != requested)

@@ -9,23 +9,11 @@ use super::{
     },
     types::CollectionReference,
 };
-use crate::application::{
-    AppError,
-    providers::{
-        http,
-        kugou::{
-            self,
-            gateway::{self, GatewayRequest},
-        },
-        qq,
-    },
-};
-use reqwest::{Client, Method};
-use serde_json::{Value, json};
-
-const QQ_PLAYLIST_ENDPOINT: &str =
-    "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg";
-const KUGOU_OPENAPI_ENDPOINT: &str = "https://openapi.kugou.com";
+use crate::application::AppError;
+use reqwest::Client;
+use serde_json::Value;
+use sumi_kugou_api::catalog as kugou;
+use sumi_qq_api::catalog as qq;
 
 pub(super) async fn fetch_page(
     client: &Client,
@@ -73,24 +61,16 @@ async fn fetch_qq_album(
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
     let begin = collection_offset(request)?;
-    let data = qq::lite_request(
+    let qq::Collection {
+        metadata: data,
+        rows,
+    } = qq::album_tracks(
         client,
-        qq::LITE_ENDPOINT,
-        "music.musichallAlbum.AlbumSongList",
-        "GetAlbumSongList",
-        json!({
-            "albumMid": collection.native_id(),
-            "albumID": 0,
-            "begin": begin,
-            "num": request.query().page_size(),
-            "order": 2,
-        }),
+        collection.native_id(),
+        begin,
+        request.query().page_size(),
     )
     .await?;
-    let rows = data
-        .get("songList")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("QQ album response is missing songList".into()))?;
     let raw_count = rows.len();
     if raw_count > request.query().page_size() {
         return Err(AppError::Upstream(
@@ -128,23 +108,16 @@ async fn fetch_qq_artist_tracks(
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
     let begin = collection_offset(request)?;
-    let data = qq::lite_request(
+    let qq::Collection {
+        metadata: data,
+        rows,
+    } = qq::artist_tracks(
         client,
-        qq::LITE_ENDPOINT,
-        "musichall.song_list_server",
-        "GetSingerSongList",
-        json!({
-            "singerMid": collection.native_id(),
-            "order": 1,
-            "begin": begin,
-            "num": request.query().page_size(),
-        }),
+        collection.native_id(),
+        begin,
+        request.query().page_size(),
     )
     .await?;
-    let rows = data
-        .get("songList")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("QQ artist response is missing songList".into()))?;
     if rows.len() > request.query().page_size() {
         return Err(AppError::Upstream(
             "QQ artist page exceeds the local limit".into(),
@@ -175,24 +148,16 @@ async fn fetch_qq_artist_albums(
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
     let begin = collection_offset(request)?;
-    let data = qq::lite_request(
+    let qq::Collection {
+        metadata: data,
+        rows,
+    } = qq::artist_albums(
         client,
-        qq::LITE_ENDPOINT,
-        "music.web_singer_info_svr",
-        "get_singer_album",
-        json!({
-            "singermid": collection.native_id(),
-            "order": "time",
-            "begin": begin,
-            "num": request.query().page_size(),
-            "exstatus": 1,
-        }),
+        collection.native_id(),
+        begin,
+        request.query().page_size(),
     )
     .await?;
-    let rows = data
-        .get("list")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("QQ artist albums response is missing list".into()))?;
     if rows.len() > request.query().page_size() {
         return Err(AppError::Upstream(
             "QQ artist album page exceeds the local limit".into(),
@@ -240,36 +205,9 @@ async fn fetch_qq_playlist(
     request: &CollectionPageRequest,
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
-    let response = client
-        .get(QQ_PLAYLIST_ENDPOINT)
-        .query(&[
-            ("type", "1"),
-            ("json", "1"),
-            ("utf8", "1"),
-            ("onlysonglist", "0"),
-            ("platform", "yqq"),
-            ("needNewCode", "0"),
-            ("disstid", collection.native_id()),
-        ])
-        .header("Referer", "https://y.qq.com/")
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .map_err(|error| AppError::Upstream(format!("QQ playlist request failed: {error}")))?;
-    let text = http::decode_text(response, "QQ playlist").await?;
-    let payload = parse_qq_jsonp(&text)?;
-    let cd = payload
-        .pointer("/cdlist/0")
-        .ok_or_else(|| AppError::Upstream("QQ playlist response is missing cdlist".into()))?;
-    if read_text_or_number(cd.get("disstid")).as_deref() != Some(collection.native_id()) {
-        return Err(AppError::Upstream(
-            "QQ playlist identity differs from request".into(),
-        ));
-    }
-    let rows = cd
-        .get("songlist")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("QQ playlist response is missing songlist".into()))?;
+    let playlist = qq::playlist(client, collection.native_id()).await?;
+    let cd = &playlist.metadata;
+    let rows = &playlist.rows;
     let total = read_count(cd.get("songnum")).or(Some(rows.len() as u64));
     let begin = collection_offset(request)?;
     let start = begin.min(rows.len());
@@ -328,32 +266,16 @@ async fn fetch_kugou_album(
     request: &CollectionPageRequest,
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
-    let id = collection.native_id();
-    let mut detail_request =
-        GatewayRequest::new(Method::POST, format!("{}/kmr/v2/albums", gateway::ENDPOINT))?;
-    detail_request.body = Some(json!({
-        "data": [{"album_id": id}],
-        "fields": "album_id,album_name,publish_date,sizable_cover,intro,authors,author_name"
-    }));
-    detail_request.router = Some("openapi.kugou.com");
-    detail_request.kg_tid = Some("255");
-    let detail = detail_request.send(client).await?;
-    let metadata = detail
-        .pointer("/data/0")
-        .ok_or_else(|| AppError::Upstream("Kugou album response is missing metadata".into()))?;
-    verify_kugou_id(metadata.get("album_id"), id)?;
-    let page = request.page().to_string();
-    let page_size = request.query().page_size().to_string();
-    let mut songs_request = GatewayRequest::new(
-        Method::POST,
-        format!("{}/v1/album_audio/lite", gateway::ENDPOINT),
-    )?;
-    songs_request.body =
-        Some(json!({"album_id": id, "is_buy": "", "page": page, "pagesize": page_size}));
-    songs_request.router = Some("openapi.kugou.com");
-    songs_request.kg_tid = Some("255");
-    let song_data = songs_request.send(client).await?;
-    let (rows, total) = kugou_songs(&song_data)?;
+    let page = kugou::album_tracks(
+        client,
+        collection.native_id(),
+        request.page(),
+        request.query().page_size(),
+    )
+    .await?;
+    let metadata = &page.metadata;
+    let rows = &page.rows;
+    let total = read_count(page.total.as_ref());
     let entries = rows
         .iter()
         .filter_map(|row| read_kugou_resource_track(row, Some(metadata), None))
@@ -383,37 +305,10 @@ async fn fetch_kugou_artist_tracks(
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
     let id = collection.native_id();
-    let mut detail_request =
-        GatewayRequest::new(Method::POST, format!("{}/kmr/v3/author", gateway::ENDPOINT))?;
-    detail_request.body = Some(json!({"author_id": id}));
-    detail_request.router = Some("openapi.kugou.com");
-    detail_request.kg_tid = Some("36");
-    let detail = detail_request.send(client).await?;
-    let metadata = detail
-        .get("data")
-        .ok_or_else(|| AppError::Upstream("Kugou artist response is missing metadata".into()))?;
-    verify_kugou_id(metadata.get("author_id"), id)?;
-    let mut songs_request = GatewayRequest::new(
-        Method::POST,
-        format!("{KUGOU_OPENAPI_ENDPOINT}/kmr/v1/audio_group/author"),
-    )?;
-    let client_time = songs_request.client_time();
-    songs_request.body = Some(json!({
-        "author_id": id,
-        "pagesize": request.query().page_size(),
-        "page": request.page(),
-        "sort": 1,
-        "area_code": "all",
-        "clienttime": client_time,
-        "key": kugou::sign_params_key(client_time),
-    }));
-    songs_request.router = Some("openapi.kugou.com");
-    songs_request.kg_tid = Some("220");
-    let songs = songs_request.send(client).await?;
-    let rows = songs
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("Kugou artist response is missing songs".into()))?;
+    let page =
+        kugou::artist_tracks(client, id, request.page(), request.query().page_size()).await?;
+    let metadata = &page.metadata;
+    let rows = &page.rows;
     if rows.len() > request.query().page_size() {
         return Err(AppError::Upstream(
             "Kugou artist page exceeds the local limit".into(),
@@ -424,7 +319,7 @@ async fn fetch_kugou_artist_tracks(
         .filter_map(|row| read_kugou_resource_track(row, None, Some(id)))
         .map(CatalogEntry::Track)
         .collect::<Vec<_>>();
-    let total = read_count(songs.get("total"));
+    let total = read_count(page.total.as_ref());
     let rejected_count = rows.len().saturating_sub(entries.len());
     let header = kugou_collection_header(
         collection,
@@ -448,25 +343,14 @@ async fn fetch_kugou_artist_albums(
     request: &CollectionPageRequest,
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
-    let mut albums_request = GatewayRequest::new(
-        Method::POST,
-        format!("{}/kmr/v1/author/albums", gateway::ENDPOINT),
-    )?;
-    albums_request.body = Some(json!({
-        "author_id": collection.native_id(),
-        "pagesize": request.query().page_size(),
-        "page": request.page(),
-        "sort": 3,
-        "category": 1,
-        "area_code": "all",
-    }));
-    albums_request.router = Some("openapi.kugou.com");
-    albums_request.kg_tid = Some("36");
-    let data = albums_request.send(client).await?;
-    let rows = data
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("Kugou artist albums response is missing data".into()))?;
+    let page = kugou::artist_albums(
+        client,
+        collection.native_id(),
+        request.page(),
+        request.query().page_size(),
+    )
+    .await?;
+    let rows = &page.rows;
     if rows.len() > request.query().page_size() {
         return Err(AppError::Upstream(
             "Kugou artist album page exceeds the local limit".into(),
@@ -490,7 +374,7 @@ async fn fetch_kugou_artist_albums(
             }))
         })
         .collect::<Vec<_>>();
-    let total = read_count(data.get("total"));
+    let total = read_count(page.total.as_ref());
     let rejected_count = rows.len().saturating_sub(entries.len());
     Ok(ParsedCollectionPage::new(
         None,
@@ -507,36 +391,15 @@ async fn fetch_kugou_playlist(
     request: &CollectionPageRequest,
     collection: &CollectionId,
 ) -> Result<ParsedCollectionPage, AppError> {
-    let begin = (request.page() - 1) * request.query().page_size() as u32;
-    let mut playlist_request = GatewayRequest::new(
-        Method::GET,
-        format!(
-            "{}/pubsongs/v2/get_other_list_file_nofilt",
-            gateway::ENDPOINT
-        ),
-    )?;
-    playlist_request.query.extend(
-        [
-            ("global_collection_id", collection.native_id().to_owned()),
-            ("begin_idx", begin.to_string()),
-            ("pagesize", request.query().page_size().to_string()),
-            ("area_code", "1".to_owned()),
-            ("plat", "1".to_owned()),
-            ("type", "1".to_owned()),
-            ("mode", "1".to_owned()),
-            ("personal_switch", "1".to_owned()),
-        ]
-        .map(|(key, value)| (key.to_owned(), value)),
-    );
-    let data = playlist_request.send(client).await?;
-    let response = data
-        .get("data")
-        .ok_or_else(|| AppError::Upstream("Kugou playlist response is missing data".into()))?;
-    let info = response.get("list_info").unwrap_or(&Value::Null);
-    let rows = response
-        .get("songs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Upstream("Kugou playlist response is missing songs".into()))?;
+    let page = kugou::playlist(
+        client,
+        collection.native_id(),
+        collection_offset(request)?,
+        request.query().page_size(),
+    )
+    .await?;
+    let info = &page.metadata;
+    let rows = &page.rows;
     if rows.len() > request.query().page_size() {
         return Err(AppError::Upstream(
             "Kugou playlist page exceeds the local limit".into(),
@@ -547,7 +410,7 @@ async fn fetch_kugou_playlist(
         .filter_map(read_kugou_playlist_track)
         .map(CatalogEntry::Track)
         .collect::<Vec<_>>();
-    let total = read_count(response.get("count"));
+    let total = read_count(page.total.as_ref());
     let header = kugou_collection_header(
         collection,
         first_text(info, &["name"]),
@@ -625,42 +488,6 @@ fn read_text_or_number(value: Option<&Value>) -> Option<String> {
     })
 }
 
-fn parse_qq_jsonp(text: &str) -> Result<Value, AppError> {
-    let text = text.trim();
-    let text = text.strip_prefix("jsonCallback(").unwrap_or(text);
-    let text = text
-        .strip_suffix(");")
-        .or_else(|| text.strip_suffix(')'))
-        .unwrap_or(text);
-    serde_json::from_str(text.trim())
-        .map_err(|error| AppError::Upstream(format!("Invalid QQ playlist response: {error}")))
-}
-
-fn kugou_songs(payload: &Value) -> Result<(&[Value], Option<u64>), AppError> {
-    let data = payload
-        .get("data")
-        .ok_or_else(|| AppError::Upstream("Kugou album response is missing data".into()))?;
-    let songs = data
-        .get("songs")
-        .and_then(Value::as_array)
-        .or_else(|| data.as_array())
-        .ok_or_else(|| AppError::Upstream("Kugou album response is missing songs".into()))?;
-    let total = read_count(data.get("total").or_else(|| payload.get("total")));
-    Ok((songs, total))
-}
-
-fn verify_kugou_id(actual: Option<&Value>, expected: &str) -> Result<(), AppError> {
-    if read_text_or_number(actual)
-        .as_deref()
-        .is_some_and(|actual| actual != expected)
-    {
-        return Err(AppError::Upstream(
-            "Kugou collection identity differs from request".into(),
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::parsers::common::normalize_provider_text;
@@ -686,11 +513,12 @@ mod tests {
 
     #[test]
     fn qq_jsonp_and_playlist_track_preserve_native_song_and_collection_ids() {
-        let payload = parse_qq_jsonp(
+        let payload = qq::parse_playlist(
             r#"jsonCallback({"code":0,"cdlist":[{"disstid":"12345","songlist":[{"songid":42,"songmid":"001qvvgF38HVc4","songname":"Song","albumname":"Album","albummid":"001abc","strMediaMid":"media-mid","singer":[{"name":"Artist","mid":"artist-mid"}],"size128":1000,"sizeflac":4000}]}]});"#,
+            "12345",
         )
         .unwrap();
-        let row = &payload["cdlist"][0]["songlist"][0];
+        let row = &payload.rows[0];
         let track = read_qq_playlist_track(row).unwrap();
         assert_eq!(track.quality_label.as_deref(), Some("Lossless"));
         assert_eq!(
@@ -906,12 +734,6 @@ mod tests {
             "name": "Shadow Artist"
         }])));
         assert!(present_but_empty_alias.artists.is_empty());
-    }
-
-    #[test]
-    fn kugou_collection_identity_mismatch_is_rejected() {
-        assert!(verify_kugou_id(Some(&json!(9)), "8").is_err());
-        assert!(verify_kugou_id(Some(&json!(8)), "8").is_ok());
     }
 
     #[test]

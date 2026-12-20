@@ -167,7 +167,7 @@ impl AppleColumn {
             + 3. * group_gap
             + cover_gap
             + time_size
-            + 10.
+            + 2. * (1. + super::TrackInfoStyle::BADGE_PADDING_Y)
             + group_gap
             + if album { time_size * 1.3 } else { 0. }
             + if alias { time_size * 1.2 } else { 0. };
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn apple_column_reserves_room_for_track_metadata() {
-        for (width, height, edge, top) in [(1200., 1000., 456., 93.2), (1280., 800., 379.9, 56.)] {
+        for (width, height, edge, top) in [(1200., 1000., 456., 92.4), (1280., 800., 378.5, 56.)] {
             let column = AppleColumn::new(width, height);
             assert!((column.width - edge).abs() < 0.1);
             assert!((column.cover_top - top).abs() < 0.1);

@@ -62,6 +62,13 @@ fixes alone do not require native before/after experiments. Quantitative perform
 claims and measured regressions need representative comparisons. This clarification
 supersedes blanket testing language elsewhere; never claim unexecuted checks.
 
+Owner clarification (2026-12-19): a merge alone does not invalidate previous
+checks. Target changed paths and concrete integration risks, not unrelated
+modules or whole crates by default. When delivering a Release, use the requested
+build for compile coverage instead of a redundant `cargo check`. Serialize Cargo
+jobs sharing `target/`. When the owner handles acceptance, deliver the normal
+binary without building probes or launching the app.
+
 Projection tests use explicit snapshots without starting AppRuntime. Runtime,
 subscription and device tests own their integration prerequisites. Schema tests
 own layout; database entry-point tests own behavior. Classify failures before

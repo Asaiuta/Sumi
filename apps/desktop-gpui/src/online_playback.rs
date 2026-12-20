@@ -4,7 +4,10 @@ use gpui_kit::{Context, Task};
 pub use sumi_application::application::queue::QueueAction;
 use sumi_application::{
     TrackId,
-    application::{AppServices, ncm::types::ResolveNcmTrackRequest},
+    application::{
+        AppServices,
+        ncm::types::{NcmAccountIdentity, ResolveNcmTrackRequest},
+    },
 };
 
 pub(crate) fn ncm_share_url(id: u64) -> String {
@@ -23,22 +26,8 @@ pub async fn queue(
         .into_iter()
         .map(|track| track.into_queue_track())
         .collect::<Vec<_>>();
-    let account = if tracks.iter().any(|track| track.id.ncm().is_some()) {
-        let account = client.services.accounts().snapshot()?.result().await?;
-        let user = account.active_user_id.map(|user| user as u64);
-        ensure!(
-            identity.is_none_or(|expected| expected == (user, account.revision)),
-            crate::tr!("online_playback.the_playback_account_changed")
-        );
-        Some(
-            sumi_application::application::ncm::types::NcmAccountIdentity {
-                user_id: user,
-                revision: account.revision,
-            },
-        )
-    } else {
-        None
-    };
+    let needs_ncm = tracks.iter().any(|track| track.id.ncm().is_some());
+    let account = queue_account(client, needs_ncm, identity).await?;
     if !client.online_preparation_current(generation) {
         return Ok(None);
     }
@@ -72,27 +61,24 @@ pub(crate) fn queue_task<T: 'static>(
     }))
 }
 
-pub async fn resolve(
+pub(crate) async fn queue_account(
     client: &Client,
-    ids: &[TrackId],
-    generation: u64,
-) -> Result<Option<Vec<String>>> {
-    let mut paths = Vec::with_capacity(ids.len());
-    for id in ids {
-        if !client.online_preparation_current(generation) {
-            return Ok(None);
-        }
-        let path = resolve_track(&client.services, *id, None).await?;
-        if !client.online_preparation_current(generation) {
-            return Ok(None);
-        }
-        paths.push(path);
+    needs_ncm: bool,
+    identity: Option<(Option<u64>, u64)>,
+) -> Result<Option<NcmAccountIdentity>> {
+    if !needs_ncm {
+        return Ok(None);
     }
+    let account = client.services.accounts().snapshot()?.result().await?;
+    let user = account.active_user_id.map(|user| user as u64);
     ensure!(
-        !paths.is_empty(),
-        crate::tr!("online_playback.no_playable_tracks")
+        identity.is_none_or(|expected| expected == (user, account.revision)),
+        crate::tr!("online_playback.the_playback_account_changed")
     );
-    Ok(Some(paths))
+    Ok(Some(NcmAccountIdentity {
+        user_id: user,
+        revision: account.revision,
+    }))
 }
 
 pub fn request(id: TrackId, failed_source: Option<&str>) -> ResolveNcmTrackRequest {

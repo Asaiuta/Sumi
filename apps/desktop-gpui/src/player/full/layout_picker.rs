@@ -65,7 +65,7 @@ impl LayoutPicker {
         let trigger = div()
             .relative()
             .child(
-                circle(
+                cover_button(
                     "full-layout",
                     "player.layout",
                     Icon::LayoutTemplate,
@@ -84,7 +84,13 @@ impl LayoutPicker {
             .anchor(Anchor::TopRight)
             .offset(px(8.))
             .when(presence.should_render(), |popup| {
-                popup.content(self.content(selected, ink, presence.progress, cx))
+                popup.content(self.content(
+                    selected,
+                    ink,
+                    presence.progress,
+                    window.scale_factor(),
+                    cx,
+                ))
             })
     }
 
@@ -93,6 +99,7 @@ impl LayoutPicker {
         selected: PlayerLayout,
         ink: u32,
         progress: f32,
+        scale: f32,
         cx: &Context<PlayerView>,
     ) -> impl IntoElement {
         let open = self.open;
@@ -128,7 +135,8 @@ impl LayoutPicker {
             .rounded(px(12.))
             .border_1()
             .border_color(tokens::GLASS_BORDER)
-            .bg(rgb(tokens::BLACK).blend(rgb(ink).alpha(0.15)))
+            .bg(tokens::cover_glass(scale))
+            .shadow_lg()
             .flex()
             .flex_col()
             .gap(px(10.))

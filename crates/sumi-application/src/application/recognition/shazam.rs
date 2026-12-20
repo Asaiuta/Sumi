@@ -85,11 +85,8 @@ async fn shazam_match_at(
             "Shazam recognition rate limited".into(),
         ));
     }
-    let payload = super::super::providers::http::decode_json::<ShazamEnvelope>(
-        response,
-        "Shazam recognition",
-    )
-    .await?;
+    let payload =
+        sumi_provider_http::decode_json::<ShazamEnvelope>(response, "Shazam recognition").await?;
     parse_shazam_track(payload.track)
 }
 

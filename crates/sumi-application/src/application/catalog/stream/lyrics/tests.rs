@@ -152,7 +152,8 @@ async fn kugou_keeps_real_word_times_and_obeys_the_requested_format_order() {
         let lyrics = fetch_kugou_lyric(&client(), &[1; 16], &request, &search, &download)
             .await
             .unwrap();
-        server.join().unwrap();
+        let search_request = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(search_request.contains("timelength=90000"));
         let sent = String::from_utf8(data.join().unwrap()).unwrap();
         assert!(sent.contains(&format!("fmt={format}")));
         assert_eq!(lyrics.format, expected);
@@ -162,6 +163,52 @@ async fn kugou_keeps_real_word_times_and_obeys_the_requested_format_order() {
             assert_eq!(lyrics.lines[0].text, "plain");
         }
     }
+}
+
+#[tokio::test]
+async fn kugou_falls_back_to_next_candidate_when_first_yields_no_lyrics() {
+    let candidates =
+        r#"{"candidates":[{"id":42,"accesskey":"first"},{"id":99,"accesskey":"second"}]}"#;
+    let (search, server) = serve_http_once(200, candidates);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/download", listener.local_addr().unwrap());
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let worker = std::thread::spawn(move || {
+        let first_krc = respond_http(&listener, 200, r#"{"fmt":"krc","content":""}"#);
+        let first_lrc = respond_http(&listener, 200, r#"{"fmt":"lrc","content":""}"#);
+        let second_krc = respond_http(
+            &listener,
+            200,
+            r#"{"fmt":"krc","contenttype":0,"content":"a3JjMTjb6kFqBkSXUCeAG8joyCn2xvww+LD5fsFTM8vzPTdkQN70fhI="}"#,
+        );
+        sent.send([first_krc, first_lrc, second_krc]).unwrap();
+    });
+    let lyrics = fetch_kugou_lyric(&client(), &[1; 16], &request(), &search, &endpoint)
+        .await
+        .unwrap();
+    assert_eq!(lyrics.format, OnlineLyricFormat::Krc);
+    assert_eq!(lyrics.lines[0].words.as_ref().unwrap()[1].start_time, 1.8);
+    let requests = tokio::time::timeout(Duration::from_secs(3), received)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8(requests[0].clone())
+            .unwrap()
+            .contains("id=42&accesskey=first&fmt=krc")
+    );
+    assert!(
+        String::from_utf8(requests[1].clone())
+            .unwrap()
+            .contains("id=42&accesskey=first&fmt=lrc")
+    );
+    assert!(
+        String::from_utf8(requests[2].clone())
+            .unwrap()
+            .contains("id=99&accesskey=second&fmt=krc")
+    );
+    worker.join().unwrap();
+    server.join().unwrap();
 }
 
 #[tokio::test]

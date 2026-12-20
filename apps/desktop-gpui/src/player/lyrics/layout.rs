@@ -52,6 +52,16 @@ pub(super) enum RowText<'a> {
 }
 
 impl RowText<'_> {
+    pub(super) fn opacity(self, row: f32, inactive: f32, active_karaoke: bool) -> f32 {
+        match self {
+            Self::Main(_) if active_karaoke => 1.,
+            Self::Main(_) => row,
+            Self::Background(..) => row * inactive,
+            // Translation and line romanization have their own opacity.
+            Self::Auxiliary(..) => inactive,
+        }
+    }
+
     fn section(self, background_always_below: bool, parallel_speakers: bool) -> u8 {
         if !background_always_below || !parallel_speakers {
             return 0;
@@ -470,6 +480,15 @@ pub(super) fn measure_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auxiliary_opacity_is_independent_of_row_motion() {
+        for row in [0.2, 0.5, 1.] {
+            let part = RowText::Auxiliary("translation or romanization", None);
+            assert_eq!(part.opacity(row, 0.2, false), 0.2);
+            assert_eq!(part.opacity(row, 0.38, true), 0.38);
+        }
+    }
 
     #[test]
     fn background_vocals_and_translation_share_ordered_part_lanes() {

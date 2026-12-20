@@ -79,6 +79,9 @@ pub(crate) struct LoadState {
 
     pub load_error: RwLock<Option<String>>,
 
+    /// Off-RT only. Opening a replacement resets the callback clock before the source is ready.
+    pub(super) source_recovery: Mutex<SourceRecovery>,
+
     /// Monotonic generation for explicit track loads. Async decode results must
     /// match this value before they are allowed to replace current playback.
     pub load_generation: AtomicU64,

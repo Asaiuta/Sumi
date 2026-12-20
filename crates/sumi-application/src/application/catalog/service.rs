@@ -5,21 +5,12 @@ use super::{
 use crate::application::{
     AppError, AppServices,
     jobs::{Cancellation, Ticket},
-    providers::{
-        http,
-        kugou::{
-            self,
-            gateway::{self, GatewayRequest},
-        },
-        qq,
-    },
 };
-use reqwest::{Client, Method};
-use serde_json::Value;
+use reqwest::Client;
 use std::{sync::Arc, time::Duration};
+use sumi_kugou_api::catalog as kugou;
+use sumi_qq_api as qq;
 
-const KUGOU_MOBILE_SEARCH_ENDPOINT: &str = "http://mobilecdn.kugou.com/api/v3/search/song";
-const KUGOU_LEGACY_SEARCH_ENDPOINT: &str = "https://songsearch.kugou.com/song_search_v2";
 const REQUEST_DEADLINE: Duration = Duration::from_secs(12);
 
 #[derive(Clone)]
@@ -37,9 +28,9 @@ impl Endpoints {
     fn production() -> Self {
         Self {
             qq_search: qq::LITE_ENDPOINT.into(),
-            kugou_mobile_search: KUGOU_MOBILE_SEARCH_ENDPOINT.into(),
-            kugou_legacy_search: KUGOU_LEGACY_SEARCH_ENDPOINT.into(),
-            kugou_gateway: gateway::ENDPOINT.into(),
+            kugou_mobile_search: kugou::MOBILE_SEARCH_ENDPOINT.into(),
+            kugou_legacy_search: kugou::LEGACY_SEARCH_ENDPOINT.into(),
+            kugou_gateway: kugou::GATEWAY_ENDPOINT.into(),
         }
     }
 }
@@ -169,138 +160,47 @@ async fn fetch_kugou_page(
         ));
     };
     let query = request.query();
-    if query.kind() != CatalogKind::Track {
-        return fetch_kugou_collection_search(client, request, page, &endpoints.kugou_gateway)
-            .await;
-    }
-
-    match fetch_kugou_mobile_page(client, &request, &endpoints.kugou_mobile_search, page).await {
-        Ok(page) => Ok(page),
-        Err(MobileSearchError::Fatal(error)) => Err(error),
-        Err(MobileSearchError::Fallback) => {
-            fetch_kugou_legacy_page(client, request, &endpoints.kugou_legacy_search, page).await
+    let keywords = query.keywords();
+    let page_size = query.page_size();
+    let kind = match query.kind() {
+        CatalogKind::Album => kugou::CollectionKind::Album,
+        CatalogKind::Artist => kugou::CollectionKind::Artist,
+        CatalogKind::Playlist => kugou::CollectionKind::Playlist,
+        CatalogKind::Track => {
+            if let Some(payload) = kugou::search_mobile(
+                client,
+                &endpoints.kugou_mobile_search,
+                keywords,
+                page,
+                page_size,
+            )
+            .await?
+            {
+                match super::parsers::parse_kugou_page(request.clone(), &payload) {
+                    Err(CatalogError::UnexpectedResponseShape) => {}
+                    result => return result.map_err(catalog_error),
+                }
+            }
+            let payload = kugou::search_legacy(
+                client,
+                &endpoints.kugou_legacy_search,
+                keywords,
+                page,
+                page_size,
+            )
+            .await?;
+            return super::parsers::parse_kugou_page(request, &payload).map_err(catalog_error);
         }
-    }
-}
-
-enum MobileSearchError {
-    Fatal(AppError),
-    Fallback,
-}
-
-async fn fetch_kugou_mobile_page(
-    client: &Client,
-    request: &CatalogPageRequest,
-    endpoint: &str,
-    page: u32,
-) -> Result<CatalogPage, MobileSearchError> {
-    let page = page.to_string();
-    let page_size = request.query().page_size().to_string();
-    let response = client
-        .get(endpoint)
-        .query(&[
-            ("keyword", request.query().keywords()),
-            ("page", page.as_str()),
-            ("pagesize", page_size.as_str()),
-            ("format", "json"),
-            ("showtype", "1"),
-        ])
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .map_err(|_| MobileSearchError::Fallback)?;
-    let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status.is_server_error() {
-        return Err(MobileSearchError::Fallback);
-    }
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err(MobileSearchError::Fatal(AppError::Unauthorized(format!(
-            "Kugou returned HTTP {status}"
-        ))));
-    }
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err(MobileSearchError::Fatal(AppError::RateLimited(
-            "Kugou returned HTTP 429".into(),
-        )));
-    }
-    if !status.is_success() {
-        return Err(MobileSearchError::Fatal(AppError::Upstream(format!(
-            "Kugou returned HTTP {status}"
-        ))));
-    }
-
-    let payload: Value = http::decode_json(response, "Kugou mobile search")
-        .await
-        .map_err(MobileSearchError::Fatal)?;
-    kugou::validate_business_status(&payload).map_err(MobileSearchError::Fatal)?;
-    super::parsers::parse_kugou_page(request.clone(), &payload).map_err(|error| match error {
-        CatalogError::UnexpectedResponseShape => MobileSearchError::Fallback,
-        other => MobileSearchError::Fatal(catalog_error(other)),
-    })
-}
-
-async fn fetch_kugou_legacy_page(
-    client: &Client,
-    request: CatalogPageRequest,
-    endpoint: &str,
-    page: u32,
-) -> Result<CatalogPage, AppError> {
-    let page = page.to_string();
-    let page_size = request.query().page_size().to_string();
-    let response = client
-        .get(endpoint)
-        .query(&[
-            ("keyword", request.query().keywords()),
-            ("page", page.as_str()),
-            ("pagesize", page_size.as_str()),
-            ("userid", "0"),
-            ("clientver", ""),
-            ("platform", "WebFilter"),
-            ("filter", "2"),
-            ("iscorrection", "1"),
-            ("privilege_filter", "0"),
-            ("area_code", "1"),
-        ])
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .map_err(|error| AppError::Upstream(format!("Kugou legacy search failed: {error}")))?;
-    let payload: Value = http::decode_json(response, "Kugou legacy search").await?;
-    kugou::validate_business_status(&payload)?;
-    super::parsers::parse_kugou_page(request, &payload).map_err(catalog_error)
-}
-
-async fn fetch_kugou_collection_search(
-    client: &Client,
-    request: CatalogPageRequest,
-    page: u32,
-    gateway: &str,
-) -> Result<CatalogPage, AppError> {
-    let (path, router) = match request.query().kind() {
-        CatalogKind::Album => ("/v1/search/album", "complexsearch.kugou.com"),
-        CatalogKind::Artist => ("/v1/search/author", "complexsearch.kugou.com"),
-        CatalogKind::Playlist => ("/v1/search/special", "complexsearch.kugou.com"),
-        CatalogKind::Track => unreachable!("track search uses mobilecdn"),
     };
-    let mut gateway_request = GatewayRequest::new(
-        Method::GET,
-        format!("{}{path}", gateway.trim_end_matches('/')),
-    )?;
-    gateway_request.router = Some(router);
-    gateway_request.query.extend([
-        ("keyword".into(), request.query().keywords().to_owned()),
-        ("page".into(), page.to_string()),
-        ("pagesize".into(), request.query().page_size().to_string()),
-        ("platform".into(), "AndroidFilter".into()),
-        ("iscorrection".into(), "1".into()),
-    ]);
-    if request.query().kind() == CatalogKind::Album {
-        gateway_request.query.extend([
-            ("albumhide".into(), "0".into()),
-            ("nocollect".into(), "0".into()),
-        ]);
-    }
-    let payload = gateway_request.send(client).await?;
+    let payload = kugou::search_collection(
+        client,
+        &endpoints.kugou_gateway,
+        keywords,
+        kind,
+        page,
+        page_size,
+    )
+    .await?;
     super::parsers::parse_kugou_page(request, &payload).map_err(catalog_error)
 }
 
@@ -308,6 +208,7 @@ async fn fetch_kugou_collection_search(
 mod tests {
     use super::*;
     use crate::application::jobs::Cancellation;
+    use serde_json::Value;
     use std::{
         io::{Read, Write},
         net::TcpListener,

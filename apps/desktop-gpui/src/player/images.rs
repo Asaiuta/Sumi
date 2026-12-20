@@ -714,13 +714,8 @@ fn decode(
     seeds: &mut crate::palette::SeedCache,
     detail_edge: u32,
 ) -> anyhow::Result<DecodedArtwork> {
-    let (pixels, fullscreen_pixels) = if detail_edge > BASE_ARTWORK_EDGE {
-        let (pixels, detail) =
-            crate::image_decode::decode_with_detail(bytes, BASE_ARTWORK_EDGE, detail_edge)?;
-        (pixels, detail.map(crate::image_decode::render_image))
-    } else {
-        (crate::image_decode::decode(bytes, BASE_ARTWORK_EDGE)?, None)
-    };
+    let (pixels, detail) = crate::image_decode::playback_artwork(bytes, detail_edge)?;
+    let fullscreen_pixels = detail.map(crate::image_decode::render_image);
     let color = seeds.color(bytes, || {
         crate::render_probe::record(crate::render_probe::PALETTE_SAMPLE);
         crate::palette::from_pixels(&pixels)

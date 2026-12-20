@@ -11,11 +11,12 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut Context<AccountView>,
 ) {
-    if open && view.active_user_id().is_none() && !view.open {
+    let signed_in = view.primary_signed_in_platform().is_some();
+    if open && !signed_in && !view.open {
         view.open(window, cx);
     } else if !open && view.open {
         view.close(window, cx);
-    } else if view.active_user_id().is_some() && view.popup_open != open {
+    } else if signed_in && view.popup_open != open {
         view.toggle_popup(window, cx);
     }
 }

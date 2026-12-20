@@ -692,7 +692,7 @@ impl SettingsView {
 }
 
 describe_settings! {
-    MOTION_LIMIT = Setting::text(Category::LocalCache, "settings.option_motion_cover_size_limit", "settings.motion_cover_cache_help");
+    MOTION_LIMIT = Setting::text(Category::LocalCache, "settings.option_motion_cover_size_limit", "settings.motion_cover_cache_limit_help");
     CLEAR_MOTION = Setting::text(Category::LocalCache, "settings.option_clear_motion_cover", "settings.motion_cover_cache_help");
     CLEAR_TTML = Setting::text(
         Category::LocalCache,

@@ -1,5 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn lyric_source_label(
+    mode: sumi_application::application::assets::LyricSourcePreference,
+) -> &'static str {
+    use sumi_application::application::assets::LyricSourcePreference;
+    match mode {
+        LyricSourcePreference::Auto => crate::tr!("settings.lyric_source_preference_auto"),
+        LyricSourcePreference::Qq => crate::tr!("settings.lyric_source_preference_qq"),
+        LyricSourcePreference::Kugou => crate::tr!("settings.lyric_source_preference_kugou"),
+        LyricSourcePreference::Ncm => crate::tr!("settings.lyric_source_preference_ncm"),
+        LyricSourcePreference::Track => crate::tr!("settings.lyric_source_preference_track"),
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricExclusion {
     pub enabled: bool,
@@ -276,13 +289,35 @@ impl LyricStyle {
         } else {
             self.secondary_size
         };
-        (primary.max(12.), secondary.max(12.))
+        let size = |value: f32| {
+            let value = value.max(12.);
+            if self.adaptive_size {
+                (value * 4.).round() * 0.25
+            } else {
+                value
+            }
+        };
+        (size(primary), size(secondary))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::LyricStyle;
+
+    #[test]
+    fn adaptive_sizes_are_quantized_but_fixed_sizes_are_preserved() {
+        let mut style = LyricStyle {
+            adaptive_size: true,
+            font_size: 45.13,
+            secondary_follows: false,
+            secondary_size: 22.11,
+            ..Default::default()
+        };
+        assert_eq!(style.sizes(1080.), (45.25, 22.));
+        style.adaptive_size = false;
+        assert_eq!(style.sizes(720.), (45.13, 22.11));
+    }
 
     #[test]
     fn lyric_style_defaults_match_reference_effect_defaults() {

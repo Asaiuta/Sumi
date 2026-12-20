@@ -95,7 +95,8 @@ try {
     $hash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $file = Get-Item -LiteralPath $setupPath
     $sumPath = Join-Path $file.DirectoryName 'SHA256SUMS.txt'
-    Set-Content -LiteralPath $sumPath -Value ("{0}  {1}" -f $hash, $file.Name) -Encoding utf8NoBOM
+    # Use LF even on Windows: some sha256sum readers treat CR as part of the filename.
+    Set-Content -LiteralPath $sumPath -Value ("{0}  {1}`n" -f $hash, $file.Name) -NoNewline -Encoding utf8NoBOM
 
     Write-Output ("installer: {0}" -f $file.FullName)
     Write-Output ("bytes: {0}" -f $file.Length)

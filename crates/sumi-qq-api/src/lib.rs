@@ -1,15 +1,26 @@
-use crate::application::{AppError, providers::http};
+//! QQ Music endpoints using caller-supplied HTTP clients.
+//! Account selection, persistence, and playback policy belong to the application.
+
+pub mod auth;
+pub mod catalog;
+pub mod comments;
+pub mod lyrics;
+pub mod stream;
+
+pub use sumi_provider_http::ApiError;
+
 use base64::Engine;
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::time::{SystemTime, UNIX_EPOCH};
+use sumi_provider_http as http;
 
-pub(crate) const LITE_ENDPOINT: &str = "https://u.y.qq.com/cgi-bin/musics.fcg";
-pub(crate) const NATIVE_ENDPOINT: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+pub const LITE_ENDPOINT: &str = "https://u.y.qq.com/cgi-bin/musics.fcg";
+pub const NATIVE_ENDPOINT: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 
 #[derive(Clone, Copy)]
-pub(crate) enum SearchKind {
+pub enum SearchKind {
     Track,
     Artist,
     Album,
@@ -28,14 +39,14 @@ impl SearchKind {
 }
 
 /// Shared Lite search protocol used by catalog search and comment track matching.
-pub(crate) async fn search(
+pub async fn search(
     client: &Client,
     endpoint: &str,
     query: &str,
     kind: SearchKind,
     page: u32,
     page_size: usize,
-) -> Result<Value, AppError> {
+) -> Result<Value, ApiError> {
     lite_request(
         client,
         endpoint,
@@ -64,7 +75,7 @@ pub(crate) async fn lite_request(
     module: &str,
     method: &str,
     params: Value,
-) -> Result<Value, AppError> {
+) -> Result<Value, ApiError> {
     let body = encode_request(
         android_comm("1003006", "qqmusiclight"),
         module,
@@ -80,11 +91,11 @@ pub(crate) async fn lite_request(
 
 /// Only the optional translation is plain LRC in this response. The caller
 /// keeps the primary lyric from the public lyric endpoint.
-pub(crate) async fn lyric_translation(
+pub async fn lyric_translation(
     client: &Client,
     endpoint: &str,
     mid: &str,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<String>, ApiError> {
     let body = json!({
         "comm": {
             "ct": 11, "cv": "1003006", "v": "1003006", "tmeAppID": "qqmusiclight",
@@ -108,13 +119,13 @@ pub(crate) async fn lyric_translation(
         .json(&body)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ lyric translation failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ lyric translation failed: {error}")))?;
     let payload: Value = http::decode_json(response, "QQ lyric translation").await?;
     let data = req_0_data(&payload, "lyric translation")?;
     Ok(data["trans"].as_str().and_then(decode_translation))
 }
 
-pub(crate) fn req_0_data<'a>(payload: &'a Value, operation: &str) -> Result<&'a Value, AppError> {
+pub(crate) fn req_0_data<'a>(payload: &'a Value, operation: &str) -> Result<&'a Value, ApiError> {
     let entry = &payload["req_0"];
     if payload["code"].as_i64() != Some(0)
         || entry["code"].as_i64() != Some(0)
@@ -122,17 +133,17 @@ pub(crate) fn req_0_data<'a>(payload: &'a Value, operation: &str) -> Result<&'a 
             .get("subcode")
             .is_some_and(|code| code.as_i64() != Some(0))
     {
-        return Err(AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "QQ {operation} returned missing or unsuccessful business codes"
         )));
     }
     entry
         .get("data")
         .filter(|data| data.is_object())
-        .ok_or_else(|| AppError::Upstream(format!("QQ {operation} response is missing data")))
+        .ok_or_else(|| ApiError::Upstream(format!("QQ {operation} response is missing data")))
 }
 
-pub(crate) fn decode_translation(encoded: &str) -> Option<String> {
+fn decode_translation(encoded: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
         .ok()?;
@@ -145,7 +156,7 @@ pub(crate) async fn comments_request(
     endpoint: &str,
     method: &str,
     params: Value,
-) -> Result<Value, AppError> {
+) -> Result<Value, ApiError> {
     let body = encode_request(
         android_comm("14090008", "qqmusic"),
         "music.globalComment.CommentRead",
@@ -177,12 +188,12 @@ fn encode_request(
     module: &str,
     method: &str,
     params: Value,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<Vec<u8>, ApiError> {
     serde_json::to_vec(&json!({
         "comm": comm,
         "request": {"module": module, "method": method, "param": params}
     }))
-    .map_err(|error| AppError::Failed(format!("Could not encode QQ Music {method}: {error}")))
+    .map_err(|error| ApiError::Failed(format!("Could not encode QQ Music {method}: {error}")))
 }
 
 fn post(client: &Client, endpoint: &str, body: Vec<u8>) -> RequestBuilder {
@@ -194,27 +205,27 @@ fn post(client: &Client, endpoint: &str, body: Vec<u8>) -> RequestBuilder {
         .body(body)
 }
 
-async fn send(request: RequestBuilder, method: &str) -> Result<Value, AppError> {
+async fn send(request: RequestBuilder, method: &str) -> Result<Value, ApiError> {
     let response = request
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ Music {method} failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ Music {method} failed: {error}")))?;
     let payload = http::decode_json(response, "QQ Music").await?;
     request_data(payload, method)
 }
 
-fn request_data(mut payload: Value, method: &str) -> Result<Value, AppError> {
+fn request_data(mut payload: Value, method: &str) -> Result<Value, ApiError> {
     for path in ["/code", "/request/code"] {
         let code = payload
             .pointer(path)
             .and_then(Value::as_i64)
             .ok_or_else(|| {
-                AppError::Upstream(format!(
+                ApiError::Upstream(format!(
                     "QQ Music {method} response is missing a valid {path}"
                 ))
             })?;
         if code != 0 {
-            return Err(AppError::Upstream(format!(
+            return Err(ApiError::Upstream(format!(
                 "QQ Music {method} business error {path}={code}"
             )));
         }
@@ -222,13 +233,13 @@ fn request_data(mut payload: Value, method: &str) -> Result<Value, AppError> {
     payload
         .pointer_mut("/request/data")
         .map(Value::take)
-        .ok_or_else(|| AppError::Upstream(format!("QQ Music {method} response is missing data")))
+        .ok_or_else(|| ApiError::Upstream(format!("QQ Music {method} response is missing data")))
 }
 
-fn search_id() -> Result<String, AppError> {
+fn search_id() -> Result<String, ApiError> {
     let day_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| AppError::Failed(format!("System clock is before Unix epoch: {error}")))?
+        .map_err(|error| ApiError::Failed(format!("System clock is before Unix epoch: {error}")))?
         .as_millis()
         % 86_400_000;
     let group = rand::random::<u64>() % 20 + 1;
@@ -237,7 +248,7 @@ fn search_id() -> Result<String, AppError> {
 }
 
 /// Signs the exact JSON bytes sent to QQ Music's signed endpoints.
-pub(crate) fn sign(body: &[u8]) -> String {
+pub fn sign(body: &[u8]) -> String {
     const MASK: [u8; 20] = [
         89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121,
         179,
@@ -268,7 +279,7 @@ pub(crate) fn sign(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::test_support::serve_http_once;
+    use sumi_provider_http::test_support::serve_http_once;
 
     #[tokio::test]
     async fn native_comments_keep_their_client_identity_without_signatures_or_cookies() {
@@ -310,7 +321,7 @@ mod tests {
             let (endpoint, server) = serve_http_once(200, response);
             assert!(matches!(
                 lite_request(&Client::new(), &endpoint, "module", "method", json!({})).await,
-                Err(AppError::Upstream(_))
+                Err(ApiError::Upstream(_))
             ));
             server.join().unwrap();
         }

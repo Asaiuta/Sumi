@@ -76,6 +76,13 @@ pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --lib --feature
 
 本地歌词索引并发夹具 `blocked_refresh_preserves_snapshot_reads_and_coalesces_admission` 中，手工构造供歌词索引匹配的 roots 必须与生产路径的 `canonicalize` 语义一致；否则 roots 索引键不匹配会导致测试等待环，不能据此认定生产死锁。该夹具已用 `ReleaseOnDrop` 和有界 gate 保证失败清理时释放 worker，避免断言失败后仍挂住测试。
 
+## RC1 候选手动验收
+
+- **升级与回退**：完全退出 Sumi，备份整个数据目录（Windows 默认为 `%LOCALAPPDATA%\Sumi`）。将 `SUMI_DATA_DIR` 指向另建的测试副本，启动候选构建，确认 v6–v9 数据库自动升级到 v10，重启后曲库、队列和偏好设置仍可用。Preview.4 无法打开 v10 数据库，回退测试须恢复升级前的目录备份；便携配置备份不包含数据库。
+- **Windows 窗口预览**：播放带封面的歌曲，悬停任务栏图标并打开 Alt+Tab，检查两处均由系统显示窗口预览，缩略图播放按钮与任务栏进度仍可用。自定义封面预览和对应开关已移除。
+- **断点续播**：用未完整缓存的在线长曲目，在中段暂停到原播放地址过期，再继续播放至需要重新取流。换链成功应从中断处继续，暂停期间换链不得自动播放。换链中切歌不得被旧曲目抢回；换链失败应能手动重试。
+- **最近播放**：最近播放中同时包含本地歌曲和未下载的在线歌曲时，断网后从本地行起播，确认可播放、顺序和选中行正确。
+
 ## 选择显式验收
 
 先列出目标，确认选择器匹配的测试，再执行对应一组：
@@ -85,7 +92,7 @@ pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --lib --locked 
 pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-desktop-gpui --release --locked -- --ignored --list
 pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --test stretch_callback --locked -- --ignored --list
 
-# 两项嵌入式音频集成测试：本地静音 PCM、隔离数据目录、真实输出设备
+# 三项嵌入式音频集成测试：本地静音 PCM、隔离数据目录、真实输出设备
 cmd /c apps\desktop-gpui\scripts\build.cmd integration
 
 # 独占设备启停、暂停恢复与 seek 节奏；执行期间保持默认输出设备空闲
@@ -96,12 +103,11 @@ pwsh -NoProfile -File scripts/cargo.ps1 test -p sumi-application --test wasapi_c
 
 | 类型 | 包 / target | 测试选择器 | 前提与结果边界 |
 |---|---|---|---|
-| 嵌入式音频 | `sumi-desktop-gpui` 默认 target | `integration::` | 两项真实输出设备测试；使用上面的 `build.cmd integration` |
+| 嵌入式音频 | `sumi-desktop-gpui` 默认 target | `integration::` | 三项真实输出设备测试；使用上面的 `build.cmd integration` |
 | MCP 音频接线 | `sumi-desktop-gpui` 默认 target | `fixture_search_play_pause_seek_and_release` | 真实设备、本地静音 PCM、队列替换与插入、分页和歌词封面 Resources |
 | VCP 节点与授权 | `sumi-vcp` 与 `sumi-desktop-gpui` | `registers_allowed_commands_and_correlates_results_across_reconnect`、`grants_gate_replacement_independently_and_keep_search_readable` | Loopback 注册、重复请求、重连与宿主权限 |
 | 播放中标签替换 | `sumi-application --lib` | `playing_and_paused_tracks_resume_position_after_file_replacement` | 真实输出设备；本地临时夹具 |
 | WASAPI 周期 | `sumi-application --test wasapi_cadence` | `repeated_exclusive_streams_deliver_at_device_rate` | 默认设备支持 44.1/48/96 kHz 双声道独占；可设置 `SUMI_WASAPI_CADENCE_REPORT` |
-| DWM 封面 | `sumi-desktop-gpui` 默认 target | `iconic_messages_submit_cached_cover_bitmaps_to_dwm` | Windows DWM；测试拥有的隐藏 HWND |
 | 全局热键 | `sumi-desktop-gpui` 默认 target | `native_registration_reports_conflicts_retires_events_and_releases_ownership` | 隔离原生桌面和全局热键所有权 |
 | 媒体会话 | `sumi-desktop-gpui` 默认 target | `windows_session_clears_metadata_on_drop_and_republishes_when_recreated` | Windows 媒体会话；测试拥有的隐藏 HWND |
 | 标签格式 | `sumi-application --lib` | `external_format_fixtures_roundtrip_tags_and_cover` | `SUMI_TAG_FIXTURES` 内提供 `original.wav/aiff/flac/mp3/ogg/opus`；`SUMI_TAG_FORMATS` 可选择格式。外部 PCM 对照另行执行 |

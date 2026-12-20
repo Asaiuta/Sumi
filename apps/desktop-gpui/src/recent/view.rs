@@ -244,28 +244,7 @@ impl RecentView {
                             .is_absolute()
                             .then(|| source_path.to_owned()),
                         playlist: None,
-                        online: track.track_id.map(|id| {
-                            use sumi_application::application::catalog::{
-                                CatalogTrack, CollectionReference,
-                            };
-                            let mut online = CatalogTrack::unresolved(id);
-                            online.title = track.title().into();
-                            online.artists = track
-                                .artist
-                                .iter()
-                                .map(|name| CollectionReference {
-                                    id: None,
-                                    name: name.clone(),
-                                })
-                                .collect();
-                            online.album = track.album.as_ref().map(|name| CollectionReference {
-                                id: None,
-                                name: name.clone(),
-                            });
-                            online.duration_secs = track.duration_secs;
-                            online.artwork_url = track.external_artwork_url.clone();
-                            online
-                        }),
+                        online: track.catalog_track(),
                         can_edit_metadata: crate::metadata_editor::supports_file(
                             &track.source_path,
                         ),

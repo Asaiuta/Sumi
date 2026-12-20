@@ -8,7 +8,7 @@ use super::{
     },
     validate_business_status,
 };
-use crate::application::{AppError, providers::http};
+use crate::ApiError;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
+use sumi_provider_http as http;
 
 const REGISTER_DEV_ENDPOINT: &str = "https://userservice.kugou.com/risk/v3/r_register_dev";
 const QR_KEY_ENDPOINT: &str = "https://login-user.kugou.com/v2/qrcode";
@@ -133,21 +134,21 @@ pub struct KugouProfile {
     pub vip_type: Option<i64>,
 }
 
-fn unix_secs() -> Result<u64, AppError> {
+fn unix_secs() -> Result<u64, ApiError> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| AppError::Failed(format!("System clock is before Unix epoch: {error}")))?
+        .map_err(|error| ApiError::Failed(format!("System clock is before Unix epoch: {error}")))?
         .as_secs())
 }
 
-fn unix_millis() -> Result<u64, AppError> {
+fn unix_millis() -> Result<u64, ApiError> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| AppError::Failed(format!("System clock is before Unix epoch: {error}")))?
+        .map_err(|error| ApiError::Failed(format!("System clock is before Unix epoch: {error}")))?
         .as_millis() as u64)
 }
 
-fn decode_kg_envelope(text: &str) -> Result<Value, AppError> {
+fn decode_kg_envelope(text: &str) -> Result<Value, ApiError> {
     let text = text.trim();
     let text = text
         .strip_prefix("<!--KG_TAG_RES_START-->")
@@ -158,7 +159,7 @@ fn decode_kg_envelope(text: &str) -> Result<Value, AppError> {
         .unwrap_or(text)
         .trim();
     serde_json::from_str(text)
-        .map_err(|error| AppError::Upstream(format!("Invalid Kugou auth response: {error}")))
+        .map_err(|error| ApiError::Upstream(format!("Invalid Kugou auth response: {error}")))
 }
 
 fn base_headers(
@@ -179,13 +180,13 @@ fn base_headers(
 }
 
 /// Registers a virtual Android device to obtain a server-issued `dfid`.
-pub(crate) async fn register_dev(
+pub async fn register_dev(
     client: &Client,
     edition: KugouEdition,
     device: &KugouDevice,
     userid: Option<&str>,
     token: Option<&str>,
-) -> Result<String, AppError> {
+) -> Result<String, ApiError> {
     let now = unix_secs()?;
     let data_map = json!({
         "availableRamSize": 4983533568_u64,
@@ -221,7 +222,7 @@ pub(crate) async fn register_dev(
         "temperatureValue": "",
     });
     let payload_bytes = serde_json::to_vec(&data_map)
-        .map_err(|error| AppError::Failed(format!("Encode Kugou device payload: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Encode Kugou device payload: {error}")))?;
     let (aes_key, body_b64) = crypto::playlist_aes_encrypt(&payload_bytes)?;
     let uid_val: Value = userid
         .and_then(|u| u.parse::<u64>().ok())
@@ -232,7 +233,7 @@ pub(crate) async fn register_dev(
         "uid": uid_val,
         "token": token.unwrap_or_default(),
     }))
-    .map_err(|error| AppError::Failed(format!("Encode Kugou register key: {error}")))?;
+    .map_err(|error| ApiError::Failed(format!("Encode Kugou register key: {error}")))?;
     let p = crypto::rsa_pkcs1_encrypt_hex(edition, &p_plain)?;
 
     let mut params = BTreeMap::from([
@@ -266,12 +267,12 @@ pub(crate) async fn register_dev(
     .body(body_b64)
     .send()
     .await
-    .map_err(|error| AppError::Upstream(format!("Kugou device registration failed: {error}")))?;
+    .map_err(|error| ApiError::Upstream(format!("Kugou device registration failed: {error}")))?;
 
     let raw = http::decode_bytes(response, "Kugou register_dev").await?;
     let decrypted = crypto::playlist_aes_decrypt_raw(&raw, &aes_key)?;
     let payload: Value = serde_json::from_slice(&decrypted)
-        .map_err(|error| AppError::Upstream(format!("Invalid Kugou register_dev JSON: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("Invalid Kugou register_dev JSON: {error}")))?;
     validate_business_status(&payload)?;
     payload
         .pointer("/data/dfid")
@@ -279,13 +280,13 @@ pub(crate) async fn register_dev(
         .map(str::trim)
         .filter(|value| !value.is_empty() && *value != "-")
         .map(str::to_owned)
-        .ok_or_else(|| AppError::Upstream("Kugou register_dev did not return a dfid".into()))
+        .ok_or_else(|| ApiError::Upstream("Kugou register_dev did not return a dfid".into()))
 }
 
-pub(crate) async fn begin_qr_login(
+pub async fn begin_qr_login(
     client: &Client,
     edition: KugouEdition,
-) -> Result<KugouQrChallenge, AppError> {
+) -> Result<KugouQrChallenge, ApiError> {
     begin_qr_login_at(client, edition, QR_KEY_ENDPOINT, true).await
 }
 
@@ -294,7 +295,7 @@ pub(crate) async fn begin_qr_login_at(
     edition: KugouEdition,
     endpoint: &str,
     perform_register_dev: bool,
-) -> Result<KugouQrChallenge, AppError> {
+) -> Result<KugouQrChallenge, ApiError> {
     let mut device = KugouDevice::generate();
     if perform_register_dev {
         match register_dev(client, edition, &device, None, None).await {
@@ -331,7 +332,7 @@ pub(crate) async fn begin_qr_login_at(
         .query(&params)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("Kugou QR creation failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("Kugou QR creation failed: {error}")))?;
     let text = http::decode_text(response, "Kugou QR").await?;
     let payload = decode_kg_envelope(&text)?;
     validate_business_status(&payload)?;
@@ -341,7 +342,7 @@ pub(crate) async fn begin_qr_login_at(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| AppError::Upstream("Kugou QR response is missing qrcode key".into()))?;
+        .ok_or_else(|| ApiError::Upstream("Kugou QR response is missing qrcode key".into()))?;
     let login_url = format!("{qrcode_txt}qrcode={qrcode}");
     Ok(KugouQrChallenge {
         edition,
@@ -351,10 +352,10 @@ pub(crate) async fn begin_qr_login_at(
     })
 }
 
-pub(crate) async fn poll_qr_login(
+pub async fn poll_qr_login(
     client: &Client,
     challenge: &KugouQrChallenge,
-) -> Result<KugouQrPoll, AppError> {
+) -> Result<KugouQrPoll, ApiError> {
     poll_qr_login_at(client, challenge, QR_CHECK_ENDPOINT).await
 }
 
@@ -362,7 +363,7 @@ pub(crate) async fn poll_qr_login_at(
     client: &Client,
     challenge: &KugouQrChallenge,
     endpoint: &str,
-) -> Result<KugouQrPoll, AppError> {
+) -> Result<KugouQrPoll, ApiError> {
     let now = unix_secs()?;
     let mut params = BTreeMap::from([
         ("appid".into(), challenge.edition.appid().into()),
@@ -388,14 +389,14 @@ pub(crate) async fn poll_qr_login_at(
     .query(&params)
     .send()
     .await
-    .map_err(|error| AppError::Upstream(format!("Kugou QR status check failed: {error}")))?;
+    .map_err(|error| ApiError::Upstream(format!("Kugou QR status check failed: {error}")))?;
     let text = http::decode_text(response, "Kugou QR status").await?;
     let payload = decode_kg_envelope(&text)?;
     validate_business_status(&payload)?;
     let data = payload
         .get("data")
         .filter(|value| value.is_object())
-        .ok_or_else(|| AppError::Upstream("Kugou QR status is missing data".into()))?;
+        .ok_or_else(|| ApiError::Upstream("Kugou QR status is missing data".into()))?;
     let status = data.get("status").and_then(Value::as_i64).unwrap_or(-1);
     match status {
         0 => Ok(KugouQrPoll::Expired),
@@ -408,9 +409,9 @@ pub(crate) async fn poll_qr_login_at(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
-                .ok_or_else(|| AppError::Upstream("Kugou QR confirmation missing token".into()))?;
+                .ok_or_else(|| ApiError::Upstream("Kugou QR confirmation missing token".into()))?;
             let userid = value_to_id(data.get("userid"))
-                .ok_or_else(|| AppError::Upstream("Kugou QR confirmation missing userid".into()))?;
+                .ok_or_else(|| ApiError::Upstream("Kugou QR confirmation missing userid".into()))?;
             let nickname = data
                 .get("nickname")
                 .and_then(Value::as_str)
@@ -430,17 +431,17 @@ pub(crate) async fn poll_qr_login_at(
                 avatar_url,
             })
         }
-        other => Err(AppError::Upstream(format!(
+        other => Err(ApiError::Upstream(format!(
             "Kugou QR returned unexpected status {other}"
         ))),
     }
 }
 
 /// Refreshes or upgrades a Kugou login token via `/v5/login_by_token`.
-pub(crate) async fn refresh_token(
+pub async fn refresh_token(
     client: &Client,
     secret: &mut KugouAccountSecret,
-) -> Result<KugouProfile, AppError> {
+) -> Result<KugouProfile, ApiError> {
     refresh_token_at(client, secret, LOGIN_TOKEN_ENDPOINT).await
 }
 
@@ -448,7 +449,7 @@ pub(crate) async fn refresh_token_at(
     client: &Client,
     secret: &mut KugouAccountSecret,
     endpoint: &str,
-) -> Result<KugouProfile, AppError> {
+) -> Result<KugouProfile, ApiError> {
     let now_ms = unix_millis()?;
     let now_s = now_ms / 1000;
     let is_lite = secret.edition == KugouEdition::Lite;
@@ -456,7 +457,7 @@ pub(crate) async fn refresh_token_at(
         "clienttime": now_s,
         "token": secret.token,
     }))
-    .map_err(|error| AppError::Failed(format!("Encode Kugou login p3: {error}")))?;
+    .map_err(|error| ApiError::Failed(format!("Encode Kugou login p3: {error}")))?;
     let p3 = if is_lite {
         crypto::aes256_cbc_encrypt_hex(&p3_plain, LOGIN_LITE_KEY, LOGIN_LITE_IV)?
     } else {
@@ -467,7 +468,7 @@ pub(crate) async fn refresh_token_at(
         "clienttime_ms": now_ms,
         "key": temp_key,
     }))
-    .map_err(|error| AppError::Failed(format!("Encode Kugou login pk: {error}")))?;
+    .map_err(|error| ApiError::Failed(format!("Encode Kugou login pk: {error}")))?;
     let pk = crypto::rsa_raw_encrypt_hex(secret.edition, &pk_plain)?;
 
     let mut body_map = serde_json::Map::new();
@@ -502,7 +503,7 @@ pub(crate) async fn refresh_token_at(
     body_map.insert("clienttime_ms".into(), Value::from(now_ms));
 
     let body_text = serde_json::to_string(&Value::Object(body_map))
-        .map_err(|error| AppError::Failed(format!("Encode Kugou login_by_token body: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Encode Kugou login_by_token body: {error}")))?;
     let mut query = BTreeMap::from([
         ("appid".into(), secret.edition.appid().into()),
         ("clienttime".into(), now_s.to_string()),
@@ -523,12 +524,12 @@ pub(crate) async fn refresh_token_at(
         .body(body_text)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("Kugou token refresh failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("Kugou token refresh failed: {error}")))?;
     let text = http::decode_text(response, "Kugou token refresh").await?;
     let payload = decode_kg_envelope(&text)?;
     validate_business_status(&payload)?;
     let Some(data) = payload.get("data").filter(|value| value.is_object()) else {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "Kugou token refresh response is missing data".into(),
         ));
     };
@@ -602,16 +603,16 @@ pub(crate) async fn refresh_token_at(
 }
 
 /// Fetches the signed-in Kugou user's nickname, avatar, and VIP flag.
-pub(crate) async fn fetch_user_detail(
+pub async fn fetch_user_detail(
     client: &Client,
     secret: &KugouAccountSecret,
-) -> Result<KugouProfile, AppError> {
+) -> Result<KugouProfile, ApiError> {
     let now_s = unix_secs()?;
     let pk_plain = serde_json::to_vec(&json!({
         "token": secret.token,
         "clienttime": now_s,
     }))
-    .map_err(|error| AppError::Failed(format!("Encode Kugou user detail p: {error}")))?;
+    .map_err(|error| ApiError::Failed(format!("Encode Kugou user detail p: {error}")))?;
     let p = crypto::rsa_raw_encrypt_hex(secret.edition, &pk_plain)?.to_ascii_uppercase();
     let uid_num = secret.userid.parse::<u64>().unwrap_or(0);
     let body_text = serde_json::to_string(&json!({
@@ -620,7 +621,7 @@ pub(crate) async fn fetch_user_detail(
         "p": p,
         "userid": uid_num,
     }))
-    .map_err(|error| AppError::Failed(format!("Encode Kugou user detail body: {error}")))?;
+    .map_err(|error| ApiError::Failed(format!("Encode Kugou user detail body: {error}")))?;
 
     let mut query = BTreeMap::from([
         ("appid".into(), secret.edition.appid().into()),
@@ -648,14 +649,14 @@ pub(crate) async fn fetch_user_detail(
     .body(body_text)
     .send()
     .await
-    .map_err(|error| AppError::Upstream(format!("Kugou user detail request failed: {error}")))?;
+    .map_err(|error| ApiError::Upstream(format!("Kugou user detail request failed: {error}")))?;
     let text = http::decode_text(response, "Kugou user detail").await?;
     let payload = decode_kg_envelope(&text)?;
     validate_business_status(&payload)?;
     let data = payload
         .get("data")
         .filter(|value| value.is_object())
-        .ok_or_else(|| AppError::Upstream("Kugou user detail response is missing data".into()))?;
+        .ok_or_else(|| ApiError::Upstream("Kugou user detail response is missing data".into()))?;
     Ok(KugouProfile {
         nickname: data
             .get("nickname")
@@ -678,13 +679,13 @@ pub(crate) async fn fetch_user_detail(
 
 /// Parses manually pasted Kugou credentials (Cookie string `token=...; userid=...; dfid=...`,
 /// JSON object, or `userid:token`).
-pub(crate) fn parse_manual_credentials(
+pub fn parse_manual_credentials(
     edition: KugouEdition,
     raw: &str,
-) -> Result<KugouAccountSecret, AppError> {
+) -> Result<KugouAccountSecret, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput(
+        return Err(ApiError::InvalidInput(
             "Kugou credentials must not be empty".into(),
         ));
     }
@@ -697,7 +698,7 @@ pub(crate) fn parse_manual_credentials(
 
     if trimmed.starts_with('{') {
         let value: Value = serde_json::from_str(trimmed)
-            .map_err(|error| AppError::InvalidInput(format!("Invalid Kugou JSON: {error}")))?;
+            .map_err(|error| ApiError::InvalidInput(format!("Invalid Kugou JSON: {error}")))?;
         userid = value_to_id(value.get("userid").or_else(|| value.get("uid")));
         token = value
             .get("token")
@@ -777,10 +778,10 @@ pub(crate) fn parse_manual_credentials(
     let userid = userid
         .filter(|value| value.bytes().all(|b| b.is_ascii_digit()) && value != "0")
         .ok_or_else(|| {
-            AppError::InvalidInput("Kugou credentials must include a numeric userid".into())
+            ApiError::InvalidInput("Kugou credentials must include a numeric userid".into())
         })?;
     let token = token.filter(|value| !value.is_empty()).ok_or_else(|| {
-        AppError::InvalidInput("Kugou credentials must include a non-empty token".into())
+        ApiError::InvalidInput("Kugou credentials must include a non-empty token".into())
     })?;
 
     Ok(KugouAccountSecret {
@@ -815,7 +816,7 @@ fn value_to_id(value: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::test_support::serve_http_once;
+    use sumi_provider_http::test_support::serve_http_once;
 
     #[test]
     fn parses_cookie_json_and_colon_manual_credentials() {

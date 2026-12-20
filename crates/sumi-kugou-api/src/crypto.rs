@@ -12,7 +12,7 @@ use rsa::{PublicKey, pkcs8::DecodePublicKey, traits::PublicKeyParts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::application::AppError;
+use crate::ApiError;
 
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
@@ -113,16 +113,16 @@ impl KugouEdition {
         }
     }
 
-    fn rsa_public_key(self) -> Result<PublicKey, AppError> {
+    fn rsa_public_key(self) -> Result<PublicKey, ApiError> {
         let b64 = match self {
             Self::Standard => STANDARD_RSA_DER_B64,
             Self::Lite => LITE_RSA_DER_B64,
         };
         let der = base64::engine::general_purpose::STANDARD
             .decode(b64)
-            .map_err(|error| AppError::Failed(format!("Decode Kugou RSA key: {error}")))?;
+            .map_err(|error| ApiError::Failed(format!("Decode Kugou RSA key: {error}")))?;
         PublicKey::from_public_key_der(&der)
-            .map_err(|error| AppError::Failed(format!("Parse Kugou RSA key: {error}")))
+            .map_err(|error| ApiError::Failed(format!("Parse Kugou RSA key: {error}")))
     }
 }
 
@@ -195,9 +195,9 @@ pub(crate) fn aes256_cbc_encrypt_hex(
     plaintext: &[u8],
     key: &[u8; 32],
     iv: &[u8; 16],
-) -> Result<String, AppError> {
+) -> Result<String, ApiError> {
     let cipher = Aes256CbcEnc::new_from_slices(key, iv)
-        .map_err(|error| AppError::Failed(format!("Init Kugou AES-256 cipher: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Init Kugou AES-256 cipher: {error}")))?;
     Ok(hex::encode(
         cipher.encrypt_padded_vec_mut::<Pkcs7>(plaintext),
     ))
@@ -205,16 +205,16 @@ pub(crate) fn aes256_cbc_encrypt_hex(
 
 /// Encrypts with an auto-generated 16-char lowercase key whose MD5 (32 ASCII hex bytes)
 /// is used as the AES-256 key and its last 16 bytes as the IV.
-pub(crate) fn aes256_temp_encrypt_hex(plaintext: &[u8]) -> Result<(String, String), AppError> {
+pub(crate) fn aes256_temp_encrypt_hex(plaintext: &[u8]) -> Result<(String, String), ApiError> {
     let temp_key = random_lower(16);
     let derived = md5_hex(temp_key.as_bytes());
     let key: &[u8; 32] = derived
         .as_bytes()
         .try_into()
-        .map_err(|_| AppError::Failed("Derived MD5 key length mismatch".into()))?;
+        .map_err(|_| ApiError::Failed("Derived MD5 key length mismatch".into()))?;
     let iv: &[u8; 16] = derived.as_bytes()[16..32]
         .try_into()
-        .map_err(|_| AppError::Failed("Derived MD5 IV length mismatch".into()))?;
+        .map_err(|_| ApiError::Failed("Derived MD5 IV length mismatch".into()))?;
     let hex = aes256_cbc_encrypt_hex(plaintext, key, iv)?;
     Ok((temp_key, hex))
 }
@@ -223,32 +223,32 @@ pub(crate) fn aes256_temp_encrypt_hex(plaintext: &[u8]) -> Result<(String, Strin
 pub(crate) fn aes256_temp_decrypt_hex(
     hex_cipher: &str,
     temp_key: &str,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<Vec<u8>, ApiError> {
     let derived = md5_hex(temp_key.as_bytes());
     let key: &[u8; 32] = derived
         .as_bytes()
         .try_into()
-        .map_err(|_| AppError::Failed("Derived MD5 key length mismatch".into()))?;
+        .map_err(|_| ApiError::Failed("Derived MD5 key length mismatch".into()))?;
     let iv: &[u8; 16] = derived.as_bytes()[16..32]
         .try_into()
-        .map_err(|_| AppError::Failed("Derived MD5 IV length mismatch".into()))?;
+        .map_err(|_| ApiError::Failed("Derived MD5 IV length mismatch".into()))?;
     let ciphertext = hex::decode(hex_cipher.trim())
-        .map_err(|error| AppError::Upstream(format!("Invalid Kugou AES hex payload: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("Invalid Kugou AES hex payload: {error}")))?;
     let cipher = Aes256CbcDec::new_from_slices(key, iv)
-        .map_err(|error| AppError::Failed(format!("Init Kugou AES-256 decryptor: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Init Kugou AES-256 decryptor: {error}")))?;
     cipher
         .decrypt_padded_vec_mut::<Pkcs7>(&ciphertext)
-        .map_err(|error| AppError::Upstream(format!("Decrypt Kugou AES payload: {error}")))
+        .map_err(|error| ApiError::Upstream(format!("Decrypt Kugou AES payload: {error}")))
 }
 
 /// AES-128-CBC with random 6-char key (`playlistAesEncrypt`), returns `(key, base64)`.
-pub(crate) fn playlist_aes_encrypt(plaintext: &[u8]) -> Result<(String, String), AppError> {
+pub(crate) fn playlist_aes_encrypt(plaintext: &[u8]) -> Result<(String, String), ApiError> {
     let key_seed = random_lower(6);
     let derived = md5_hex(key_seed.as_bytes());
     let key = &derived.as_bytes()[0..16];
     let iv = &derived.as_bytes()[16..32];
     let cipher = Aes128CbcEnc::new_from_slices(key, iv)
-        .map_err(|error| AppError::Failed(format!("Init Kugou AES-128 cipher: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Init Kugou AES-128 cipher: {error}")))?;
     let encrypted = cipher.encrypt_padded_vec_mut::<Pkcs7>(plaintext);
     Ok((
         key_seed,
@@ -260,46 +260,46 @@ pub(crate) fn playlist_aes_encrypt(plaintext: &[u8]) -> Result<(String, String),
 pub(crate) fn playlist_aes_decrypt_raw(
     ciphertext: &[u8],
     key_seed: &str,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<Vec<u8>, ApiError> {
     let derived = md5_hex(key_seed.as_bytes());
     let key = &derived.as_bytes()[0..16];
     let iv = &derived.as_bytes()[16..32];
     let cipher = Aes128CbcDec::new_from_slices(key, iv)
-        .map_err(|error| AppError::Failed(format!("Init Kugou AES-128 decryptor: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Init Kugou AES-128 decryptor: {error}")))?;
     cipher
         .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
-        .map_err(|error| AppError::Upstream(format!("Decrypt Kugou register payload: {error}")))
+        .map_err(|error| ApiError::Upstream(format!("Decrypt Kugou register payload: {error}")))
 }
 
-fn rsa_modpow_block(edition: KugouEdition, block: &[u8]) -> Result<String, AppError> {
+fn rsa_modpow_block(edition: KugouEdition, block: &[u8]) -> Result<String, ApiError> {
     let public_key = edition.rsa_public_key()?;
     let modulus = public_key.n_bytes();
     let exponent = public_key.e_bytes();
     let key_len = modulus.len();
     if block.len() != key_len {
-        return Err(AppError::InvalidInput(
+        return Err(ApiError::InvalidInput(
             "Kugou RSA block length mismatch".into(),
         ));
     }
 
     let bits = u32::try_from(key_len * 8)
-        .map_err(|_| AppError::Failed("Kugou RSA modulus bit length overflow".into()))?;
+        .map_err(|_| ApiError::Failed("Kugou RSA modulus bit length overflow".into()))?;
     let n = BoxedUint::from_be_slice(&modulus, bits)
-        .map_err(|error| AppError::Failed(format!("Build Kugou RSA modulus: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Build Kugou RSA modulus: {error}")))?;
     let e = BoxedUint::from_be_slice(&exponent, bits)
-        .map_err(|error| AppError::Failed(format!("Build Kugou RSA exponent: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Build Kugou RSA exponent: {error}")))?;
     let m = BoxedUint::from_be_slice(block, bits)
-        .map_err(|error| AppError::Failed(format!("Build Kugou RSA message: {error}")))?;
+        .map_err(|error| ApiError::Failed(format!("Build Kugou RSA message: {error}")))?;
     let odd_n = Odd::new(n)
         .into_option()
-        .ok_or_else(|| AppError::Failed("Kugou RSA modulus is not odd".into()))?;
+        .ok_or_else(|| ApiError::Failed("Kugou RSA modulus is not odd".into()))?;
     let params = BoxedMontyParams::new(odd_n);
     let encrypted = BoxedMontyForm::new(m, &params)
         .pow(&e)
         .retrieve()
         .to_be_bytes_trimmed_vartime();
     if encrypted.len() > key_len {
-        return Err(AppError::Failed(
+        return Err(ApiError::Failed(
             "Kugou RSA output exceeded modulus width".into(),
         ));
     }
@@ -309,10 +309,10 @@ fn rsa_modpow_block(edition: KugouEdition, block: &[u8]) -> Result<String, AppEr
 }
 
 /// Right-zero-padded raw RSA (`cryptoRSAEncrypt`), output is lowercase hex.
-pub(crate) fn rsa_raw_encrypt_hex(edition: KugouEdition, data: &[u8]) -> Result<String, AppError> {
+pub(crate) fn rsa_raw_encrypt_hex(edition: KugouEdition, data: &[u8]) -> Result<String, ApiError> {
     let key_len = edition.rsa_public_key()?.size();
     if data.len() > key_len {
-        return Err(AppError::InvalidInput(
+        return Err(ApiError::InvalidInput(
             "Kugou RSA payload exceeds key length".into(),
         ));
     }
@@ -325,10 +325,10 @@ pub(crate) fn rsa_raw_encrypt_hex(edition: KugouEdition, data: &[u8]) -> Result<
 pub(crate) fn rsa_pkcs1_encrypt_hex(
     edition: KugouEdition,
     data: &[u8],
-) -> Result<String, AppError> {
+) -> Result<String, ApiError> {
     let key_len = edition.rsa_public_key()?.size();
     if data.len() + 11 > key_len {
-        return Err(AppError::InvalidInput(
+        return Err(ApiError::InvalidInput(
             "Kugou PKCS1 RSA payload exceeds key length".into(),
         ));
     }

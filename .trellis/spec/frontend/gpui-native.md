@@ -74,6 +74,11 @@ findings belong in the [structural audit](../../research/11-24-gpui-structural-a
   QUEUE without clearing lyrics/artwork; current_queue_entry_id participates in
   highlighting/reply stamps. Revisions own full reads, not a second
   command-completion request. Playback ticks must not clone/scan queue rows.
+  QueueView keeps only rows and current occurrence ID during display and exit.
+  Release rows, scroll state and row geometry when Presence becomes absent.
+  Hidden artist and album grids release indices and invalidate pending work.
+  A running sort may finish but cannot publish an obsolete generation.
+  Back and Forward share a limit of 256 previous destinations.
 - Failed reads retain accepted data. The initial catalog loading state ends after
   a successful read (including an unchanged snapshot) or a failed read. Later
   refreshes retain the accepted presentation.
@@ -341,10 +346,15 @@ Remote art uses AppServices assets: credential-free public HTTP(S), no redirects
 12-second timeout, 16 MiB body cap. Embedded download covers retain NCM CDN policy
 and 5 MiB cap. Common decoder rejects edge >8192, pixels >16*1024*1024 or bytes
 >64 MiB before full raster allocation; this does not bound total process/temporary
-memory. Normalize the standard oriented foreground to edge 2048 (<=16 MiB BGRA),
+memory. The shared decoder admits at most three raster jobs with 128 MiB
+combined source charges, using the larger of native and RGBA pixel bytes.
+The charge lasts through orientation and resizing. The network lane retains six
+slots. A single content-keyed standard RGBA raster (at most 4 MiB) can serve
+the player, Island, taskbar lyrics and taskbar preview on background workers.
+Normalize the standard oriented foreground to edge 1024 (<=4 MiB BGRA),
 with thumbnails <=320. While the full player is visible, one additional cover
 raster may be decoded from the same validated source at 1.5x the DPI-scaled
-displayed cover edge, bounded to 4096 pixels per edge and the same 16 MP/64 MiB decoder limits.
+displayed cover edge, bounded to 2048 pixels per edge and the same 16 MP/64 MiB decoder limits.
 The detail raster is retained only for the current full-player artwork and
 reusable scene across reopen; artwork replacement, scene invalidation or owner
 release retires it. One previous scene/detail may remain during the transition. These are
@@ -406,8 +416,11 @@ artist thumbnails without evicting album covers, playlists or account avatars.
 Normalization runs on the read worker, shared by both lyric surfaces; no duplicate
 raw tree/UI-lock normalization. UTF-16 non-whitespace lengths divide CJK atoms;
 whitespace consumes no duration. lyric_timing/word_spans share timing/UTF-8 ranges,
-while surfaces own layout/geometry. Shape once, paint each glyph once with sampled
-alpha; overlapping dim/bright layers change color.
+while surfaces own layout/geometry. Shape once and use disjoint coverage for
+the foreground highlight. Full-player shadows use a separate cached glyph
+mask (4px below, 6px blur sigma, 20% black). The panel applies its vertical
+fade in device space after row transforms. Translation and whole-line
+romanization each use inactive opacity once, independent of main-line motion.
 
 Layout retains moving indices/reusable visible samples; settled frames reuse
 storage. Transition visibility still scans all trajectories, so total O(visible)
@@ -419,6 +432,12 @@ demand. Active-line text geometry invalidates on source/
 layout/font/scale, retaining byte-range RTL/ligature semantics. Quantize paint scale
 only to 1/2048, exact 0.97/1.0 endpoints, relative error <=1/4096; timing/springs
 stay analytic to bound exact-f32 glyph cache growth.
+Adaptive base font sizes round to 0.25 logical pixels before layout. Fixed sizes
+remain exact. GPUI caps raster bounds at 32,768 entries and the line wrapper pool
+at 128 size keys with four idle wrappers per key. Per window, 32 MiB of glyph
+texture pages or 65,536 glyph and shadow tiles trigger eviction of unused tiles
+after scene replay. Live tiles can exceed the threshold. Image caching remains
+independent and an SVG may keep a shared texture allocated.
 
 Measure and draw wrapped lyrics at the same logical width, font size and line
 height. Apply the animated scale to the entire measured block at paint time.
@@ -492,9 +511,12 @@ requires native proof with transparent body before hide and usable unlock after
 restore. Non-Windows has no cursor task. Transport clocks run only while visible/
 playing; native visibility excludes hidden/minimized, not full occlusion. Quality
 lookup uses identity/revision. Immersive Mode owns one eligible idle timer, cancelled
-when disabled; pointer movement resets it and reveals fullscreen controls. Hovering
-a control does not pause the idle countdown, so the bottom bar and lyric sidebar
-hide with the other fullscreen controls. Crossfade/manual reset own their tasks.
+when disabled. Pointer movement reveals fullscreen controls. Hovering a control
+suspends the countdown until the pointer returns to content. Apple keeps the
+collapse handle, metadata, transport and lower toggles when the top toolbar
+fades. Other layouts hide the bottom bar with the toolbar. Overflowing titles
+scroll after two seconds with 8px edge fades unless reduced motion is enabled.
+Crossfade/manual reset own their tasks.
 Spectrum follows its own spec.
 
 Local lyric preferences normalize/deduplicate without filesystem work, default
@@ -503,7 +525,10 @@ to configure_lyrics; edits neither recreate views nor trigger theme/tags_changed
 Refresh cancels only lyrics/stale errors, retaining artwork. Account changes cancel
 only requests capturing the obsolete NCM account, not local/embedded/cache/QQ/Kugou
 sources. Format badges derive from service source and enter cache identity; a
-repository is not a source badge.
+repository is not a source badge. In all four full-player layouts the format
+badge (NO-LRC when absent) opens the online lyric source preference menu.
+Its checkmark follows the global preference shared with Settings. The badge
+continues to display the format of the loaded lyrics.
 
 The six-tool toolbox dismisses the old tool before destination focus capture.
 Comment reads cancel on close/source/page replacement with generation guards;
@@ -624,6 +649,10 @@ cubic-bezier(0.16,1,0.3,1) entry, 150 ms ease-in exit, 0.96-to-1 scale;
 the backdrop uses its own 200 ms ease-out entry. Callers supply content,
 placement, focus and decisions, and use the sampled geometry/control scale.
 Login, nested Cookie, search and collection description use this same owner.
+The account menu and login dialog share the provider tabs. Keep the menu rail
+icon-only with accessible labels and tooltips. In the login dialog, show localized
+names beside the icons and extend the rail to the bottom of the surface. Use
+the shared top-right dismiss button instead of a separate full-width footer.
 Search retains its top placement and independent logical content-height transition;
 it must not feed scaled measurements back into that transition. BarTabs animates
 its indicator in logical coordinates before scaling the complete control.
@@ -749,11 +778,9 @@ SMTC preference generations increment synchronously on every off/on before wakes
 Reject old callbacks/recreate sessions. Disable/unload/quit unregisters handlers,
 disables controls and clears DisplayUpdater; wrapper drop alone retains thumbnails.
 
-Taskbar preview uses matching shared artwork, one running decoder/pending intent,
-640 px bound and generation guard. HWND cache owns premultiplied pixels/bounded
-DIBs; DWM reads only, taking thumbnail dimensions from lParam. Release RefCell
-borrow before DWM calls. Replacement/disable clears bitmaps/iconic attributes/
-retained preview; failure disables it and a new key may retry.
+Taskbar and Alt+Tab previews use the normal DWM window snapshot. Do not force
+iconic representation or provide a custom iconic bitmap. This keeps preview
+content and card sizing under the same window-based DWM path as other apps.
 
 Hide cancels GPUI drag/native pointer capture before hiding. Sliders cancel on
 visibility/activation without value change/commit. No-left-button DragMove cancels

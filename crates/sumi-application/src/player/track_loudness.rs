@@ -40,8 +40,27 @@ fn calc_safe_replay_gain_db(target_gain_db: f64, peak: Option<f64>, preamp_db: f
     target_gain_db
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ReplayGainMetadata {
+    rg_track_gain: Option<f64>,
+    rg_track_peak: Option<f64>,
+    rg_album_gain: Option<f64>,
+    rg_album_peak: Option<f64>,
+}
+
+impl From<&crate::decoder::TrackMetadata> for ReplayGainMetadata {
+    fn from(metadata: &crate::decoder::TrackMetadata) -> Self {
+        Self {
+            rg_track_gain: metadata.rg_track_gain,
+            rg_track_peak: metadata.rg_track_peak,
+            rg_album_gain: metadata.rg_album_gain,
+            rg_album_peak: metadata.rg_album_peak,
+        }
+    }
+}
+
 pub(super) struct LoadedTrackLoudness<'a> {
-    pub metadata: &'a crate::decoder::TrackMetadata,
+    pub metadata: ReplayGainMetadata,
     pub cached_loudness: Option<&'a CachedLoudness>,
     pub live_loudness: Option<MeasuredLoudnessSnapshot>,
     pub sample_rate: u32,
@@ -196,20 +215,36 @@ pub(super) fn apply_loaded_track_loudness(
     shared_state.mark_loudness_finished();
 }
 
+pub(super) fn pending_loudness_inputs(
+    shared_state: &SharedState,
+    fallback: Option<&crate::decoder::TrackMetadata>,
+) -> (ReplayGainMetadata, Option<CachedLoudness>) {
+    let pending = shared_state
+        .pending_metadata
+        .read()
+        .as_ref()
+        .or(fallback)
+        .map(ReplayGainMetadata::from);
+    let metadata = pending
+        .unwrap_or_else(|| ReplayGainMetadata::from(&shared_state.track_identity().metadata));
+    (
+        metadata,
+        shared_state.pending_cached_loudness.read().clone(),
+    )
+}
+
 pub(super) fn current_track_loudness_inputs(
     shared_state: &SharedState,
     fallback_metadata: Option<&crate::decoder::TrackMetadata>,
-) -> (crate::decoder::TrackMetadata, Option<CachedLoudness>) {
+) -> (ReplayGainMetadata, Option<CachedLoudness>) {
     if shared_state.gapless_swap_pending() {
-        let pending_meta = shared_state.pending_metadata.read().clone();
-        let pending_cached = shared_state.pending_cached_loudness.read().clone();
-        let metadata = pending_meta
-            .or_else(|| fallback_metadata.cloned())
-            .unwrap_or_else(|| shared_state.track_identity().metadata.clone());
-        (metadata, pending_cached)
+        pending_loudness_inputs(shared_state, fallback_metadata)
     } else {
         let identity = shared_state.track_identity();
-        (identity.metadata.clone(), identity.cached_loudness.clone())
+        (
+            ReplayGainMetadata::from(&identity.metadata),
+            identity.cached_loudness.clone(),
+        )
     }
 }
 
@@ -231,7 +266,7 @@ pub(super) fn refresh_loaded_loudness(
         shared_state,
         loudness_state,
         crate::player::track_loudness::LoadedTrackLoudness {
-            metadata: &metadata,
+            metadata,
             cached_loudness: cached_loudness.as_ref(),
             live_loudness,
             sample_rate,
@@ -250,6 +285,37 @@ mod tests {
 
     fn test_shared_state() -> Arc<SharedState> {
         Arc::new(SharedState::new())
+    }
+
+    #[test]
+    fn replay_gain_inputs_only_copy_scalar_tags() {
+        let metadata = TrackMetadata {
+            cover_art: Some(vec![0; 4 * 1024 * 1024]),
+            lyrics: Some("lyrics".into()),
+            rg_track_gain: Some(1.),
+            rg_track_peak: Some(2.),
+            rg_album_gain: Some(3.),
+            rg_album_peak: Some(4.),
+            ..Default::default()
+        };
+        let tags = ReplayGainMetadata::from(&metadata);
+        assert_eq!(
+            [
+                tags.rg_track_gain,
+                tags.rg_track_peak,
+                tags.rg_album_gain,
+                tags.rg_album_peak
+            ],
+            [Some(1.), Some(2.), Some(3.), Some(4.)]
+        );
+        assert!(!std::mem::needs_drop::<ReplayGainMetadata>());
+        let state = test_shared_state();
+        assert_eq!(pending_loudness_inputs(&state, Some(&metadata)).0, tags);
+        *state.pending_metadata.write() = Some(metadata);
+        assert_eq!(
+            pending_loudness_inputs(&state, Some(&TrackMetadata::default())).0,
+            tags
+        );
     }
 
     #[test]
@@ -286,7 +352,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             crate::player::track_loudness::LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: None,
                 live_loudness: None,
                 sample_rate: 44_100,
@@ -315,7 +381,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             crate::player::track_loudness::LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: Some(&cached),
                 live_loudness: None,
                 sample_rate: 44_100,
@@ -348,7 +414,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             crate::player::track_loudness::LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: Some(&cached),
                 live_loudness: None,
                 sample_rate: 44_100,
@@ -377,7 +443,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             crate::player::track_loudness::LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: Some(&cached),
                 live_loudness: None,
                 sample_rate: 44_100,
@@ -408,7 +474,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: None,
                 live_loudness: Some(live),
                 sample_rate: 48_000,
@@ -430,7 +496,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: None,
                 live_loudness: Some(very_quiet),
                 sample_rate: 48_000,
@@ -450,7 +516,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: Some(&cached),
                 live_loudness: Some(live),
                 sample_rate: 48_000,
@@ -484,7 +550,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: Some(&cached),
                 live_loudness: Some(live),
                 sample_rate: 48_000,
@@ -499,7 +565,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: Some(&cached),
                 live_loudness: None,
                 sample_rate: 48_000,
@@ -528,7 +594,7 @@ mod tests {
             &shared_state,
             &loudness_state,
             LoadedTrackLoudness {
-                metadata: &metadata,
+                metadata: (&metadata).into(),
                 cached_loudness: None,
                 live_loudness: Some(live),
                 sample_rate: 44_100,

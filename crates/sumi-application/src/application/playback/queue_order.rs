@@ -103,13 +103,13 @@ pub(crate) fn queue_order_changed(data: &Arc<AppState>) {
     }
     data.changes
         .publish(&[crate::application::changes::Domain::Transport]);
-    let _ = queue_order_changed_with_projection(data, None);
+    queue_order_changed_with_projection(data, None);
 }
 
 pub(crate) fn queue_order_changed_with_projection(
     data: &Arc<AppState>,
     projection: Option<(u64, Vec<QueueEntryRecord>)>,
-) -> Option<Vec<QueueEntryRecord>> {
+) {
     let shared = &data.player_shared;
     shared.release_armed_manual_promote();
     data.playback.advance_intent();
@@ -164,8 +164,7 @@ pub(crate) fn queue_order_changed_with_projection(
         }
     }
     sync_queue_snapshot_from_shared(data, shared);
-    let mut queue_notified = false;
-    let projected_entries = projection.and_then(|(base_revision, mut entries)| {
+    let projection = projection.and_then(|(base_revision, mut entries)| {
         if !projection_valid {
             return None;
         }
@@ -182,17 +181,16 @@ pub(crate) fn queue_order_changed_with_projection(
                 }
             }
         }
-        queue_notified = true;
-        data.changes
-            .publish_queue_delta(base_revision, entries.clone())
-            .then_some(entries)
+        Some((base_revision, entries))
     });
-    if !queue_notified {
+    if let Some((base_revision, entries)) = projection {
+        // A stale base publishes a full invalidation in the same revision.
+        data.changes.publish_queue_delta(base_revision, entries);
+    } else {
         data.changes
             .publish(&[crate::application::changes::Domain::Queue]);
     }
     data.changes.notify_queue_updated();
-    projected_entries
 }
 
 pub(crate) fn emit_queue_updated_from_shared(shared: &Arc<SharedState>) {

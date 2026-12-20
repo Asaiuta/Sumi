@@ -1,5 +1,5 @@
 //! Queue-owned admission, lazy provider resolution and ordered publication.
-use super::{AppError, AppServices, QueueService, Ticket, queue_order};
+use super::{AppError, AppServices, QueueItem, QueueService, Ticket};
 use crate::track_metadata::ProviderTrackMetadata;
 use crate::{
     TrackId,
@@ -8,7 +8,6 @@ use crate::{
         changes::Domain,
         jobs::Cancellation,
         ncm::{queue_resolver::QueueSession, types::NcmAccountIdentity},
-        playback::load,
         state::{AppState, PlaybackIntentToken},
     },
 };
@@ -55,6 +54,7 @@ pub struct QueueTrack {
 
 struct Preparation {
     state: Arc<AppState>,
+    cancel: Cancellation,
     deadline: Instant,
     intent: Option<PlaybackIntentToken>,
     ncm: Option<QueueSession>,
@@ -63,6 +63,7 @@ struct Preparation {
 impl Preparation {
     fn check_current(&self) -> Result<(), AppError> {
         self.state.closing.check()?;
+        self.cancel.check()?;
         if Instant::now() >= self.deadline {
             return Err(AppError::Timeout("Queue preparation timed out".into()));
         }
@@ -110,6 +111,7 @@ impl Preparation {
         let result = tokio::select! {
             biased;
             _ = self.state.closing.cancelled() => Err(AppError::Cancelled),
+            _ = self.cancel.cancelled() => Err(AppError::Cancelled),
             result = tokio::time::timeout_at(self.deadline.into(), resolve) =>
                 result.unwrap_or_else(|_| Err(AppError::Timeout("Queue preparation timed out".into()))),
         };
@@ -126,17 +128,69 @@ impl QueueService {
         action: QueueAction,
     ) -> Result<Ticket<()>, AppError> {
         let needs_ncm = tracks.iter().any(|track| track.id.ncm().is_some());
+        let entries = inputs(account.and_then(|account| account.user_id), tracks)?;
+        self.submit_queue(
+            entries.len(),
+            needs_ncm,
+            account,
+            action,
+            Cancellation::default(),
+            move |_| Ok(entries),
+        )
+    }
+
+    /// Preserve mixed-list positions and apply the normal source checks on the control lane.
+    pub fn queue_items(
+        &self,
+        items: Vec<QueueItem>,
+        account: Option<NcmAccountIdentity>,
+        action: QueueAction,
+        cancel: Cancellation,
+    ) -> Result<Ticket<()>, AppError> {
+        let needs_ncm = items.iter().any(QueueItem::needs_ncm);
+        let user = account.and_then(|account| account.user_id);
+        validate_count(items.len())?;
+        self.submit_queue(
+            items.len(),
+            needs_ncm,
+            account,
+            action,
+            cancel,
+            move |state| {
+                items
+                    .into_iter()
+                    .map(|item| match item {
+                        QueueItem::Source(source) => super::resolve_input(state, &source),
+                        QueueItem::Online(track) => {
+                            online_track(user, *track).map(QueueEntryInput::online_pending)
+                        }
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    fn submit_queue(
+        &self,
+        count: usize,
+        needs_ncm: bool,
+        account: Option<NcmAccountIdentity>,
+        action: QueueAction,
+        cancel: Cancellation,
+        prepare_entries: impl FnOnce(&AppState) -> Result<Vec<QueueEntryInput>, AppError>
+        + Send
+        + 'static,
+    ) -> Result<Ticket<()>, AppError> {
         if needs_ncm && account.is_none() {
             return Err(AppError::InvalidInput(
                 "NetEase queue requires the selected account identity".into(),
             ));
         }
-        let mut entries = inputs(account.and_then(|account| account.user_id), tracks)?;
-        if matches!(action, QueueAction::PlayNow) && entries.len() != 1 {
+        if matches!(action, QueueAction::PlayNow) && count != 1 {
             return Err(AppError::InvalidInput("Play now requires one track".into()));
         }
         if let Some(index) = action.start()
-            && index >= entries.len()
+            && index >= count
         {
             return Err(AppError::InvalidInput(
                 "Playback position is outside the list".into(),
@@ -150,6 +204,12 @@ impl QueueService {
             &state.control,
             move || {
                 admission.closing.check()?;
+                cancel.check()?;
+                if Instant::now() >= deadline {
+                    return Err(AppError::Timeout("Queue preparation timed out".into()));
+                }
+                let entries = prepare_entries(&admission)?;
+                cancel.check()?;
                 if Instant::now() >= deadline {
                     return Err(AppError::Timeout("Queue preparation timed out".into()));
                 }
@@ -166,23 +226,21 @@ impl QueueService {
                 };
                 let prepared = Preparation {
                     state: admission,
+                    cancel,
                     deadline,
                     intent,
                     ncm,
                 };
                 prepared.check_current()?;
-                Ok(prepared)
+                Ok((prepared, entries))
             },
             move |receive| async move {
-                let prepared =
+                let (prepared, mut entries) =
                     wait_for_admission(&owned, deadline, async { receive?.result().await }).await?;
-                if let Some(index) = action.start() {
-                    let online = entries[index]
-                        .online_track()
-                        .ok_or_else(|| {
-                            AppError::InvalidInput("Online track identifier is missing".into())
-                        })?
-                        .clone();
+                if let Some(index) = action.start()
+                    && let QueueEntryInput::OnlinePending(online) = &entries[index]
+                {
+                    let online = online.clone();
                     let path = prepared.resolve(&online).await?;
                     entries[index] = QueueEntryInput::resolved_online(path, online);
                 }
@@ -243,6 +301,7 @@ impl QueueService {
             };
             let prepared = Preparation {
                 state: admission,
+                cancel: Cancellation::default(),
                 deadline,
                 intent: Some(intent),
                 ncm,
@@ -269,6 +328,7 @@ impl QueueService {
                 {
                     return Err(AppError::Conflict("The queue has changed".into()));
                 }
+                record_provider_stream_source(state, &stream_url, track.track_id);
                 state.changes.publish(&[Domain::Queue]);
                 state
                     .app_db
@@ -281,11 +341,11 @@ impl QueueService {
     }
 }
 
-async fn wait_for_admission(
+async fn wait_for_admission<T>(
     state: &AppState,
     deadline: Instant,
-    admission: impl std::future::Future<Output = Result<Preparation, AppError>>,
-) -> Result<Preparation, AppError> {
+    admission: impl std::future::Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
     tokio::select! {
         biased;
         _ = state.closing.cancelled() => Err(AppError::Cancelled),
@@ -294,15 +354,20 @@ async fn wait_for_admission(
     }
 }
 
-pub(crate) fn inputs(
-    user_id: Option<u64>,
-    tracks: Vec<QueueTrack>,
-) -> Result<Vec<QueueEntryInput>, AppError> {
-    if tracks.is_empty() || tracks.len() > 10_000 {
+fn validate_count(count: usize) -> Result<(), AppError> {
+    if count == 0 || count > 10_000 {
         return Err(AppError::InvalidInput(
             "The playlist is empty or exceeds 10,000 tracks".into(),
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn inputs(
+    user_id: Option<u64>,
+    tracks: Vec<QueueTrack>,
+) -> Result<Vec<QueueEntryInput>, AppError> {
+    validate_count(tracks.len())?;
     tracks
         .into_iter()
         .map(|track| online_track(user_id, track).map(QueueEntryInput::online_pending))
@@ -328,24 +393,39 @@ fn online_track(user_id: Option<u64>, track: QueueTrack) -> Result<OnlineQueueTr
     })
 }
 
+fn record_provider_stream_source(state: &AppState, stream_url: &str, track_id: TrackId) {
+    if track_id.ncm().is_some() || !crate::source_policy::looks_like_http_url(stream_url) {
+        return;
+    }
+    if let Err(error) = state
+        .app_db
+        .record_online_track_source(stream_url, track_id, None)
+    {
+        log::warn!(
+            "Failed to persist online track source for {}: {error}",
+            track_id.provider()
+        );
+    }
+}
+
 fn commit_entries(
     state: &Arc<AppState>,
     entries: Vec<QueueEntryInput>,
     action: QueueAction,
 ) -> Result<(), AppError> {
+    for entry in &entries {
+        if let QueueEntryInput::Path {
+            path,
+            online: Some(online),
+            ..
+        } = entry
+        {
+            record_provider_stream_source(state, path, online.track_id);
+        }
+    }
     match action {
         QueueAction::Play(index) => {
-            super::cancel_pending_entry_before_queue_mutation(state, None)?;
-            let inserted = state
-                .app_db
-                .replace_online_queue("active", &entries, None)
-                .map_err(AppError::from)?;
-            queue_order::queue_order_changed(state);
-            let entry = state
-                .app_db
-                .queue_entry_by_id("active", inserted[index])?
-                .ok_or_else(|| AppError::NotFound("The playlist is empty".into()))?;
-            load::load_queue_entry_for_playback(state, entry, true)?;
+            QueueService::replace_entries_and_play_on_control(state, entries, None, index, None)?;
         }
         QueueAction::PlayNow => {
             QueueService::play_entry_now_on_control(

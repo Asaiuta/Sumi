@@ -243,24 +243,41 @@ impl Render for RepositoryDialog {
                             ),
                     )
                     .child(
-                        p.footer().child(
-                            ActionButton::labeled(
-                                "refresh-lyric-repository",
-                                crate::tr!("settings.lyric_repository_refresh"),
-                                32.,
-                            )
-                            .icon(Icon::Refresh)
-                            .scaled(p.scale)
-                            .disabled(empty)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.client.refresh_lyrics();
-                                crate::feedback::show(
-                                    crate::tm!("settings.lyric_repository_refreshed"),
-                                    false,
-                                    cx,
-                                );
-                            })),
-                        ),
+                        p.footer()
+                            .items_center()
+                            .when(!empty, |footer| {
+                                footer.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(p.unit(12.))
+                                        .line_height(p.unit(16.))
+                                        .text_color(rgb(colors.muted))
+                                        .child(crate::typography::label(crate::tr!(
+                                            "settings.lyric_repository_refresh_hint"
+                                        ))),
+                                )
+                            })
+                            .child(
+                                ActionButton::labeled(
+                                    "refresh-lyric-repository",
+                                    crate::tr!("settings.lyric_repository_refresh"),
+                                    32.,
+                                )
+                                .icon(Icon::Refresh)
+                                .scaled(p.scale)
+                                .disabled(empty)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.client.refresh_lyrics();
+                                        crate::feedback::show(
+                                            crate::tm!("settings.lyric_repository_refreshed"),
+                                            false,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
                     ),
                 ),
         )

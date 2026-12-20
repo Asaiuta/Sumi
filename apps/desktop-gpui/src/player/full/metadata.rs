@@ -247,6 +247,16 @@ impl InfoLink {
         ink: u32,
         player: &WeakEntity<PlayerView>,
     ) -> Stateful<Div> {
+        self.link(id, ink, player, false)
+    }
+
+    fn link(
+        &self,
+        id: impl Into<ElementId>,
+        ink: u32,
+        player: &WeakEntity<PlayerView>,
+        apple_artist: bool,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .min_w_0()
@@ -258,8 +268,14 @@ impl InfoLink {
                     .tab_index(0)
                     .tab_stop(true)
                     .cursor_pointer()
-                    .text_color(tint(ink, 0.6))
-                    .hover(|style| style.text_color(rgb(ink)).underline())
+                    .when(!apple_artist, |el| el.text_color(tint(ink, 0.6)))
+                    .hover(move |style| {
+                        if apple_artist {
+                            style.text_color(tint(ink, 0.8))
+                        } else {
+                            style.text_color(rgb(ink)).underline()
+                        }
+                    })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         let _ = player.update(cx, |player, cx| {
@@ -274,7 +290,7 @@ impl InfoLink {
 }
 
 impl TrackMetadata {
-    pub fn artists(&self, ink: u32, player: &WeakEntity<PlayerView>) -> Div {
+    pub fn artists(&self, ink: u32, player: &WeakEntity<PlayerView>, apple: bool) -> Div {
         div()
             .min_w_0()
             .flex()
@@ -286,9 +302,13 @@ impl TrackMetadata {
                     .flex()
                     .items_center()
                     .when(index > 0, |el| {
-                        el.child(div().px(px(4.)).opacity(0.5).child("/"))
+                        if apple {
+                            el.child(", ")
+                        } else {
+                            el.child(div().px(px(4.)).opacity(0.5).child("/"))
+                        }
                     })
-                    .child(artist.render(("full-artist", index), ink, player))
+                    .child(artist.link(("full-artist", index), ink, player, apple))
             }))
     }
 
@@ -299,7 +319,7 @@ impl TrackMetadata {
                 .items_center()
                 .gap(px(4.))
                 .px(px(6.))
-                .py(px(4.))
+                .py(px(TrackInfoStyle::BADGE_PADDING_Y))
                 .rounded(px(6.))
                 .border_1()
                 .border_color(tint(ink, 0.3))
@@ -342,6 +362,36 @@ impl TrackMetadata {
                         });
                     }),
             )
-            .when_some(self.lyric, |el, lyric| el.child(badge(lyric)))
+            .child(crate::menu::dropdown_trigger(
+                "full-lyric-source-menu",
+                badge(self.lyric.unwrap_or("NO-LRC"))
+                    .id("full-lyric-source")
+                    .tab_index(0)
+                    .tab_stop(true)
+                    .role(Role::Button)
+                    .aria_label(crate::tr!("settings.option_lyric_source_preference"))
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(tint(ink, 0.6))),
+                Anchor::BottomCenter,
+                move |menu, _, cx| lyric_source_menu(menu.cover_select(ink), cx),
+            ))
     }
+}
+
+fn lyric_source_menu(mut menu: crate::menu::Menu, cx: &App) -> crate::menu::Menu {
+    use sumi_application::application::assets::LyricSourcePreference;
+    let current = cx
+        .global::<crate::preferences::Preferences>()
+        .lyric_resolution
+        .source_preference;
+    for mode in LyricSourcePreference::ALL {
+        menu = menu.item(
+            MenuItem::new(crate::preferences::lyric_source_label(mode))
+                .checked(mode == current)
+                .on_click(move |_, _, cx| {
+                    crate::preferences::change(cx, |p| p.lyric_resolution.source_preference = mode);
+                }),
+        );
+    }
+    menu
 }

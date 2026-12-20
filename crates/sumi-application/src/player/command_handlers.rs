@@ -346,6 +346,7 @@ fn handle_load_error_command(shared_state: &Arc<SharedState>, generation: u64, m
         return;
     };
     log::error!("Async load failed: {}", message);
+    shared_state.record_source_failure(generation);
     shared_state
         .loading
         .is_loading
@@ -359,7 +360,6 @@ fn handle_load_error_command(shared_state: &Arc<SharedState>, generation: u64, m
         .load_error_count
         .fetch_add(1, Ordering::Relaxed);
     *shared_state.loading.load_error.write() = Some(message);
-    shared_state.state.store(PlayerState::Stopped);
     shared_state
         .events
         .event_flags
@@ -642,6 +642,7 @@ mod tests {
             .load_progress
             .store(61, Ordering::Relaxed);
         fixture.shared_state.state.store(PlayerState::Playing);
+        fixture.shared_state.begin_source_open(42.5);
 
         let mut backend = TestBackend;
         handle_audio_command(
@@ -681,6 +682,12 @@ mod tests {
             1
         );
         assert_eq!(fixture.shared_state.state.load(), PlayerState::Stopped);
+        assert_eq!(
+            fixture.shared_state.failed_source(),
+            Some((PlayerState::Playing, 42.5))
+        );
+        fixture.shared_state.next_load_generation();
+        assert!(fixture.shared_state.failed_source().is_none());
         assert_ne!(
             fixture
                 .shared_state

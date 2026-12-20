@@ -1,5 +1,10 @@
 # Asset provenance
 
+## Account providers
+
+`icons/providers/` contains simplified marks drawn for Sumi's account switcher.
+Each uses a 24-unit grid, rounded strokes and `currentColor` for theme tinting.
+
 ## Temporary Sumi mark
 
 icons/sumi.svg is based on the user-provided square SVG. Its background card and border are removed, and the foreground bars use currentColor so the native views can apply the active accent color. The center bar uses the same 65% opacity as the inner bars to balance the mark with the Poppins Medium wordmark.

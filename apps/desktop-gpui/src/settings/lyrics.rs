@@ -376,27 +376,8 @@ impl SettingsView {
             .global::<Preferences>()
             .lyric_resolution
             .source_preference;
-        let source_options =
-            sumi_application::application::assets::LyricSourcePreference::ALL.map(|mode| {
-                let key = match mode {
-                    sumi_application::application::assets::LyricSourcePreference::Auto => {
-                        "settings.lyric_source_preference_auto"
-                    }
-                    sumi_application::application::assets::LyricSourcePreference::Qq => {
-                        "settings.lyric_source_preference_qq"
-                    }
-                    sumi_application::application::assets::LyricSourcePreference::Kugou => {
-                        "settings.lyric_source_preference_kugou"
-                    }
-                    sumi_application::application::assets::LyricSourcePreference::Ncm => {
-                        "settings.lyric_source_preference_ncm"
-                    }
-                    sumi_application::application::assets::LyricSourcePreference::Track => {
-                        "settings.lyric_source_preference_track"
-                    }
-                };
-                crate::i18n::text(key).to_owned()
-            });
+        let source_options = sumi_application::application::assets::LyricSourcePreference::ALL
+            .map(|mode| preferences::lyric_source_label(mode).to_owned());
         let lyric_source_preference = self.row(
             settings::LYRIC_SOURCE_PREFERENCE,
             move |_window, _cx| {

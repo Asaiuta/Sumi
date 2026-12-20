@@ -1,11 +1,14 @@
-use super::{QueueAction, QueueTrack};
+use super::{Cancellation, QueueAction, QueueItem, QueueTrack};
 use crate::track_metadata::ProviderTrackMetadata;
 use crate::{
     TrackId,
     app_database::QueueEntrySource,
     application::{
-        AppError, AppServices, ncm::types::NcmAccountIdentity, state::AppState,
-        test_support::playback_test_state,
+        AppError, AppServices,
+        ncm::types::NcmAccountIdentity,
+        queue::QueueSource,
+        state::AppState,
+        test_support::{playback_test_state, write_wave},
     },
 };
 use std::{
@@ -33,6 +36,99 @@ async fn finish(state: Arc<AppState>, directory: PathBuf) {
     state.control.drain().unwrap();
     drop(state);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn mixed_queue_starts_selected_local_occurrence_without_resolving_providers() {
+    let (state, directory) = playback_test_state("mixed-queue-offline");
+    let services = AppServices::from_state(&state);
+    state.online.jobs.close();
+    let path = directory.join("local.wav");
+    write_wave(&path, 1);
+    let local = QueueItem::Source(QueueSource {
+        path: path.to_string_lossy().into_owned(),
+        source_key: None,
+    });
+    let qq = TrackId::from_parts("qq", "003ABCD1234567").unwrap();
+    let kugou = TrackId::from_parts("kugou", "0123456789abcdef0123456789abcdef").unwrap();
+    let items = vec![
+        local.clone(),
+        QueueItem::Online(Box::new(track(qq))),
+        local,
+        QueueItem::Online(Box::new(track(kugou))),
+    ];
+    services
+        .queue()
+        .queue_items(items, None, QueueAction::Play(2), Cancellation::default())
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let rows = state.app_db.list_queue_entries("active").unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].source.path(), rows[2].source.path());
+    assert_eq!(
+        state.player_shared.current_queue_entry_id(),
+        Some(rows[2].entry_id)
+    );
+    for (index, id) in [(1, qq), (3, kugou)] {
+        assert_eq!(rows[index].track_id(), Some(id));
+        assert_eq!(rows[index].source.path(), None);
+        assert_eq!(rows[index].title.as_deref(), Some("Fixture track"));
+    }
+    drop(services);
+    finish(state, directory).await;
+}
+
+#[tokio::test]
+async fn cancelled_mixed_queue_cannot_replace_the_current_list() {
+    let (state, directory) = playback_test_state("mixed-queue-cancel");
+    let services = AppServices::from_state(&state);
+    let cancel = Cancellation::default();
+    let path = directory.join("local.wav");
+    write_wave(&path, 1);
+    let (release, wait) = mpsc::channel();
+    let blocker = state
+        .control
+        .submit(move || {
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let pending = services
+        .queue()
+        .queue_items(
+            vec![QueueItem::Source(QueueSource {
+                path: path.to_string_lossy().into_owned(),
+                source_key: None,
+            })],
+            None,
+            QueueAction::Play(0),
+            cancel.clone(),
+        )
+        .unwrap();
+    // Place cancellation after admission but before the asynchronous commit.
+    let cancelled = state
+        .control
+        .submit(move || {
+            cancel.cancel();
+            Ok(())
+        })
+        .unwrap();
+    release.send(()).unwrap();
+    blocker.result().await.unwrap();
+    cancelled.result().await.unwrap();
+    assert!(matches!(pending.result().await, Err(AppError::Cancelled)));
+    assert!(
+        state
+            .app_db
+            .list_queue_entries("active")
+            .unwrap()
+            .is_empty()
+    );
+    drop(services);
+    finish(state, directory).await;
 }
 
 #[tokio::test]

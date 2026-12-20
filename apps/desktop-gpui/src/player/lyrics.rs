@@ -422,7 +422,7 @@ impl LyricView {
                     height: frame.panel_height,
                     motion: rows
                         .iter()
-                        .map(|_| LineMotion::new(0., false, 0.2))
+                        .map(|_| LineMotion::new(0., false, frame.style.inactive_opacity))
                         .collect(),
                     wraps,
                     rows,
@@ -604,7 +604,6 @@ impl LyricView {
         let content_left = frame.font_size + lane_left + (lane_width - content_width) * anchor;
         let (hover_left, hover_top, hover_width, hover_height) =
             hover_bounds(content_left, content_width, row_height, frame.font_size);
-        let fade = edge_alpha((y + row_height / 2.) / frame.panel_height);
         let time = frame.clock.seek(line.time);
         let blur_half_pixels = if frame.style.blur && !blur_suppressed && !active {
             blur_radius_half_pixels(index.abs_diff(active_anchor))
@@ -618,7 +617,7 @@ impl LyricView {
             size: frame.font_size,
             weight: frame.style.weight,
             ink: self.ink,
-            opacity: fade,
+            opacity: 1.,
             inactive: frame.style.inactive_opacity,
             alignment,
             fade_width: frame.style.word_fade_width,
@@ -640,7 +639,7 @@ impl LyricView {
         let animate = self.playback.playing && frame.position < frame.clock.end();
         for (part_index, part) in row_text(line, frame.style).enumerate() {
             let (size, line_height) = part.metrics(frame.font_size, frame.secondary_size);
-            let (timed, estimate_end, opacity, effects) = match part {
+            let (timed, estimate_end, effects) = match part {
                 RowText::Main(line) => (
                     uses_karaoke(frame.style, active, line).then_some(line.into()),
                     frame.style.auto_timing.then(|| {
@@ -649,32 +648,23 @@ impl LyricView {
                             .get(index + 1)
                             .map_or(self.playback.duration, |next| next.time)
                     }),
-                    if active { fade } else { alpha * fade },
                     active,
                 ),
                 RowText::Background(subline, _) => (
                     uses_timed_subline(frame.style, subline)
                         .then(|| lyric_text::TimedText::from_subline(subline)),
                     None,
-                    alpha * frame.style.inactive_opacity * fade,
                     true,
                 ),
-                RowText::Auxiliary(_, _) => (
-                    None,
-                    None,
-                    alpha * frame.style.inactive_opacity * fade,
-                    false,
-                ),
+                RowText::Auxiliary(_, _) => (None, None, false),
             };
             let (element, part_wake) = layout.update(cx, |layout, _| {
                 let key = (index, part_index);
-                // Plain main text follows the whole-line motion when the
-                // active row has no timed rendering.
-                let opacity = if timed.is_none() && matches!(part, RowText::Main(_)) {
-                    alpha * fade
-                } else {
-                    opacity
-                };
+                let opacity = part.opacity(
+                    alpha,
+                    frame.style.inactive_opacity,
+                    active && timed.is_some(),
+                );
                 let part_alignment = if lane_count > 2
                     && part.speaker().is_some()
                     && frame.style.alignment == crate::preferences::LyricAlignment::Auto
@@ -830,11 +820,11 @@ impl Render for LyricView {
         crate::render_probe::record(crate::render_probe::LYRIC);
         if !crate::visibility::is_visible(window, cx) {
             self.wake = None;
-            return div().id("player-lyrics-scroll-panel");
+            return div().id("player-lyrics-scroll-panel").into_any_element();
         }
         let (panel, wake) = self.panel(window, cx);
         self.schedule(wake, window, cx);
-        panel
+        super::lyric_glyph_effects::panel(panel).into_any_element()
     }
 }
 
@@ -863,16 +853,6 @@ impl PlayerView {
             .w(px(geometry.width))
             .h(px(geometry.height))
             .child(self.lyric_view.clone())
-    }
-}
-
-fn edge_alpha(position: f32) -> f32 {
-    match position {
-        p if p < 0.05 => (p / 0.05 * 0.6).max(0.),
-        p if p < 0.1 => 0.6 + (p - 0.05) / 0.05 * 0.4,
-        p if p <= 0.75 => 1.,
-        p if p < 0.85 => 1. - (p - 0.75) / 0.1 * 0.4,
-        p => ((1. - p) / 0.15 * 0.6).max(0.),
     }
 }
 

@@ -9,13 +9,6 @@ use super::{
     catalog::{ResolvedCatalogStream, stream},
     changes::Domain,
     jobs::{Cancellation, Ticket},
-    providers::{
-        kugou::{
-            KugouEdition,
-            auth::{self as kugou_auth, KugouAccountSecret, KugouQrChallenge, KugouQrPoll},
-        },
-        qq_auth::{self, QqAccountSecret, QqQrChallenge, QqQrPoll},
-    },
     state::AppState,
 };
 use crate::{
@@ -36,11 +29,15 @@ const AUTH_DEADLINE: Duration = Duration::from_secs(15);
 const STREAM_DEADLINE: Duration = Duration::from_secs(12);
 
 pub use crate::app_database::ProviderAccountSummary;
-pub use crate::application::providers::{
-    kugou::KugouEdition as KugouAccountEdition,
-    kugou::auth::KugouQrChallenge as KugouLoginChallenge,
-    qq_auth::QqQrChallenge as QqLoginChallenge,
+pub use sumi_kugou_api::{
+    KugouEdition as KugouAccountEdition, auth::KugouQrChallenge as KugouLoginChallenge,
 };
+use sumi_kugou_api::{
+    KugouEdition,
+    auth::{self as kugou_auth, KugouAccountSecret, KugouQrChallenge, KugouQrPoll},
+};
+pub use sumi_qq_api::auth::QqQrChallenge as QqLoginChallenge;
+use sumi_qq_api::auth::{self as qq_auth, QqAccountSecret, QqQrChallenge, QqQrPoll};
 
 #[derive(Clone, Debug)]
 pub enum ProviderLoginOutcome {
@@ -112,7 +109,9 @@ impl ProviderAccountService {
         let deadline = Instant::now() + AUTH_DEADLINE;
         state.online.jobs.spawn_drain(async move {
             run_bounded(&owned.closing, &cancel, deadline, async {
-                kugou_auth::begin_qr_login(&client, edition).await
+                kugou_auth::begin_qr_login(&client, edition)
+                    .await
+                    .map_err(AppError::from)
             })
             .await
         })
@@ -129,7 +128,9 @@ impl ProviderAccountService {
         let deadline = Instant::now() + AUTH_DEADLINE;
         state.online.jobs.spawn_drain(async move {
             let polled = run_bounded(&owned.closing, &cancel, deadline, async {
-                kugou_auth::poll_qr_login(&client, &challenge).await
+                kugou_auth::poll_qr_login(&client, &challenge)
+                    .await
+                    .map_err(AppError::from)
             })
             .await?;
             match polled {
@@ -269,7 +270,9 @@ impl ProviderAccountService {
         let deadline = Instant::now() + AUTH_DEADLINE;
         state.online.jobs.spawn_drain(async move {
             run_bounded(&owned.closing, &cancel, deadline, async {
-                qq_auth::begin_qr_login(&client).await
+                qq_auth::begin_qr_login(&client)
+                    .await
+                    .map_err(AppError::from)
             })
             .await
         })
@@ -286,7 +289,9 @@ impl ProviderAccountService {
         let deadline = Instant::now() + AUTH_DEADLINE;
         state.online.jobs.spawn_drain(async move {
             let polled = run_bounded(&owned.closing, &cancel, deadline, async {
-                qq_auth::poll_qr_login(&client, &challenge.qrsig).await
+                qq_auth::poll_qr_login(&client, &challenge.qrsig)
+                    .await
+                    .map_err(AppError::from)
             })
             .await?;
             match polled {
@@ -330,7 +335,9 @@ impl ProviderAccountService {
             let secret: QqAccountSecret = serde_json::from_str(&record.secret_json)
                 .map_err(|_| AppError::Unauthorized("Stored QQ credentials are invalid".into()))?;
             let (next_secret, profile) = run_bounded(&owned.closing, &cancel, deadline, async {
-                qq_auth::refresh_credential(&client, &secret).await
+                qq_auth::refresh_credential(&client, &secret)
+                    .await
+                    .map_err(AppError::from)
             })
             .await?;
             let merged_profile = qq_auth::QqProfile {

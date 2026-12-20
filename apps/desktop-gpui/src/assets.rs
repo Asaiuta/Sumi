@@ -3,6 +3,9 @@ use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
+    NetEaseMusic,
+    QqMusic,
+    KugouMusic,
     Server,
     Lock,
     Unlock,
@@ -136,6 +139,9 @@ pub enum Icon {
 impl Icon {
     pub const fn path(self) -> &'static str {
         match self {
+            Self::NetEaseMusic => "icons/providers/netease.svg",
+            Self::QqMusic => "icons/providers/qq-music.svg",
+            Self::KugouMusic => "icons/providers/kugou.svg",
             Self::Server => "icons/next/server.svg",
             Self::Lock => "icons/next/lock.svg",
             Self::Unlock => "icons/next/unlock.svg",
@@ -275,6 +281,9 @@ macro_rules! asset {
     };
 }
 static ASSETS: &[(&str, &[u8])] = &[
+    asset!("icons/providers/netease.svg"),
+    asset!("icons/providers/qq-music.svg"),
+    asset!("icons/providers/kugou.svg"),
     asset!("icons/next/server.svg"),
     asset!("icons/next/lock.svg"),
     asset!("icons/next/unlock.svg"),

@@ -1,11 +1,12 @@
 //! QQ Music pure-HTTPS ptlogin QR authentication, credential refresh, and manual
 //! Cookie/JSON credential parsing (without MQTT).
 
-use crate::application::{AppError, providers::http};
+use crate::ApiError;
 use reqwest::{Client, Url, header::SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
+use sumi_provider_http as http;
 
 const PTLOGIN_HOST: &str = "https://xui.ptlogin2.qq.com";
 const LOGIN_JUMP: &str = "https://graph.qq.com/oauth2.0/login_jump";
@@ -169,9 +170,9 @@ fn cookie_from_headers(
     found
 }
 
-fn trusted_https_url(raw: &str, expected_host: &str, expected_path: &str) -> Result<Url, AppError> {
+fn trusted_https_url(raw: &str, expected_host: &str, expected_path: &str) -> Result<Url, ApiError> {
     let url = Url::parse(raw)
-        .map_err(|_| AppError::Upstream("QQ ptlogin returned an invalid redirect URL".into()))?;
+        .map_err(|_| ApiError::Upstream("QQ ptlogin returned an invalid redirect URL".into()))?;
     if url.scheme() != "https"
         || url.host_str() != Some(expected_host)
         || url.port().is_some()
@@ -180,16 +181,16 @@ fn trusted_https_url(raw: &str, expected_host: &str, expected_path: &str) -> Res
         || url.path() != expected_path
         || url.fragment().is_some()
     {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin redirect destination is not allowed".into(),
         ));
     }
     Ok(url)
 }
 
-fn validate_png(bytes: &[u8]) -> Result<(), AppError> {
+fn validate_png(bytes: &[u8]) -> Result<(), ApiError> {
     if bytes.len() < 32 || bytes.len() > MAX_QR_PNG_BYTES || !bytes.starts_with(&PNG_SIGNATURE) {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin QR response is not a valid PNG".into(),
         ));
     }
@@ -204,7 +205,7 @@ fn validate_png(bytes: &[u8]) -> Result<(), AppError> {
         || height == 0
         || height > 2048
     {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin QR image header is invalid".into(),
         ));
     }
@@ -212,13 +213,13 @@ fn validate_png(bytes: &[u8]) -> Result<(), AppError> {
 }
 
 /// Parses `ptuiCB('a','b',...)` strictly without executing script.
-pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
+pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, ApiError> {
     let trimmed = body.trim().trim_end_matches(';').trim();
     let Some(inner) = trimmed
         .strip_prefix("ptuiCB(")
         .and_then(|rest| rest.strip_suffix(')'))
     else {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin poll response is malformed".into(),
         ));
     };
@@ -226,7 +227,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
     let mut values = Vec::new();
     while !rest.is_empty() {
         let Some(after_open) = rest.strip_prefix('\'') else {
-            return Err(AppError::Upstream(
+            return Err(ApiError::Upstream(
                 "QQ ptlogin poll argument is malformed".into(),
             ));
         };
@@ -241,7 +242,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
                 }
                 '\\' => {
                     let Some((_, escaped)) = chars.next() else {
-                        return Err(AppError::Upstream(
+                        return Err(ApiError::Upstream(
                             "QQ ptlogin poll escape is incomplete".into(),
                         ));
                     };
@@ -257,7 +258,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
                                 .zip(h2)
                                 .and_then(|(a, b)| u8::from_str_radix(&format!("{a}{b}"), 16).ok())
                             else {
-                                return Err(AppError::Upstream(
+                                return Err(ApiError::Upstream(
                                     "QQ ptlogin poll hex escape is invalid".into(),
                                 ));
                             };
@@ -267,7 +268,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
                             let mut hex_str = String::with_capacity(4);
                             for _ in 0..4 {
                                 let Some((_, c)) = chars.next() else {
-                                    return Err(AppError::Upstream(
+                                    return Err(ApiError::Upstream(
                                         "QQ ptlogin poll unicode escape is incomplete".into(),
                                     ));
                                 };
@@ -277,7 +278,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
                                 .ok()
                                 .and_then(char::from_u32)
                                 .ok_or_else(|| {
-                                    AppError::Upstream(
+                                    ApiError::Upstream(
                                         "QQ ptlogin poll unicode escape is invalid".into(),
                                     )
                                 })?;
@@ -287,7 +288,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
                     }
                 }
                 '\r' | '\n' => {
-                    return Err(AppError::Upstream(
+                    return Err(ApiError::Upstream(
                         "QQ ptlogin poll argument contains newline".into(),
                     ));
                 }
@@ -295,7 +296,7 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
             }
         }
         let Some(end) = closed_at else {
-            return Err(AppError::Upstream(
+            return Err(ApiError::Upstream(
                 "QQ ptlogin poll string is unterminated".into(),
             ));
         };
@@ -305,18 +306,18 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
             break;
         }
         let Some(after_comma) = rest.strip_prefix(',') else {
-            return Err(AppError::Upstream(
+            return Err(ApiError::Upstream(
                 "QQ ptlogin poll separator is missing".into(),
             ));
         };
         if values.len() >= 7 {
-            return Err(AppError::Upstream(
+            return Err(ApiError::Upstream(
                 "QQ ptlogin poll returned too many arguments".into(),
             ));
         }
         rest = after_comma.trim_start();
         if rest.is_empty() {
-            return Err(AppError::Upstream(
+            return Err(ApiError::Upstream(
                 "QQ ptlogin poll has trailing comma".into(),
             ));
         }
@@ -326,14 +327,14 @@ pub(crate) fn parse_ptui_cb(body: &str) -> Result<Vec<String>, AppError> {
         || values[0].len() > 9
         || !values[0].bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin poll payload has invalid shape".into(),
         ));
     }
     Ok(values)
 }
 
-pub(crate) async fn begin_qr_login(client: &Client) -> Result<QqQrChallenge, AppError> {
+pub async fn begin_qr_login(client: &Client) -> Result<QqQrChallenge, ApiError> {
     let random_t: f64 = rand::random();
     let response = client
         .get(format!("{PTLOGIN_HOST}/ssl/ptqrshow"))
@@ -352,23 +353,23 @@ pub(crate) async fn begin_qr_login(client: &Client) -> Result<QqQrChallenge, App
         .header("User-Agent", WEB_PLAYER_UA)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ ptlogin QR request failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ ptlogin QR request failed: {error}")))?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "QQ ptlogin QR returned HTTP {}",
             response.status()
         )));
     }
     let qrsig = cookie_from_headers(response.headers(), "qrsig", "ptlogin2.qq.com")
-        .ok_or_else(|| AppError::Upstream("QQ ptlogin QR response is missing qrsig".into()))?;
+        .ok_or_else(|| ApiError::Upstream("QQ ptlogin QR response is missing qrsig".into()))?;
     let png_bytes = http::decode_bytes(response, "QQ ptlogin QR").await?;
     validate_png(&png_bytes)?;
     Ok(QqQrChallenge { qrsig, png_bytes })
 }
 
-pub(crate) async fn poll_qr_login(client: &Client, qrsig: &str) -> Result<QqQrPoll, AppError> {
+pub async fn poll_qr_login(client: &Client, qrsig: &str) -> Result<QqQrPoll, ApiError> {
     if !valid_cookie_value(qrsig) {
-        return Err(AppError::InvalidInput("QQ ptlogin qrsig is invalid".into()));
+        return Err(ApiError::InvalidInput("QQ ptlogin qrsig is invalid".into()));
     }
     let ptqrtoken = hash33(qrsig, 0).to_string();
     let response = client
@@ -385,17 +386,17 @@ pub(crate) async fn poll_qr_login(client: &Client, qrsig: &str) -> Result<QqQrPo
         .header("Cookie", format!("qrsig={qrsig}"))
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ ptlogin poll failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ ptlogin poll failed: {error}")))?;
     let body = http::decode_text(response, "QQ ptlogin poll").await?;
     if body.len() > MAX_PTUI_BYTES {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin poll response is too large".into(),
         ));
     }
     let args = parse_ptui_cb(&body)?;
     let code: i64 = args[0]
         .parse()
-        .map_err(|_| AppError::Upstream("QQ ptlogin poll status code is invalid".into()))?;
+        .map_err(|_| ApiError::Upstream("QQ ptlogin poll status code is invalid".into()))?;
     match code {
         66 => Ok(QqQrPoll::Waiting),
         67 => Ok(QqQrPoll::Scanned),
@@ -409,7 +410,7 @@ pub(crate) async fn poll_qr_login(client: &Client, qrsig: &str) -> Result<QqQrPo
                 profile,
             })
         }
-        other => Err(AppError::Upstream(format!(
+        other => Err(ApiError::Upstream(format!(
             "QQ ptlogin returned unexpected status {other}"
         ))),
     }
@@ -418,15 +419,15 @@ pub(crate) async fn poll_qr_login(client: &Client, qrsig: &str) -> Result<QqQrPo
 async fn exchange_ptlogin_credential(
     client: &Client,
     check_sig_url: Url,
-) -> Result<(QqAccountSecret, QqProfile), AppError> {
+) -> Result<(QqAccountSecret, QqProfile), ApiError> {
     let checked = client
         .get(check_sig_url)
         .header("User-Agent", WEB_PLAYER_UA)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ ptlogin check_sig failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ ptlogin check_sig failed: {error}")))?;
     if checked.status() != reqwest::StatusCode::FOUND {
-        return Err(AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "QQ ptlogin check_sig returned HTTP {}",
             checked.status()
         )));
@@ -441,7 +442,7 @@ async fn exchange_ptlogin_credential(
     let p_skey = cookie_from_headers(checked.headers(), "p_skey", "graph.qq.com");
     let pt_oauth_token = cookie_from_headers(checked.headers(), "pt_oauth_token", "graph.qq.com");
     let (Some(p_uin), Some(p_skey), Some(pt_oauth_token)) = (p_uin, p_skey, pt_oauth_token) else {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin check_sig did not return graph.qq.com cookies".into(),
         ));
     };
@@ -452,9 +453,9 @@ async fn exchange_ptlogin_credential(
         .header("User-Agent", WEB_PLAYER_UA)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ ptlogin login_jump failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ ptlogin login_jump failed: {error}")))?;
     if jumped.status() != reqwest::StatusCode::OK {
-        return Err(AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "QQ ptlogin login_jump returned HTTP {}",
             jumped.status()
         )));
@@ -489,7 +490,7 @@ async fn exchange_ptlogin_credential(
     );
     let auth_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| AppError::Failed(format!("System clock error: {error}")))?
+        .map_err(|error| ApiError::Failed(format!("System clock error: {error}")))?
         .as_millis()
         .to_string();
     let g_tk = hash33(&p_skey, 5381).to_string();
@@ -520,9 +521,9 @@ async fn exchange_ptlogin_credential(
         ])
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ ptlogin authorize failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ ptlogin authorize failed: {error}")))?;
     if authorized.status() != reqwest::StatusCode::FOUND {
-        return Err(AppError::Upstream(format!(
+        return Err(ApiError::Upstream(format!(
             "QQ ptlogin authorize returned HTTP {}",
             authorized.status()
         )));
@@ -547,12 +548,12 @@ async fn exchange_ptlogin_credential(
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
     {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQ ptlogin authorization code is missing or malformed".into(),
         ));
     }
     if states.len() != 1 || states[0] != state {
-        return Err(AppError::Upstream("QQ ptlogin state mismatch".into()));
+        return Err(ApiError::Upstream("QQ ptlogin state mismatch".into()));
     }
 
     let payload_body = serde_json::to_string(&json!({
@@ -568,7 +569,7 @@ async fn exchange_ptlogin_credential(
             "param": { "code": codes[0] }
         }
     }))
-    .map_err(|error| AppError::Failed(format!("Encode QQLogin body: {error}")))?;
+    .map_err(|error| ApiError::Failed(format!("Encode QQLogin body: {error}")))?;
 
     let exchanged = client
         .post(MUSICU_URL)
@@ -577,29 +578,29 @@ async fn exchange_ptlogin_credential(
         .body(payload_body)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQLogin exchange failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQLogin exchange failed: {error}")))?;
     let body: Value = http::decode_json(exchanged, "QQLogin").await?;
     if body.get("code").and_then(Value::as_i64) != Some(0)
         || body.pointer("/req/code").and_then(Value::as_i64) != Some(0)
     {
-        return Err(AppError::Upstream(
+        return Err(ApiError::Upstream(
             "QQLogin rejected the authorization code".into(),
         ));
     }
     let data = body
         .pointer("/req/data")
         .filter(|value| value.is_object())
-        .ok_or_else(|| AppError::Upstream("QQLogin response is missing data".into()))?;
+        .ok_or_else(|| ApiError::Upstream("QQLogin response is missing data".into()))?;
     parse_credential_payload(data, 2)
 }
 
 /// Refreshes an existing QQ Music credential using `music.login.LoginServer/Login`.
-pub(crate) async fn refresh_credential(
+pub async fn refresh_credential(
     client: &Client,
     secret: &QqAccountSecret,
-) -> Result<(QqAccountSecret, QqProfile), AppError> {
+) -> Result<(QqAccountSecret, QqProfile), ApiError> {
     if !secret.can_refresh() {
-        return Err(AppError::Unauthorized(
+        return Err(ApiError::Unauthorized(
             "QQ credential has no refresh token; please sign in again".into(),
         ));
     }
@@ -641,9 +642,9 @@ pub(crate) async fn refresh_credential(
         .json(&body)
         .send()
         .await
-        .map_err(|error| AppError::Upstream(format!("QQ credential refresh failed: {error}")))?;
+        .map_err(|error| ApiError::Upstream(format!("QQ credential refresh failed: {error}")))?;
     let payload: Value = http::decode_json(response, "QQ credential refresh").await?;
-    let data = super::qq::req_0_data(&payload, "credential refresh")?;
+    let data = crate::req_0_data(&payload, "credential refresh")?;
     let (mut next, profile) = parse_credential_payload(data, secret.login_type)?;
     if next.openid.is_none() {
         next.openid = secret.openid.clone();
@@ -663,7 +664,7 @@ pub(crate) async fn refresh_credential(
 fn parse_credential_payload(
     data: &Value,
     fallback_login_type: u32,
-) -> Result<(QqAccountSecret, QqProfile), AppError> {
+) -> Result<(QqAccountSecret, QqProfile), ApiError> {
     let musicid = normalize_uin(
         data.get("str_musicid")
             .and_then(Value::as_str)
@@ -677,14 +678,14 @@ fn parse_credential_payload(
             })
             .as_deref(),
     )
-    .ok_or_else(|| AppError::Upstream("QQ login payload is missing a valid musicid".into()))?;
+    .ok_or_else(|| ApiError::Upstream("QQ login payload is missing a valid musicid".into()))?;
     let musickey = data
         .get("musickey")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| AppError::Upstream("QQ login payload is missing musickey".into()))?;
+        .ok_or_else(|| ApiError::Upstream("QQ login payload is missing musickey".into()))?;
     let login_type = data
         .get("loginType")
         .and_then(Value::as_u64)
@@ -736,10 +737,10 @@ fn normalize_uin(raw: Option<&str>) -> Option<String> {
 }
 
 /// Parses manually pasted QQ Music credentials (Cookie header or JSON object).
-pub(crate) fn parse_manual_credentials(raw: &str) -> Result<QqAccountSecret, AppError> {
+pub fn parse_manual_credentials(raw: &str) -> Result<QqAccountSecret, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput(
+        return Err(ApiError::InvalidInput(
             "QQ credentials must not be empty".into(),
         ));
     }
@@ -754,7 +755,7 @@ pub(crate) fn parse_manual_credentials(raw: &str) -> Result<QqAccountSecret, App
 
     if trimmed.starts_with('{') {
         let value: Value = serde_json::from_str(trimmed)
-            .map_err(|error| AppError::InvalidInput(format!("Invalid QQ JSON: {error}")))?;
+            .map_err(|error| ApiError::InvalidInput(format!("Invalid QQ JSON: {error}")))?;
         musicid = normalize_uin(
             value
                 .get("str_musicid")
@@ -811,12 +812,12 @@ pub(crate) fn parse_manual_credentials(raw: &str) -> Result<QqAccountSecret, App
     }
 
     let musicid = musicid.ok_or_else(|| {
-        AppError::InvalidInput("QQ credentials must include uin or qqmusic_uin".into())
+        ApiError::InvalidInput("QQ credentials must include uin or qqmusic_uin".into())
     })?;
     let musickey = musickey
         .filter(|key| valid_cookie_value(key))
         .ok_or_else(|| {
-            AppError::InvalidInput("QQ credentials must include qqmusic_key or qm_keyst".into())
+            ApiError::InvalidInput("QQ credentials must include qqmusic_key or qm_keyst".into())
         })?;
     Ok(QqAccountSecret {
         musicid,

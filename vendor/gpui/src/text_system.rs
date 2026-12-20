@@ -230,6 +230,10 @@ impl Drop for MissingGlyphReceiver {
     }
 }
 
+const MAX_RASTER_BOUNDS: usize = 32_768;
+const MAX_WRAPPER_KEYS: usize = 128;
+const MAX_WRAPPERS_PER_KEY: usize = 4;
+
 /// The GPUI text rendering sub system.
 pub struct TextSystem {
     platform_text_system: Arc<dyn PlatformTextSystem>,
@@ -521,9 +525,8 @@ impl TextSystem {
         let lock = &mut self.wrapper_pool.lock();
         let font_id = self.resolve_font(&font);
         let char_widths = lock
-            .entry(FontIdWithSize { font_id, font_size })
-            .or_default()
-            .pop()
+            .get_mut(&FontIdWithSize { font_id, font_size })
+            .and_then(Vec::pop)
             .unwrap_or_default();
         let wrapper = LineWrapper::new(font_id, font_size, self.clone(), char_widths);
 
@@ -545,6 +548,9 @@ impl TextSystem {
         } else {
             let mut raster_bounds = RwLockUpgradableReadGuard::upgrade(raster_bounds);
             let bounds = self.platform_text_system.glyph_raster_bounds(params)?;
+            if raster_bounds.len() >= MAX_RASTER_BOUNDS {
+                raster_bounds.clear();
+            }
             raster_bounds.insert(params.clone(), bounds);
             Ok(bounds)
         }
@@ -1055,13 +1061,18 @@ impl Drop for LineWrapperHandle {
     fn drop(&mut self) {
         let mut state = self.text_system.wrapper_pool.lock();
         let wrapper = self.wrapper.take().unwrap();
-        state
-            .get_mut(&FontIdWithSize {
-                font_id: wrapper.font_id,
-                font_size: wrapper.font_size,
-            })
-            .unwrap()
-            .push(wrapper.into_char_widths());
+        let key = FontIdWithSize {
+            font_id: wrapper.font_id,
+            font_size: wrapper.font_size,
+        };
+        // An outstanding wrapper may outlive eviction of its size.
+        if state.len() >= MAX_WRAPPER_KEYS && !state.contains_key(&key) {
+            state.clear();
+        }
+        let pool = state.entry(key).or_default();
+        if pool.len() < MAX_WRAPPERS_PER_KEY {
+            pool.push(wrapper.into_char_widths());
+        }
     }
 }
 
@@ -1567,6 +1578,17 @@ pub(crate) mod font_resolution_tests {
 mod line_wrapper_pool_tests {
     use super::*;
     use crate::NoopTextSystem;
+
+    #[test]
+    fn wrapper_pool_bounds_keys_and_accepts_a_late_return() {
+        let system = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+        let held = system.line_wrapper(font(".ZedMono"), px(12.));
+        for index in 0..=MAX_WRAPPER_KEYS {
+            drop(system.line_wrapper(font(".ZedMono"), px(20. + index as f32)));
+        }
+        drop(held);
+        assert!(system.wrapper_pool.lock().len() <= MAX_WRAPPER_KEYS);
+    }
 
     #[test]
     fn pooled_line_wrappers_do_not_retain_text_system() {

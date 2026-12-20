@@ -1,11 +1,6 @@
 //! Win32 boundary for the existing GPUI main HWND. No GPUI state is borrowed here.
 //! Call every method on the window thread, outside an App/Window update borrow.
-use std::{
-    cell::{Cell, RefCell},
-    marker::PhantomData,
-    ptr::NonNull,
-    rc::Rc,
-};
+use std::{cell::Cell, marker::PhantomData, ptr::NonNull, rc::Rc};
 
 use anyhow::{Context, Result, bail, ensure};
 use windows::{
@@ -57,7 +52,6 @@ struct CallbackState {
     attached: Cell<bool>,
     owned_by_host: Cell<bool>,
     hotkey_generation: Cell<u64>,
-    cover_preview: RefCell<super::taskbar_preview::Cache>,
 }
 
 pub struct NativeHost {
@@ -119,7 +113,6 @@ impl NativeHost {
             attached: Cell::new(false),
             owned_by_host: Cell::new(true),
             hotkey_generation: Cell::new(0),
-            cover_preview: RefCell::new(super::taskbar_preview::Cache::default()),
         })));
         let mut host = Self {
             hwnd,
@@ -206,34 +199,6 @@ impl NativeHost {
         }
         if let Some(taskbar) = &mut self.taskbar {
             taskbar.sync(snapshot, dark_menu_icons())?;
-        }
-        Ok(())
-    }
-
-    pub fn set_cover_preview(&mut self, pixels: Option<image::RgbaImage>) -> Result<()> {
-        self.ensure_window()?;
-        let enabled = pixels.is_some();
-        // Publish pixels before enabling DWM callbacks, and release the RefCell
-        // borrow before entering Win32 (which can synchronously reenter us).
-        unsafe {
-            self.callback
-                .as_ref()
-                .cover_preview
-                .borrow_mut()
-                .set_image(pixels)?;
-        }
-        if let Err(error) = super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), enabled)
-        {
-            unsafe {
-                *self.callback.as_ref().cover_preview.borrow_mut() = Default::default();
-            }
-            if enabled
-                && let Err(rollback) =
-                    super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), false)
-            {
-                log::error!("Cannot disable failed taskbar cover preview: {rollback:#}");
-            }
-            return Err(error);
         }
         Ok(())
     }
@@ -433,12 +398,6 @@ impl Drop for NativeHost {
         self.media = None;
         self.taskbar = None;
         unsafe {
-            if let Err(error) =
-                super::taskbar_preview::set_window_preview(self.hwnd.0.cast(), false)
-            {
-                log::debug!("Could not disable the taskbar preview during shutdown: {error}");
-            }
-            *self.callback.as_ref().cover_preview.borrow_mut() = Default::default();
             // NIM_DELETE identifies a shell resource by (HWND, id); it remains
             // necessary even if the owner HWND has already been destroyed.
             if self.tray_present && !Shell_NotifyIconW(NIM_DELETE, &self.notify_data()).as_bool() {
@@ -503,21 +462,6 @@ unsafe extern "system" fn subclass_proc(
         // The second process requires an acknowledgement only after the bounded
         // owner queue accepted the action.
         return LRESULT(isize::from(admitted));
-    }
-    if matches!(
-        message,
-        super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL
-            | super::taskbar_preview::WM_DWMSENDICONICLIVEPREVIEWBITMAP
-    ) {
-        let handled = super::taskbar_preview::send_iconic_message(
-            hwnd.0.cast(),
-            message,
-            lparam.0,
-            &state.cover_preview,
-        );
-        if handled {
-            return LRESULT(0);
-        }
     }
     let event = if message == WM_HOTKEY {
         super::hotkeys::native::event_action(wparam.0).map(|action| Event::Hotkey {
@@ -949,101 +893,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires Windows DWM; uses a hidden owned HWND without activation"]
-    fn iconic_messages_submit_cached_cover_bitmaps_to_dwm() {
-        use windows::core::w;
-
-        struct HiddenWindow(HWND);
-        impl Drop for HiddenWindow {
-            fn drop(&mut self) {
-                // SAFETY: this test owns the hidden HWND and destroys it once in Drop.
-                if let Err(error) = unsafe { DestroyWindow(self.0) } {
-                    log::warn!("Could not destroy the hidden test window: {error}");
-                }
-            }
-        }
-
-        let window = HiddenWindow(unsafe {
-            CreateWindowExW(
-                Default::default(),
-                w!("STATIC"),
-                w!("Sumi DWM preview contract"),
-                WS_OVERLAPPEDWINDOW,
-                0,
-                0,
-                320,
-                200,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap()
-        });
-        let (sender, _) = async_channel::bounded(1);
-        let mut cache = super::super::taskbar_preview::Cache::default();
-        cache
-            .set_image(Some(image::RgbaImage::from_pixel(
-                64,
-                32,
-                image::Rgba([32, 160, 80, 255]),
-            )))
-            .unwrap();
-        let state = Box::new(CallbackState {
-            sender,
-            wake_message: 0xc001,
-            tray_message: 0xc002,
-            taskbar_created: 0xc003,
-            taskbar_button_created: 0xc004,
-            attached: Cell::new(true),
-            owned_by_host: Cell::new(true),
-            hotkey_generation: Cell::new(0),
-            cover_preview: RefCell::new(cache),
-        });
-        let pointer = (&*state as *const CallbackState) as usize;
-        super::super::taskbar_preview::set_window_preview(window.0.0.cast(), true).unwrap();
-        let thumb = unsafe {
-            subclass_proc(
-                window.0,
-                super::super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL,
-                WPARAM(0),
-                LPARAM((120isize << 16) | 80),
-                SUBCLASS_ID,
-                pointer,
-            )
-        };
-        let preview = unsafe {
-            subclass_proc(
-                window.0,
-                super::super::taskbar_preview::WM_DWMSENDICONICLIVEPREVIEWBITMAP,
-                WPARAM(0),
-                LPARAM(0),
-                SUBCLASS_ID,
-                pointer,
-            )
-        };
-        assert_eq!(
-            state.cover_preview.borrow().cached_thumbnail_size(),
-            Some((120, 80))
-        );
-        assert!(super::super::taskbar_preview::send_iconic_message(
-            window.0.0.cast(),
-            super::super::taskbar_preview::WM_DWMSENDICONICTHUMBNAIL,
-            (120isize << 16) | 80,
-            &state.cover_preview,
-        ));
-        assert!(super::super::taskbar_preview::send_iconic_message(
-            window.0.0.cast(),
-            super::super::taskbar_preview::WM_DWMSENDICONICLIVEPREVIEWBITMAP,
-            0,
-            &state.cover_preview,
-        ));
-        assert_eq!(thumb.0, 0);
-        assert_eq!(preview.0, 0);
-        super::super::taskbar_preview::set_window_preview(window.0.0.cast(), false).unwrap();
-    }
-
-    #[test]
     fn embedded_icon_directory_selects_a_bounded_image() {
         let icons = [
             include_bytes!("../../assets/tray/sumi-light.ico").as_slice(),
@@ -1070,7 +919,6 @@ mod tests {
             attached: Cell::new(true),
             owned_by_host: Cell::new(true),
             hotkey_generation: Cell::new(0),
-            cover_preview: RefCell::new(super::super::taskbar_preview::Cache::default()),
         });
         let pointer = (&*state as *const CallbackState) as usize;
         let anchor = u32::from((-1200i16) as u16) | (450u32 << 16);
@@ -1141,7 +989,6 @@ mod tests {
             attached: Cell::new(true),
             owned_by_host: Cell::new(true),
             hotkey_generation: Cell::new(0),
-            cover_preview: RefCell::new(super::super::taskbar_preview::Cache::default()),
         });
         let pointer = (&*state as *const CallbackState) as usize;
         let call = || unsafe {

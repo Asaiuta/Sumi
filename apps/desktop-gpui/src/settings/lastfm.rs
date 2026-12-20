@@ -343,14 +343,7 @@ impl LastFm {
         let account = view
             .row_with_detail(
                 services::settings::LASTFM_ACCOUNT,
-                move |description| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(view.unit(4.))
-                        .child(crate::typography::label(status_message))
-                        .child(crate::typography::label(description))
-                },
+                move |_| crate::typography::label(status_message),
                 move |_, _| {
                     ActionButton::labeled("lastfm-account-action", action_label, 32.)
                         .scaled(scale)

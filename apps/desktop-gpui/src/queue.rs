@@ -7,10 +7,7 @@ use crate::controls::{standard, tint};
 use crate::theme::tokens;
 use crate::{
     menu::{ContextMenuExt, MenuItem},
-    service_adapter::{
-        Client, Command,
-        state::{Playback, Snapshot},
-    },
+    service_adapter::{Client, Command},
     theme::circle,
 };
 use gpui_kit::base::{
@@ -48,8 +45,8 @@ fn entry_label(entry: &QueueEntryRecord) -> String {
         })
 }
 
-pub(crate) fn entry_is_current(entry: &QueueEntryRecord, playback: &Playback) -> bool {
-    playback.current_queue_entry_id == Some(entry.entry_id)
+pub(crate) fn entry_is_current(entry: &QueueEntryRecord, current_entry_id: Option<i64>) -> bool {
+    current_entry_id == Some(entry.entry_id)
 }
 
 #[derive(Clone, Debug)]
@@ -67,7 +64,8 @@ struct RowInteraction {
 }
 pub struct QueueView {
     client: Arc<Client>,
-    snapshot: Arc<Snapshot>,
+    entries: Arc<Vec<Arc<QueueEntryRecord>>>,
+    current_entry_id: Option<i64>,
     scroll: VirtualListScrollHandle,
     row_sizes: Rc<Vec<Size<Pixels>>>,
     list_shape: (usize, bool),
@@ -93,18 +91,14 @@ impl QueueView {
             if !this.open {
                 return;
             }
-            let snapshot = this.client.state.snapshot();
-            let changed = !Arc::ptr_eq(&snapshot.catalog.queue, &this.snapshot.catalog.queue)
-                || this.snapshot.playback.current_queue_entry_id
-                    != snapshot.playback.current_queue_entry_id;
-            this.snapshot = snapshot;
-            if changed {
+            if this.refresh_entries() {
                 cx.notify();
             }
         });
         Self {
-            client: client.clone(),
-            snapshot: client.state.snapshot(),
+            client,
+            entries: Default::default(),
+            current_entry_id: None,
             scroll: VirtualListScrollHandle::new(),
             row_sizes: Rc::new(Vec::new()),
             list_shape: (0, false),
@@ -118,19 +112,41 @@ impl QueueView {
             _updates: updates_task,
         }
     }
+    fn refresh_entries(&mut self) -> bool {
+        let snapshot = self.client.state.snapshot();
+        let current = snapshot.playback.current_queue_entry_id;
+        let changed = !Arc::ptr_eq(&self.entries, &snapshot.catalog.queue)
+            || self.current_entry_id != current;
+        self.entries = snapshot.catalog.queue.clone();
+        self.current_entry_id = current;
+        changed
+    }
+
+    fn release_entries(&mut self) {
+        if self.list_shape != (0, false)
+            || !self.entries.is_empty()
+            || self.current_entry_id.is_some()
+            || !self.row_sizes.is_empty()
+        {
+            self.entries = Default::default();
+            self.current_entry_id = None;
+            self.row_sizes = Default::default();
+            self.list_shape = (0, false);
+            self.scroll = VirtualListScrollHandle::new();
+        }
+    }
+
     pub fn configure(&mut self, open: bool, full: bool, ink: u32, cx: &mut Context<Self>) {
         if self.open != open || self.full != full || self.ink != ink {
             if !open || self.full != full {
                 self.drag.finish();
             }
             if open && !self.open {
-                self.snapshot = self.client.state.snapshot();
+                self.refresh_entries();
                 let current = self
-                    .snapshot
-                    .catalog
-                    .queue
+                    .entries
                     .iter()
-                    .position(|entry| entry_is_current(entry, &self.snapshot.playback))
+                    .position(|entry| entry_is_current(entry, self.current_entry_id))
                     .unwrap_or(0);
                 self.scroll
                     .scroll_to_item(current + usize::from(full), ScrollStrategy::Center);
@@ -150,7 +166,7 @@ impl QueueView {
             self.scroll.offset().y,
             leading_spacer,
             row_height,
-            self.snapshot.catalog.queue.len(),
+            self.entries.len(),
         )
     }
     fn drag_move(&mut self, event: &DragMoveEvent<QueueDrag>, cx: &mut Context<Self>) {
@@ -197,23 +213,19 @@ impl QueueView {
         };
         let gap = session.gap;
         let Some(source_index) = self
-            .snapshot
-            .catalog
-            .queue
+            .entries
             .iter()
             .position(|entry| entry.entry_id == dragged.entry_id)
         else {
             return;
         };
-        let gap = gap.min(self.snapshot.catalog.queue.len());
+        let gap = gap.min(self.entries.len());
         if gap == source_index || gap == source_index + 1 {
             cx.notify();
             return;
         }
         let placement = self
-            .snapshot
-            .catalog
-            .queue
+            .entries
             .get(gap)
             .map(|entry| sumi_application::app_database::QueueMovePlacement::Before(entry.entry_id))
             .unwrap_or(sumi_application::app_database::QueueMovePlacement::End);
@@ -263,11 +275,11 @@ mod tests {
             ..Playback::default()
         };
 
-        assert!(entry_is_current(&first, &playback));
-        assert!(!entry_is_current(&second, &playback));
+        assert!(entry_is_current(&first, playback.current_queue_entry_id));
+        assert!(!entry_is_current(&second, playback.current_queue_entry_id));
 
         playback.current_queue_entry_id = Some(12);
-        assert!(!entry_is_current(&first, &playback));
-        assert!(entry_is_current(&second, &playback));
+        assert!(!entry_is_current(&first, playback.current_queue_entry_id));
+        assert!(entry_is_current(&second, playback.current_queue_entry_id));
     }
 }

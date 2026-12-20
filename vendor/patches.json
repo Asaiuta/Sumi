@@ -13,22 +13,28 @@
           "src/app.rs": "ca0e824f480b40c998b0bc6687af4029eee9f379b68e24b621993498fc3e46df",
           "src/app/test_context.rs": "5e499f8c05c6c8cb21fb847f695f43c5d17770647075457c2018bd467f310132",
           "src/assets.rs": "e00b738489433bff8638f580b87ed752a090c8df5ce8a97d190311157181d432",
+          "src/color.rs": "248b447edab83b34f83325d59a951ea7f89a97599dd75865b376ff19c8be0315",
           "src/element.rs": "8d72f91e9cb7dfd578e70a15bfa5e788bffb7f5810123129a1a7b8517659a071",
           "src/elements/div.rs": "234070a9653f114f84e1574dde54d8fa388fd5b41f613fc42b69ebdf54ff5066",
           "src/path_builder.rs": "7ee56c41cde887971299c9ad0551a227a696d26d7370d7b7ad48df38ad5846b3",
           "src/path_winding.rs": "f87c90771d3cac20416b23429d1c1746cbe728ebe8e526094b62068620e08dbc",
-          "src/platform.rs": "a4cbb0178a2fcd18942e9ad8cacb1562ef8d7bbbbc887cfdb54bc5b5ef6d5d90",
+          "src/platform.rs": "f50dc2373a2505c8128fac88c8bd5a51e925b0f2b06575ca5fe5f2bdad63716f",
           "src/platform/threaded_dispatcher.rs": "ff25cc73c63527e943fdb1f4d03e6a5288ed07b53d32ab25e77956e5709aa392",
           "src/profiler.rs": "79ff86413a5f8f7d9c0279253e3572d50d304b202894eda38040cc3ef96a0487",
           "src/profiler/hang.rs": "04d35df9e9666c2799689258c728708bb0a2d54dc5da2f150ac1024a65aefd5c",
           "src/profiler/journal.rs": "fa7d6553174c5899799f67b8d44be823f5b76ade5ea585de2010e2ef1dae3dd9",
-          "src/scene.rs": "e4f1bfac8dc6d35395cd812df9a0f7ebc0842001308de2443e4fdbd6194148d3",
+          "src/scene.rs": "6a98eb5f952ccdab98a6db014aade82b5d63ccbbc29812a4b026627150fefb13",
+          "src/text_system.rs": "6897aa9a71af268a85c9a12126ef7efe414f5a341dacc8b6731e36bc10d12dbd",
           "src/text_system/line_layout.rs": "7b7ab90d4bf54d6a4056a3a05d1d42f37e014318a96af2aaf8d611483fdf4f51",
           "src/view.rs": "a9a5a895b76a0ba41873be01f3a3e7cb8778720ada8621126b9186091f69091b",
-          "src/window.rs": "002f97aebbfda8c02ceed0969acdb5da271068f7e4be13363cc6d36ee3db131f",
+          "src/window.rs": "9ab84a859b5f26796889074696a3efd09eb47cb66d1718237e302d6534e1907a",
           "src/window/native_view.rs": "ea05c2731f0fe8752aa761fd5d377a3b76dcdf4a1c21f03833a5571ee4f7dda4"
         },
-        "added": {},
+        "added": {
+          "src/scene/alpha_mask.rs": "71920ac19650c149ee151bfab111bc9127fd4463acf164ae0a41b3cd5f49442c",
+          "src/window/glyph_atlas.rs": "4edca89c56d2a18b4aa2d25f71684764fa703163c275c2ae706e746255b64b92",
+          "src/window/glyph_shadow.rs": "2d6377d68353af66bab3fef2e08eebe69d14b2d3ae70208a4ee96efea61ddea4"
+        },
         "removed": [
           "Cargo.lock",
           "examples/README.md",
@@ -103,7 +109,7 @@
       "changes": {
         "modified": {
           "src/dispatcher.rs": "b76e5383643061a8ed4cde8a3ded13d81adcb7ca2fdb32a65b64b606edcef37c",
-          "src/events.rs": "44c7756418420f94090fd6696107a966ceaf73b426a29b16fd6afed3c605a12f",
+          "src/events.rs": "30ab9d7f3e5925e5222e75b31e6fd79f5fd7d4b918069a252cfe255f0ffcbad1",
           "src/gpui_platform_windows.rs": "25d594059a41b133d485654c22a2a000beec4fa1052e50dbfb7e20617daf29ec",
           "src/graphics.rs": "eea82263245c3a8d3a1a2cb8c2cf3b94e206ffa1c7ac0f04a01d902bb3b5ae3b",
           "src/platform.rs": "d0bda9af48c28d6d6c34a8437a8ab91d566992f0ab742884d52adcf03079b93e",
@@ -129,14 +135,15 @@
           "Cargo.toml": "e3ea523d588da459d3977f918b0059c98e2f9078938c1fe3b7fa1e10d013caba",
           "build.rs": "6f50e1f14ead09397c34b518ecc20e8fd8f203ec748447ff09ec410d0eb5347b",
           "src/directx_atlas.rs": "0fd22573d70e6764f6ec51ee7889eb7ceb4b39fdeec905257cd0acb7f9e4b315",
-          "src/directx_renderer.rs": "8c78b6ecd85151269d1745e72668be10d1140bbc3c9a4784178cd02bec70f05e",
+          "src/directx_renderer.rs": "59733580b457643f7367548e1032eca8ee29c8aa8aae7399cb2bad80ff6d25f8",
           "src/gpui_renderer_d3d11.rs": "ea725e5bc0e070c5f5f2c2a8983259b80408b6c1d50cce7360b799b80eea3966",
-          "src/shaders.hlsl": "9c559e69d73c417f3f5f23fd5d4983e278817775c325598770ff8427b8726cb8"
+          "src/shaders.hlsl": "e42277a79ba526cb1b63cfa6574e8064084a4e4f7fddb8bb2cf0ad06b2106943"
         },
         "added": {
           "src/directx_atlas/tests/blur.rs": "51c1f75ed920e76edc4878de26d7c07bd5f23ce9ce4cab03e7b38f38e7bfd90d",
           "src/directx_atlas/tests/mask.rs": "7dee14b9588e210b9260563a03dc8d45d1232a89067f8794825dd7595b9bb7a7",
           "src/directx_blur.rs": "8ca08e58bcde2cbc838edb662c43f107c677e1f87720494c34a2742c9cf76e1d",
+          "src/directx_renderer/backdrop.rs": "57789db4e0ec87b09ab4b93b091ad063f9e080aaf45d32da7aa12b12059134ae",
           "src/image_blur.hlsl": "e5acab64e7448aa14e4db163beb64e7cb039a131719ba37559515f7351c1d5f1"
         },
         "removed": [
