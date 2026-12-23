@@ -89,7 +89,6 @@ pub(crate) fn begin_ncm_scrobble_session(
     session_id: i64,
     source_path: &str,
     playback: &PlaybackSnapshot,
-    is_playing: bool,
 ) {
     let generation = data.playback.ncm_scrobble.lock().generation;
     let online_settings = data.online.online_settings.get();
@@ -162,7 +161,8 @@ pub(crate) fn begin_ncm_scrobble_session(
             segment_started_at: None,
         },
     );
-    if is_playing {
+    drop(scrobble);
+    if playback.is_playing && !playback.is_loading {
         start_ncm_scrobble_segment(data, session_id);
     }
 }
@@ -275,19 +275,28 @@ fn enqueue_ncm_scrobble(
     let app_state = Arc::clone(data);
     let song_id = session.song_id;
     let mode = session.mode;
-    if let Err(error) = data.online.jobs.spawn(async move {
+    let jobs = &data.playback.ncm_scrobble_jobs;
+    let closing = jobs.cancellation();
+    if let Err(error) = jobs.spawn_drain(async move {
         let deadline = match mode {
             NcmScrobbleMode::Legacy => Duration::from_secs(12),
             // NCBL submits two files, each with up to three 15-second network
             // attempts and bounded backoff.
             NcmScrobbleMode::Ncbl => Duration::from_secs(95),
         };
-        match tokio::time::timeout(
-            deadline,
-            submit_ncm_scrobble(app_state, session, action, generation),
-        )
-        .await
-        {
+        // The owner drains these jobs after stopping playback. Give already accepted
+        // reports a short grace period within the runtime's 15-second shutdown limit.
+        let result = tokio::select! {
+            result = tokio::time::timeout(deadline, submit_ncm_scrobble(app_state, session, action, generation)) => result,
+            _ = async {
+                closing.cancelled().await;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            } => {
+                log::warn!("NCM scrobble for song {song_id} timed out during shutdown");
+                return Ok(());
+            }
+        };
+        match result {
             Ok(Ok(())) => {}
             Ok(Err(error)) => log::warn!("NCM scrobble for song {song_id} failed: {error}"),
             Err(_) => {
@@ -324,34 +333,26 @@ async fn submit_ncm_scrobble(
         );
         return Ok(());
     };
-    let result = match (session.mode, action) {
-        (NcmScrobbleMode::Legacy, ReportAction::StartPlay) => {
-            data.online
-                .ncm_client
-                .scrobble_start(&cookie, song_id, NcmScrobbleResourceKind::Song)
-                .await
-        }
-        (NcmScrobbleMode::Legacy, ReportAction::Play) => {
-            let Some(listen_secs) = listen_secs else {
-                return Ok(());
-            };
-            data.online
-                .ncm_client
-                .scrobble_legacy(&cookie, &report_for_session(&session, listen_secs))
-                .await
-        }
-        (NcmScrobbleMode::Ncbl, ReportAction::StartPlay) => return Ok(()),
-        (NcmScrobbleMode::Ncbl, ReportAction::Play) => {
-            let Some(listen_secs) = listen_secs else {
-                return Ok(());
-            };
-            data.online
-                .ncm_client
-                .scrobble_ncbl(&cookie, &report_for_session(&session, listen_secs))
-                .await
-        }
-    };
-    result.map_err(crate::application::AppError::from)?;
+    #[cfg(test)]
+    {
+        // Application tests stop at the transport boundary, after both account
+        // and generation checks. Never submit fixture plays to the provider.
+        let _ = cookie;
+        data.playback
+            .ncm_scrobble
+            .lock()
+            .reports
+            .push((session.mode, song_id, listen_secs));
+    }
+    #[cfg(not(test))]
+    send_report(
+        &data.online.ncm_client,
+        &cookie,
+        &session,
+        action,
+        listen_secs,
+    )
+    .await?;
     if action == ReportAction::Play
         && let Some(listen_secs) = listen_secs
         && let Err(err) = data
@@ -373,6 +374,35 @@ async fn submit_ncm_scrobble(
             ReportAction::Play => "play",
         }
     );
+    Ok(())
+}
+
+#[cfg(not(test))]
+async fn send_report(
+    client: &sumi_ncm_api::NcmApiClient,
+    cookie: &str,
+    session: &NcmScrobbleSession,
+    action: ReportAction,
+    listen_secs: Option<u64>,
+) -> Result<(), sumi_ncm_api::NcmApiError> {
+    match (session.mode, action) {
+        (NcmScrobbleMode::Legacy, ReportAction::StartPlay) => {
+            client
+                .scrobble_start(cookie, session.song_id, NcmScrobbleResourceKind::Song)
+                .await?;
+        }
+        (mode, ReportAction::Play) => {
+            let Some(listen_secs) = listen_secs else {
+                return Ok(());
+            };
+            let report = report_for_session(session, listen_secs);
+            match mode {
+                NcmScrobbleMode::Legacy => client.scrobble_legacy(cookie, &report).await?,
+                NcmScrobbleMode::Ncbl => client.scrobble_ncbl(cookie, &report).await?,
+            };
+        }
+        (NcmScrobbleMode::Ncbl, ReportAction::StartPlay) => return Ok(()),
+    }
     Ok(())
 }
 

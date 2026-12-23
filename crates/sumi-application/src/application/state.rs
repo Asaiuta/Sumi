@@ -149,6 +149,7 @@ pub struct PlaybackDomainState {
     pub active_session_id: Mutex<Option<i64>>,
     /// Backend-owned NCM scrobble session accumulator
     pub ncm_scrobble: Mutex<NcmScrobbleState>,
+    pub(crate) ncm_scrobble_jobs: super::jobs::Jobs,
     pub(crate) lastfm_scrobble: Mutex<HashMap<i64, playback::lastfm_dispatch::TrackedSession>>,
     pub(crate) listening: Mutex<playback::listening::ListeningState>,
 }
@@ -179,6 +180,8 @@ impl PlaybackDomainState {
 pub struct NcmScrobbleState {
     pub sessions: HashMap<i64, NcmScrobbleSession>,
     pub generation: u64,
+    #[cfg(test)]
+    pub(crate) reports: Vec<(super::online::NcmScrobbleMode, u64, Option<u64>)>,
 }
 
 impl NcmScrobbleState {

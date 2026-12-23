@@ -1,5 +1,5 @@
 //! Ordered NCM/QQ/Kugou lyric resolution plus the optional AMLL TTML DB.
-use super::{FetchedLyrics, OnlineSelection, cache::OnlineLyricKey};
+use super::{FetchedLyrics, OnlineSelection, cache::OnlineLyricKey, verification::Verification};
 use crate::application::providers::metadata_match::{
     amll_candidate_score, lyric_candidate_score as candidate_score, normalize,
 };
@@ -8,9 +8,11 @@ use crate::{
     application::{
         AppError, AppServices,
         assets::{LyricProvider, LyricResolutionOptions},
-        catalog::{CatalogEntry, CatalogKind, CatalogQuery, Provider as CatalogProvider},
+        catalog::{
+            CatalogEntry, CatalogKind, CatalogQuery, CatalogTrack, Provider as CatalogProvider,
+        },
         jobs::Cancellation,
-        lyrics::{self, OnlineLyricFormat},
+        lyrics::{self, LyricLine, OnlineLyricFormat},
         ncm::types::ResolveNcmTrackLyricsRequest,
     },
     track_metadata::ProviderTrackMetadata,
@@ -80,53 +82,96 @@ pub(super) async fn fetch(
     key: OnlineLyricKey,
     selection: OnlineSelection,
     baseline: Option<super::CurrentLyrics>,
-    cache_epoch: u64,
+    request: FetchContext,
     cancel: Cancellation,
+    on_preliminary: impl Fn(super::CurrentLyrics) + Send + Sync + 'static,
 ) -> Result<FetchedLyrics, AppError> {
     let context = TrackContext::from(key);
-    let state = services.state()?;
-    let amll = AmllContext {
-        cache_dir: state.runtime_paths.cache_dir.clone(),
-        provider_client: state.network.clients.load_full().provider.clone(),
-        cache_writes: state.player_shared.cache_writes.clone(),
-        cache_epoch,
-    };
-
-    let source_order = selection.ordered_sources(context.id.map(LyricProvider::for_track));
+    let track_provider = context.id.map(LyricProvider::for_track);
+    let source_order = selection.ordered_sources(track_provider);
     if selection.prefer_online && selection.source_preference == super::LyricSourcePreference::Auto
     {
-        return fetch_in_parallel(
+        return resolve_verified_online(
+            request.verification.clone(),
             &source_order,
+            track_provider,
             &selection.format_order,
             baseline.as_ref(),
+            super::matching::MatchMetadata {
+                title: (!context.title.trim().is_empty()).then_some(context.title.as_str()),
+                artist: context.artist.as_deref(),
+            },
+            selection.amll_mirror.is_some(),
             cancel,
             |source, cancel| {
-                let services = services.clone();
-                let context = &context;
-                let selection = &selection;
-                let amll = amll.clone();
-                Box::pin(async move {
-                    fetch_source(&services, source, context, selection, &amll, cancel).await
-                })
+                Box::pin(fetch_source(
+                    &services, source, &context, &selection, &request, cancel,
+                ))
+            },
+            |source, alternatives, baseline, cancel| {
+                Box::pin(fetch_fallback_candidates(
+                    &services,
+                    source,
+                    &context,
+                    &selection,
+                    &request,
+                    alternatives,
+                    baseline,
+                    cancel,
+                ))
+            },
+            move |candidate| {
+                on_preliminary(super::CurrentLyrics {
+                    format: candidate.format.map(Into::into).unwrap_or_default(),
+                    lyrics: candidate.lines.clone(),
+                    source: candidate.source.clone(),
+                });
             },
         )
         .await;
     }
 
     fetch_in_source_order(&source_order, cancel, |source, cancel| {
-        let services = services.clone();
-        let context = &context;
-        let selection = &selection;
-        let amll = amll.clone();
-        Box::pin(
-            async move { fetch_source(&services, source, context, selection, &amll, cancel).await },
-        )
+        Box::pin(fetch_source(
+            &services, source, &context, &selection, &request, cancel,
+        ))
     })
     .await
 }
 
 type SourceFetch<'a> =
     Pin<Box<dyn Future<Output = Result<Option<FetchedLyrics>, AppError>> + Send + 'a>>;
+
+fn record_error(previous: &mut Option<AppError>, error: AppError) {
+    // A later empty source cannot turn a transport failure into a confirmed miss.
+    if previous.is_none() || !matches!(error, AppError::NotFound(_)) {
+        *previous = Some(error);
+    }
+}
+
+const FALLBACK_CANDIDATE_LIMIT: usize = 3;
+
+/// Maximum primary formats each provider can deliver (mirrors SPlayer-Next
+/// `PLATFORM_MAIN_FORMATS`), plus optional AMLL TTML overlay.
+fn provider_can_beat_rank(
+    source: LyricProvider,
+    best_rank: usize,
+    format_order: &[OnlineLyricFormat],
+    amll_enabled: bool,
+) -> bool {
+    let provider_formats: &[OnlineLyricFormat] = match source {
+        LyricProvider::Ncm => &[OnlineLyricFormat::Yrc, OnlineLyricFormat::Lrc],
+        LyricProvider::Qq => &[OnlineLyricFormat::Qrc, OnlineLyricFormat::Lrc],
+        LyricProvider::Kugou => &[OnlineLyricFormat::Krc, OnlineLyricFormat::Lrc],
+    };
+    if provider_formats
+        .iter()
+        .any(|format| format.priority_in(format_order) < best_rank)
+    {
+        return true;
+    }
+    amll_enabled && OnlineLyricFormat::Ttml.priority_in(format_order) < best_rank
+}
 
 async fn fetch_in_source_order<'a>(
     source_order: &[LyricProvider],
@@ -142,55 +187,252 @@ async fn fetch_in_source_order<'a>(
             }
             Ok(_) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(error) => last_error = Some(error),
+            Err(error) => record_error(&mut last_error, error),
         }
     }
     Err(last_error.unwrap_or_else(|| AppError::NotFound("No matching lyrics were found".into())))
 }
 
+// Dropping a Ticket only drops its reply. Signal the service jobs as well when
+// the owner wins early or the enclosing resolution is cancelled.
+#[derive(Default)]
+struct PeerRequests(Cancellation);
+
+impl Drop for PeerRequests {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// SPlayer-Next `resolveVerifiedOnline` equivalent:
+/// 1. Kick off all non-owner providers in parallel while awaiting the track's
+///    own provider first (and publish it immediately when it arrives).
+/// 2. Use the local baseline or the track's own provider lyrics as the
+///    verification baseline.
+/// 3. Verify every higher-ranked cross-source candidate via `compareLyrics` +
+///    t2s fallback + auto time shift, retrying up to 3 same-provider candidates
+///    when the first fuzzy match differs from the baseline.
+/// 4. Supplement missing translations/romanizations from the baseline/donors.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_verified_online<'a>(
+    verification: Verification,
+    source_order: &[LyricProvider],
+    track_provider: Option<LyricProvider>,
+    format_order: &[OnlineLyricFormat],
+    local_baseline: Option<&super::CurrentLyrics>,
+    meta: super::matching::MatchMetadata<'_>,
+    amll_enabled: bool,
+    cancel: Cancellation,
+    mut fetch: impl FnMut(LyricProvider, Cancellation) -> SourceFetch<'a>,
+    mut fetch_fallback: impl FnMut(
+        LyricProvider,
+        Vec<CatalogTrack>,
+        Arc<Vec<LyricLine>>,
+        Cancellation,
+    ) -> SourceFetch<'a>,
+    on_preliminary: impl Fn(&FetchedLyrics),
+) -> Result<FetchedLyrics, AppError> {
+    let own_provider = track_provider.filter(|provider| source_order.contains(provider));
+    let others: Vec<LyricProvider> = source_order
+        .iter()
+        .copied()
+        .filter(|provider| Some(*provider) != own_provider)
+        .collect();
+
+    cancel.check()?;
+    let peer_requests = PeerRequests::default();
+    let mut peers = join_all(others.iter().copied().map(|source| {
+        let request = fetch(source, peer_requests.0.clone());
+        async move { (source, request.await) }
+    }));
+    let mut completed_peers = None;
+    let mut last_error: Option<AppError> = None;
+    let own_candidate = if let Some(own) = own_provider {
+        let mut owner = fetch(own, cancel.clone());
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            result = &mut owner => result,
+            results = &mut peers => {
+                completed_peers = Some(results);
+                owner.await
+            }
+        };
+        match result {
+            Ok(Some(candidate)) if candidate.instrumental => return Ok(candidate),
+            Ok(Some(candidate)) if !candidate.lines.is_empty() => {
+                if local_baseline.is_none() {
+                    on_preliminary(&candidate);
+                }
+                Some(candidate)
+            }
+            Ok(_) => None,
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(error) => {
+                last_error = Some(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut best_rank: usize = if let Some(local) = local_baseline.filter(|b| !b.lyrics.is_empty())
+    {
+        local
+            .format
+            .online()
+            .map_or(usize::MAX, |format| format.priority_in(format_order))
+    } else if let Some(own) = own_candidate.as_ref() {
+        candidate_priority(own, format_order)
+    } else {
+        usize::MAX
+    };
+
+    // If the owner already cannot be beaten by any other provider, skip waiting
+    // on slow third-party requests just like SPlayer-Next's `canBeatBest`.
+    if local_baseline.is_none()
+        && !others
+            .iter()
+            .any(|source| provider_can_beat_rank(*source, best_rank, format_order, amll_enabled))
+        && let Some(own) = own_candidate
+    {
+        return Ok(own);
+    }
+
+    let baseline_lines = local_baseline
+        .filter(|b| !b.lyrics.is_empty())
+        .map(|b| b.lyrics.clone())
+        .or_else(|| own_candidate.as_ref().map(|c| c.lines.clone()));
+    let other_results = match completed_peers {
+        Some(results) => results,
+        None => tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            results = peers => results,
+        },
+    };
+
+    let mut donors = Vec::new();
+    if let Some(own) = own_candidate.as_ref() {
+        donors.push(own.lines.clone());
+    }
+    if let Some(local) = local_baseline {
+        donors.push(local.lyrics.clone());
+    }
+
+    // Keep the original timeline for donors. Only the final winner is shifted.
+    let mut best = if let Some(local) = local_baseline {
+        if let Some(own) = own_candidate
+            && candidate_priority(&own, format_order) < best_rank
+            && let Some(offset) = verification
+                .offset(&local.lyrics, &own.lines, meta, &cancel)
+                .await?
+        {
+            best_rank = candidate_priority(&own, format_order);
+            Some((own, offset))
+        } else {
+            None
+        }
+    } else {
+        own_candidate.map(|own| (own, 0.0))
+    };
+
+    for (source, result) in other_results {
+        cancel.check()?;
+        let candidate = match result {
+            Ok(Some(candidate)) if candidate.instrumental => return Ok(candidate),
+            Ok(Some(candidate)) if !candidate.lines.is_empty() => candidate,
+            Ok(_) => continue,
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(error) => {
+                record_error(&mut last_error, error);
+                continue;
+            }
+        };
+        donors.push(candidate.lines.clone());
+        let rank = candidate_priority(&candidate, format_order);
+        if rank >= best_rank {
+            continue;
+        }
+        let accepted = if let Some(base) = &baseline_lines {
+            if let Some(offset) = verification
+                .offset(base, &candidate.lines, meta, &cancel)
+                .await?
+            {
+                (candidate, offset)
+            } else {
+                match fetch_fallback(source, candidate.alternatives, base.clone(), cancel.clone())
+                    .await
+                {
+                    Ok(Some(fallback))
+                        if candidate_priority(&fallback, format_order) < best_rank =>
+                    {
+                        (fallback, 0.0)
+                    }
+                    Ok(_) => continue,
+                    Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                    Err(error) => {
+                        log::debug!("{source:?} fallback lyric verification failed: {error}");
+                        continue;
+                    }
+                }
+            }
+        } else {
+            (candidate, 0.0)
+        };
+        best_rank = candidate_priority(&accepted.0, format_order);
+        best = Some(accepted);
+    }
+
+    let (mut winner, offset) = best.ok_or_else(|| {
+        last_error.unwrap_or_else(|| AppError::NotFound("No matching lyrics were found".into()))
+    })?;
+    drop(baseline_lines);
+    winner.lines = verification
+        .finish(winner.lines, offset, donors, &cancel)
+        .await?;
+    winner.verified_against_local = local_baseline.is_some();
+    Ok(winner)
+}
+
+#[cfg(test)]
 async fn fetch_in_parallel<'a>(
     source_order: &[LyricProvider],
     format_order: &[OnlineLyricFormat],
     baseline: Option<&super::CurrentLyrics>,
     cancel: Cancellation,
-    mut fetch: impl FnMut(LyricProvider, Cancellation) -> SourceFetch<'a>,
+    fetch: impl FnMut(LyricProvider, Cancellation) -> SourceFetch<'a>,
 ) -> Result<FetchedLyrics, AppError> {
-    let requests = source_order
-        .iter()
-        .copied()
-        .map(|source| fetch(source, cancel.clone()))
-        .collect::<Vec<_>>();
-    let results = join_all(requests).await;
-    let mut candidates = Vec::with_capacity(results.len());
-    let mut last_error = None;
-    for result in results {
-        match result {
-            Ok(Some(candidate)) if candidate.instrumental => return Ok(candidate),
-            Ok(Some(candidate)) if !candidate.lines.is_empty() => candidates.push(candidate),
-            Ok(_) => {}
-            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(error) => last_error = Some(error),
-        }
-    }
-
-    match select_best_candidate(candidates, format_order, baseline) {
-        Some(candidate) => Ok(candidate),
-        None => Err(last_error
-            .unwrap_or_else(|| AppError::NotFound("No matching lyrics were found".into()))),
-    }
+    resolve_verified_online(
+        Verification::test(),
+        source_order,
+        None,
+        format_order,
+        baseline,
+        super::matching::MatchMetadata::default(),
+        false,
+        cancel,
+        fetch,
+        |_, _, _, _| Box::pin(async { Ok(None) }),
+        |_| {},
+    )
+    .await
 }
 
+#[cfg(test)]
 fn select_best_candidate(
-    candidates: Vec<FetchedLyrics>,
+    mut candidates: Vec<FetchedLyrics>,
     format_order: &[OnlineLyricFormat],
     baseline: Option<&super::CurrentLyrics>,
 ) -> Option<FetchedLyrics> {
     let baseline_rank = baseline
         .and_then(|baseline| baseline.format.online())
         .map(|format| format.priority_in(format_order));
-    candidates
-        .into_iter()
-        .filter(|candidate| {
+    let best_index = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
             let rank = candidate_priority(candidate, format_order);
             let Some(baseline) = baseline else {
                 return true;
@@ -201,7 +443,16 @@ fn select_best_candidate(
             rank < baseline_rank
                 && super::matching::lyrics_match(&baseline.lyrics, &candidate.lines)
         })
-        .min_by_key(|candidate| candidate_priority(candidate, format_order))
+        .min_by_key(|(_, candidate)| candidate_priority(candidate, format_order))
+        .map(|(index, _)| index)?;
+
+    let mut winner = candidates.remove(best_index);
+    super::auxiliary::supplement(
+        &mut winner.lines,
+        candidates.iter().map(|d| d.lines.as_slice()),
+        &|| false,
+    );
+    Some(winner)
 }
 
 fn candidate_priority(candidate: &FetchedLyrics, format_order: &[OnlineLyricFormat]) -> usize {
@@ -228,14 +479,54 @@ fn candidate_priority(candidate: &FetchedLyrics, format_order: &[OnlineLyricForm
 struct ProviderLyrics {
     result: Result<Option<FetchedLyrics>, AppError>,
     track: TrackContext,
+    alternatives: Vec<CatalogTrack>,
 }
 
-#[derive(Clone)]
-struct AmllContext {
+// A cold catalog search and a lyric fetch can each take twelve seconds. All
+// providers, overlays and retries use the same absolute request deadline.
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(24);
+
+pub(super) struct FetchContext {
     cache_dir: PathBuf,
     provider_client: reqwest::Client,
     cache_writes: Arc<parking_lot::RwLock<u64>>,
     cache_epoch: u64,
+    deadline: tokio::time::Instant,
+    pub(super) verification: Verification,
+}
+
+impl FetchContext {
+    pub(super) fn new(state: &super::AppState, cache_epoch: u64) -> Self {
+        Self {
+            cache_dir: state.runtime_paths.cache_dir.clone(),
+            provider_client: state.network.clients.load_full().provider.clone(),
+            cache_writes: state.player_shared.cache_writes.clone(),
+            cache_epoch,
+            deadline: tokio::time::Instant::now() + ONLINE_TIMEOUT,
+            verification: Verification::new(state.online.jobs.clone()),
+        }
+    }
+}
+
+async fn within_deadline<T, F: Future<Output = Result<T, AppError>>>(
+    deadline: tokio::time::Instant,
+    parent: &Cancellation,
+    start: impl FnOnce(Cancellation) -> F,
+) -> Result<T, AppError> {
+    parent.check()?;
+    let timeout = || AppError::Timeout("Online lyric resolution timed out".into());
+    if tokio::time::Instant::now() >= deadline {
+        return Err(timeout());
+    }
+    // Ticket holders have independent lifetimes. Dropping this future must
+    // also stop their provider jobs, without cancelling the retained winner.
+    let child = PeerRequests::default();
+    tokio::select! {
+        biased;
+        _ = parent.cancelled() => Err(AppError::Cancelled),
+        _ = tokio::time::sleep_until(deadline) => Err(timeout()),
+        result = start(child.0.clone()) => result,
+    }
 }
 
 async fn fetch_source(
@@ -243,54 +534,157 @@ async fn fetch_source(
     source: LyricProvider,
     context: &TrackContext,
     selection: &OnlineSelection,
-    amll: &AmllContext,
+    request: &FetchContext,
     cancel: Cancellation,
 ) -> Result<Option<FetchedLyrics>, AppError> {
-    let provider = match source {
-        LyricProvider::Ncm => {
-            fetch_ncm(services, context, &selection.format_order, cancel.clone()).await?
+    let Some(provider) = within_deadline(request.deadline, &cancel, |token| async move {
+        match source {
+            LyricProvider::Ncm => fetch_ncm(services, context, &selection.format_order, token)
+                .await
+                .map(Some),
+            LyricProvider::Qq | LyricProvider::Kugou => {
+                fetch_catalog(services, source, context, &selection.format_order, token).await
+            }
         }
-        LyricProvider::Qq | LyricProvider::Kugou => {
-            let Some(provider) = fetch_catalog(
-                services,
-                source,
-                context,
-                &selection.format_order,
-                cancel.clone(),
-            )
-            .await?
-            else {
-                return Ok(None);
-            };
-            provider
-        }
+    })
+    .await?
+    else {
+        return Ok(None);
     };
     let owner_source = context
         .id
         .is_some_and(|id| LyricProvider::for_track(id) == source);
-    let (candidate, provider_error) =
+    let (candidate, mut error) =
         candidate_or_error(provider.result, source, "provider", owner_source)?;
     if owner_source && candidate.as_ref().is_some_and(|value| value.instrumental) {
         return Ok(candidate);
     }
-    let (amll, amll_error) = if let Some(mirror) = selection.amll_mirror.as_deref() {
-        let result = lookup_amll(
+    let overlay = if let Some(mirror) = selection.amll_mirror.as_deref() {
+        let result = within_deadline(request.deadline, &cancel, |token| {
+            lookup_amll(
+                request,
+                mirror,
+                provider.track.id,
+                &provider.track.title,
+                provider.track.artist.as_deref(),
+                candidate.as_ref().map(|value| &value.lines),
+                token,
+            )
+        })
+        .await;
+        let (overlay, failed) = candidate_or_error(result, source, "AMLL", false)?;
+        if let Some(failed) = failed {
+            record_error(&mut error, failed);
+        }
+        overlay
+    } else {
+        None
+    };
+    match choose_format(candidate, overlay, &selection.format_order) {
+        Some((mut winner, donor)) => {
+            if let Some(donor) = donor {
+                winner.lines = request
+                    .verification
+                    .finish(winner.lines, 0.0, vec![donor.lines], &cancel)
+                    .await?;
+            }
+            winner.alternatives = provider.alternatives;
+            Ok(Some(winner))
+        }
+        None => error.map_or(Ok(None), Err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_fallback_candidates(
+    services: &AppServices,
+    source: LyricProvider,
+    context: &TrackContext,
+    selection: &OnlineSelection,
+    amll: &FetchContext,
+    alternatives: Vec<CatalogTrack>,
+    baseline_lines: Arc<Vec<LyricLine>>,
+    cancel: Cancellation,
+) -> Result<Option<FetchedLyrics>, AppError> {
+    if context
+        .id
+        .is_some_and(|id| LyricProvider::for_track(id) == source)
+    {
+        return Ok(None);
+    }
+    let title = context.title.trim();
+    if title.is_empty() {
+        return Ok(None);
+    }
+    // QQ and Kugou already returned a ranked page. NCM's initial metadata
+    // lookup is a different endpoint and only returns the winning track.
+    let candidates = if source == LyricProvider::Ncm {
+        within_deadline(amll.deadline, &cancel, |token| {
+            search_tracks_ranked(
+                services,
+                source,
+                title,
+                context.artist.as_deref(),
+                context.duration_secs,
+                token,
+            )
+        })
+        .await?
+        .into_iter()
+        .skip(1)
+        .take(FALLBACK_CANDIDATE_LIMIT)
+        .collect()
+    } else {
+        alternatives
+    };
+    let meta = super::matching::MatchMetadata {
+        title: Some(title),
+        artist: context.artist.as_deref(),
+    };
+    for found in candidates {
+        if tokio::time::Instant::now() >= amll.deadline {
+            break;
+        }
+        cancel.check()?;
+        let artist = Some(found.artist_names());
+        let found_context = TrackContext {
+            id: Some(found.id),
+            metadata: Some(found.provider_metadata),
+            title: found.title,
+            artist,
+            duration_secs: found.duration_secs,
+        };
+        let fetched = fetch_source(
+            services,
+            source,
+            &found_context,
+            selection,
             amll,
-            mirror,
-            provider.track.id,
-            &provider.track.title,
-            provider.track.artist.as_deref(),
-            cancel,
+            cancel.clone(),
         )
         .await;
-        candidate_or_error(result, source, "AMLL", false)?
-    } else {
-        (None, None)
-    };
-    match choose_format(candidate, amll, &selection.format_order) {
-        Some(candidate) => Ok(Some(candidate)),
-        None => provider_error.or(amll_error).map_or(Ok(None), Err),
+        let Ok(Some(mut candidate)) = fetched else {
+            if let Err(AppError::Cancelled) = fetched {
+                return Err(AppError::Cancelled);
+            }
+            continue;
+        };
+        if candidate.lines.is_empty() || candidate.instrumental {
+            continue;
+        }
+        if let Some(offset) = amll
+            .verification
+            .offset(&baseline_lines, &candidate.lines, meta, &cancel)
+            .await?
+        {
+            candidate.lines = amll
+                .verification
+                .finish(candidate.lines, offset, Vec::new(), &cancel)
+                .await?;
+            return Ok(Some(candidate));
+        }
     }
+    Ok(None)
 }
 
 fn candidate_or_error(
@@ -356,6 +750,7 @@ async fn fetch_ncm(
     Ok(ProviderLyrics {
         track,
         result: payload.map(|payload| payload.map(FetchedLyrics::from)),
+        alternatives: Vec::new(),
     })
 }
 
@@ -366,17 +761,17 @@ async fn fetch_catalog(
     format_order: &[OnlineLyricFormat],
     cancel: Cancellation,
 ) -> Result<Option<ProviderLyrics>, AppError> {
-    let (id, track) = if let Some(id) = context
+    let (id, track, alternatives) = if let Some(id) = context
         .id
         .filter(|id| LyricProvider::for_track(*id) == source)
     {
-        (id, context.clone())
+        (id, context.clone(), Vec::new())
     } else {
         let title = context.title.trim();
         if title.is_empty() {
             return Ok(None);
         }
-        let Some(found) = search_track(
+        let mut ranked = search_tracks_ranked(
             services,
             source,
             title,
@@ -385,7 +780,8 @@ async fn fetch_catalog(
             cancel.clone(),
         )
         .await?
-        else {
+        .into_iter();
+        let Some(found) = ranked.next() else {
             return Ok(None);
         };
         let artist = Some(found.artist_names());
@@ -398,6 +794,7 @@ async fn fetch_catalog(
                 artist,
                 duration_secs: found.duration_secs,
             },
+            ranked.take(FALLBACK_CANDIDATE_LIMIT).collect(),
         )
     };
 
@@ -416,7 +813,7 @@ async fn fetch_catalog(
         .await
         .map(|payload| {
             Some(FetchedLyrics {
-                lines: payload.lines,
+                lines: payload.lines.into(),
                 format: (!payload.instrumental).then_some(payload.format),
                 matched_ncm_id: None,
                 source: Some(format!(
@@ -425,37 +822,40 @@ async fn fetch_catalog(
                     super::lyric_format_name(payload.format)
                 )),
                 instrumental: payload.instrumental,
+                ..FetchedLyrics::default()
             })
         });
-    Ok(Some(ProviderLyrics { result, track }))
+    Ok(Some(ProviderLyrics {
+        result,
+        track,
+        alternatives,
+    }))
 }
 
 fn choose_format(
     first: Option<FetchedLyrics>,
     second: Option<FetchedLyrics>,
     order: &[OnlineLyricFormat],
-) -> Option<FetchedLyrics> {
+) -> Option<(FetchedLyrics, Option<FetchedLyrics>)> {
     match (first, second) {
-        (Some(first), Some(second)) => {
-            let first_rank = candidate_priority(&first, order);
-            let second_rank = candidate_priority(&second, order);
-            Some(if second_rank < first_rank {
-                second
-            } else {
-                first
-            })
+        (Some(mut first), Some(mut second)) => {
+            if candidate_priority(&second, order) < candidate_priority(&first, order) {
+                std::mem::swap(&mut first, &mut second);
+            }
+            Some((first, Some(second)))
         }
-        (Some(candidate), None) | (None, Some(candidate)) => Some(candidate),
+        (Some(candidate), None) | (None, Some(candidate)) => Some((candidate, None)),
         (None, None) => None,
     }
 }
 
 async fn lookup_amll(
-    amll: &AmllContext,
+    amll: &FetchContext,
     mirror: &str,
     id: Option<TrackId>,
     title: &str,
     artist: Option<&str>,
+    baseline_lines: Option<&Arc<Vec<LyricLine>>>,
     cancel: Cancellation,
 ) -> Result<Option<FetchedLyrics>, AppError> {
     let mut last_error = None;
@@ -464,15 +864,36 @@ async fn lookup_amll(
             Ok(Some(candidate)) => return Ok(Some(candidate)),
             Ok(None) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(error) => last_error = Some(error),
+            Err(error) => record_error(&mut last_error, error),
         }
     }
     if !title.trim().is_empty() {
-        match search_amll_ttml(amll, title, artist, cancel).await {
-            Ok(Some(candidate)) => return Ok(Some(candidate)),
+        match search_amll_ttml(amll, title, artist, cancel.clone()).await {
+            Ok(Some(mut candidate)) => {
+                // Metadata-searched TTML is fuzzy; verify against baseline when
+                // available (matches SPlayer-Next `resolveTTMLOverlay`).
+                if let Some(base) = baseline_lines.filter(|lines| !lines.is_empty()) {
+                    let meta = super::matching::MatchMetadata {
+                        title: Some(title),
+                        artist,
+                    };
+                    let Some(offset) = amll
+                        .verification
+                        .offset(base, &candidate.lines, meta, &cancel)
+                        .await?
+                    else {
+                        return Ok(None);
+                    };
+                    candidate.lines = amll
+                        .verification
+                        .finish(candidate.lines, offset, Vec::new(), &cancel)
+                        .await?;
+                }
+                return Ok(Some(candidate));
+            }
             Ok(None) => {}
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(error) => last_error = Some(error),
+            Err(error) => record_error(&mut last_error, error),
         }
     }
     match last_error {
@@ -481,14 +902,14 @@ async fn lookup_amll(
     }
 }
 
-async fn search_track(
+async fn search_tracks_ranked(
     services: &AppServices,
     source: LyricProvider,
     title: &str,
     artist: Option<&str>,
     duration_secs: Option<f64>,
     cancel: Cancellation,
-) -> Result<Option<crate::application::catalog::CatalogTrack>, AppError> {
+) -> Result<Vec<crate::application::catalog::CatalogTrack>, AppError> {
     let keywords = match artist.map(str::trim).filter(|value| !value.is_empty()) {
         Some(artist) => format!("{title} {artist}"),
         None => title.to_owned(),
@@ -505,7 +926,7 @@ async fn search_track(
         .search_page(query, None, cancel)?
         .result()
         .await?;
-    let mut best: Option<(u8, crate::application::catalog::CatalogTrack)> = None;
+    let mut scored: Vec<(u8, crate::application::catalog::CatalogTrack)> = Vec::new();
     for entry in page.entries {
         let CatalogEntry::Track(track) = entry else {
             continue;
@@ -513,11 +934,10 @@ async fn search_track(
         let Some(score) = candidate_score(&track, title, artist, duration_secs) else {
             continue;
         };
-        if best.as_ref().is_none_or(|(current, _)| score > *current) {
-            best = Some((score, track));
-        }
+        scored.push((score, track));
     }
-    Ok(best.map(|(_, track)| track))
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Ok(scored.into_iter().map(|(_, track)| track).collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -527,7 +947,7 @@ struct RawTtmlEntry {
 }
 
 async fn fetch_amll(
-    amll: &AmllContext,
+    amll: &FetchContext,
     mirror: &str,
     id: TrackId,
     cancel: Cancellation,
@@ -536,7 +956,7 @@ async fn fetch_amll(
 }
 
 async fn fetch_amll_at(
-    amll: &AmllContext,
+    amll: &FetchContext,
     mirror: &str,
     id: TrackId,
     cancel: Cancellation,
@@ -658,11 +1078,12 @@ async fn fetch_amll_at(
     )
     .await;
     Ok(Some(FetchedLyrics {
-        lines,
+        lines: lines.into(),
         format: Some(OnlineLyricFormat::Ttml),
         matched_ncm_id: id.ncm(),
         source: Some(source),
         instrumental: false,
+        ..FetchedLyrics::default()
     }))
 }
 
@@ -677,7 +1098,7 @@ struct AmllSong {
 }
 
 async fn search_amll_ttml(
-    amll: &AmllContext,
+    amll: &FetchContext,
     title: &str,
     artist: Option<&str>,
     cancel: Cancellation,
@@ -686,7 +1107,7 @@ async fn search_amll_ttml(
 }
 
 async fn search_amll_ttml_at(
-    amll: &AmllContext,
+    amll: &FetchContext,
     title: &str,
     artist: Option<&str>,
     cancel: Cancellation,
@@ -880,11 +1301,12 @@ async fn search_amll_ttml_at(
     )
     .await;
     Ok(Some(FetchedLyrics {
-        lines,
+        lines: lines.into(),
         format: Some(OnlineLyricFormat::Ttml),
         matched_ncm_id: None,
         source: Some("amll:ttml".into()),
         instrumental: false,
+        ..FetchedLyrics::default()
     }))
 }
 
@@ -913,11 +1335,12 @@ fn parse_cached(
         return Ok(None);
     }
     Ok(Some(FetchedLyrics {
-        lines,
+        lines: lines.into(),
         format: Some(OnlineLyricFormat::Ttml),
         matched_ncm_id,
         source: Some(source.into()),
         instrumental: false,
+        ..FetchedLyrics::default()
     }))
 }
 
@@ -1171,6 +1594,71 @@ mod tests {
     use super::*;
     use crate::application::lyrics::LyricLine;
 
+    #[tokio::test]
+    async fn expired_resolution_skips_new_requests_and_drops_cancel_existing_tickets() {
+        let parent = Cancellation::default();
+        let now = tokio::time::Instant::now();
+        let expired = within_deadline(now, &parent, |_| async { panic!("late provider") }).await;
+        assert!(matches!(expired, Err::<(), _>(AppError::Timeout(_))));
+
+        let (send, started) = tokio::sync::oneshot::channel();
+        let mut pending = Box::pin(within_deadline(
+            now + ONLINE_TIMEOUT,
+            &parent,
+            |child| async move {
+                send.send(child).ok().unwrap();
+                std::future::pending::<Result<(), AppError>>().await
+            },
+        ));
+        let child = tokio::select! { token = started => token.unwrap(), _ = &mut pending => panic!("provider exited") };
+        assert!(!child.is_cancelled());
+        drop(pending);
+        assert!(child.is_cancelled());
+        assert!(!parent.is_cancelled());
+    }
+
+    #[test]
+    fn empty_peer_does_not_hide_an_upstream_failure() {
+        let mut last_error = None;
+        record_error(&mut last_error, AppError::Upstream("offline".into()));
+        record_error(&mut last_error, AppError::NotFound("no lyrics".into()));
+        assert!(matches!(last_error, Some(AppError::Upstream(_))));
+    }
+
+    #[tokio::test]
+    async fn automatic_upgrade_verifies_and_shifts_once_against_the_local_snapshot() {
+        let local = super::super::CurrentLyrics {
+            format: crate::application::lyrics::LyricFormat::Lrc,
+            lyrics: multi_verse_lines("line", 0.0).into(),
+            source: Some("sidecar".into()),
+        };
+        let result = resolve_verified_online(
+            Verification::test(),
+            &[LyricProvider::Ncm],
+            Some(LyricProvider::Ncm),
+            &OnlineLyricFormat::DEFAULT_ORDER,
+            Some(&local),
+            Default::default(),
+            false,
+            Cancellation::default(),
+            |_, _| {
+                Box::pin(async {
+                    Ok(Some(FetchedLyrics {
+                        format: Some(OnlineLyricFormat::Yrc),
+                        lines: word_timed_lines(multi_verse_lines("line", 3.0)).into(),
+                        ..Default::default()
+                    }))
+                })
+            },
+            |_, _, _, _| Box::pin(async { panic!("unexpected fallback") }),
+            |_| panic!("local baseline is already published"),
+        )
+        .await
+        .unwrap();
+        assert!(result.verified_against_local);
+        assert_eq!(result.lines[0].time, local.lyrics[0].time);
+    }
+
     #[test]
     fn ncm_identity_retains_metadata_for_other_provider_candidates() {
         let context = TrackContext::from(OnlineLyricKey::Track {
@@ -1250,13 +1738,13 @@ mod tests {
     fn format_order_selects_between_provider_and_amll_candidates() {
         let word_timed_fixture = || word_timed_lines(vec![fixture_line("first lyric word")]);
         let provider = FetchedLyrics {
-            lines: word_timed_fixture(),
+            lines: word_timed_fixture().into(),
             format: Some(OnlineLyricFormat::Qrc),
             source: Some("qq:qrc".into()),
             ..FetchedLyrics::default()
         };
         let amll = FetchedLyrics {
-            lines: word_timed_fixture(),
+            lines: word_timed_fixture().into(),
             format: Some(OnlineLyricFormat::Ttml),
             source: Some("amll:ttml".into()),
             ..FetchedLyrics::default()
@@ -1268,6 +1756,7 @@ mod tests {
                 &[OnlineLyricFormat::Qrc, OnlineLyricFormat::Ttml],
             )
             .unwrap()
+            .0
             .source
             .as_deref(),
             Some("qq:qrc")
@@ -1279,6 +1768,7 @@ mod tests {
                 &[OnlineLyricFormat::Ttml, OnlineLyricFormat::Qrc],
             )
             .unwrap()
+            .0
             .source
             .as_deref(),
             Some("amll:ttml")
@@ -1289,29 +1779,30 @@ mod tests {
     fn smart_selection_filters_each_candidate_against_the_baseline_before_ranking() {
         let matching_lyrics = || {
             vec![
-                fixture_line("same first verse"),
-                fixture_line("same second verse"),
-                fixture_line("same final verse"),
+                fixture_line("same matching first verse"),
+                fixture_line("same matching second verse"),
+                fixture_line("same matching final verse"),
             ]
         };
         let baseline = super::super::CurrentLyrics {
             format: crate::application::assets::LyricFormat::Lrc,
-            lyrics: matching_lyrics(),
+            lyrics: matching_lyrics().into(),
             source: Some("local".into()),
         };
         let candidates = vec![
             FetchedLyrics {
                 lines: vec![
-                    fixture_line("different first verse"),
-                    fixture_line("different second verse"),
-                    fixture_line("different final verse"),
-                ],
+                    fixture_line("different unrelated first verse"),
+                    fixture_line("different unrelated second verse"),
+                    fixture_line("different unrelated final verse"),
+                ]
+                .into(),
                 format: Some(OnlineLyricFormat::Ttml),
                 source: Some("ncm:ttml".into()),
                 ..FetchedLyrics::default()
             },
             FetchedLyrics {
-                lines: word_timed_lines(matching_lyrics()),
+                lines: word_timed_lines(matching_lyrics()).into(),
                 format: Some(OnlineLyricFormat::Qrc),
                 source: Some("qq:qrc".into()),
                 ..FetchedLyrics::default()
@@ -1357,7 +1848,7 @@ mod tests {
                             LyricProvider::Kugou => (OnlineLyricFormat::Lrc, "kugou:lrc"),
                         };
                         Ok(Some(FetchedLyrics {
-                            lines: vec![fixture_line("parallel candidate")],
+                            lines: vec![fixture_line("parallel candidate")].into(),
                             format: Some(format),
                             source: Some(source.into()),
                             ..FetchedLyrics::default()
@@ -1390,7 +1881,7 @@ mod tests {
                     match provider {
                         LyricProvider::Qq => Err(AppError::Upstream("fixture outage".into())),
                         LyricProvider::Ncm => Ok(Some(FetchedLyrics {
-                            lines: vec![fixture_line("NCM candidate")],
+                            lines: vec![fixture_line("NCM candidate")].into(),
                             source: Some("ncm:lrc".into()),
                             ..FetchedLyrics::default()
                         })),
@@ -1654,12 +2145,14 @@ mod tests {
         cache_dir: &Path,
         provider_client: reqwest::Client,
         cache_writes: Arc<parking_lot::RwLock<u64>>,
-    ) -> AmllContext {
-        AmllContext {
+    ) -> FetchContext {
+        FetchContext {
             cache_dir: cache_dir.to_path_buf(),
             provider_client,
             cache_writes,
             cache_epoch: 0,
+            deadline: tokio::time::Instant::now() + ONLINE_TIMEOUT,
+            verification: Verification::test(),
         }
     }
 
@@ -1886,11 +2379,13 @@ mod tests {
                 words: None,
                 speaker: None,
                 background: Vec::new(),
-            }],
+            }]
+            .into(),
             format: Some(OnlineLyricFormat::Yrc),
             matched_ncm_id: None,
             source: Some("ncm:yrc".into()),
             instrumental: false,
+            ..FetchedLyrics::default()
         };
         let word_timed_ttml = FetchedLyrics {
             lines: vec![LyricLine {
@@ -1917,19 +2412,130 @@ mod tests {
                 ]),
                 speaker: None,
                 background: Vec::new(),
-            }],
+            }]
+            .into(),
             format: Some(OnlineLyricFormat::Ttml),
             matched_ncm_id: None,
             source: Some("amll:ttml".into()),
             instrumental: false,
+            ..FetchedLyrics::default()
         };
         let order = [
             OnlineLyricFormat::Yrc,
             OnlineLyricFormat::Ttml,
             OnlineLyricFormat::Lrc,
         ];
-        let winner = choose_format(Some(line_only_yrc), Some(word_timed_ttml), &order).unwrap();
+        let (winner, _) =
+            choose_format(Some(line_only_yrc), Some(word_timed_ttml), &order).unwrap();
         assert_eq!(winner.format, Some(OnlineLyricFormat::Ttml));
+    }
+
+    #[test]
+    fn select_best_candidate_preserves_owner_translation_when_krc_lacks_it() {
+        let ncm_lrc = FetchedLyrics {
+            lines: vec![
+                LyricLine {
+                    time: 10.0,
+                    end_time: Some(13.0),
+                    text: "忙しく時は過ぎて".into(),
+                    translated: Some("时光匆匆而过".into()),
+                    roman: Some("isogashiku".into()),
+                    words: None,
+                    speaker: None,
+                    background: Vec::new(),
+                },
+                LyricLine {
+                    time: 15.0,
+                    end_time: Some(18.0),
+                    text: "またひとつ大きくなって".into(),
+                    translated: Some("年纪又大了一岁".into()),
+                    roman: Some("mata hitotsu".into()),
+                    words: None,
+                    speaker: None,
+                    background: Vec::new(),
+                },
+            ]
+            .into(),
+            format: Some(OnlineLyricFormat::Lrc),
+            matched_ncm_id: Some(1311345874),
+            source: Some("ncm:lrc".into()),
+            instrumental: false,
+            ..FetchedLyrics::default()
+        };
+        let kugou_krc = FetchedLyrics {
+            lines: vec![
+                LyricLine {
+                    time: 10.7,
+                    end_time: Some(13.7),
+                    text: "忙しく時は過ぎて".into(),
+                    translated: None,
+                    roman: None,
+                    words: Some(vec![
+                        crate::application::lyrics::LyricWord {
+                            text: "忙しく".into(),
+                            start_time: 10.7,
+                            end_time: 11.7,
+                            roman: None,
+                            ruby: None,
+                        },
+                        crate::application::lyrics::LyricWord {
+                            text: "時は過ぎて".into(),
+                            start_time: 11.7,
+                            end_time: 13.7,
+                            roman: None,
+                            ruby: None,
+                        },
+                    ]),
+                    speaker: None,
+                    background: Vec::new(),
+                },
+                LyricLine {
+                    time: 15.7,
+                    end_time: Some(18.7),
+                    text: "またひとつ大きくなって".into(),
+                    translated: None,
+                    roman: None,
+                    words: Some(vec![
+                        crate::application::lyrics::LyricWord {
+                            text: "またひとつ".into(),
+                            start_time: 15.7,
+                            end_time: 17.0,
+                            roman: None,
+                            ruby: None,
+                        },
+                        crate::application::lyrics::LyricWord {
+                            text: "大きくなって".into(),
+                            start_time: 17.0,
+                            end_time: 18.7,
+                            roman: None,
+                            ruby: None,
+                        },
+                    ]),
+                    speaker: None,
+                    background: Vec::new(),
+                },
+            ]
+            .into(),
+            format: Some(OnlineLyricFormat::Krc),
+            matched_ncm_id: None,
+            source: Some("kugou:krc".into()),
+            instrumental: false,
+            ..FetchedLyrics::default()
+        };
+
+        let winner = select_best_candidate(
+            vec![ncm_lrc, kugou_krc],
+            &OnlineLyricFormat::DEFAULT_ORDER,
+            None,
+        )
+        .unwrap();
+        assert_eq!(winner.format, Some(OnlineLyricFormat::Krc));
+        assert_eq!(winner.lines[0].translated.as_deref(), Some("时光匆匆而过"));
+        assert_eq!(winner.lines[0].roman.as_deref(), Some("isogashiku"));
+        assert_eq!(
+            winner.lines[1].translated.as_deref(),
+            Some("年纪又大了一岁")
+        );
     }
 
     #[tokio::test]
@@ -1958,7 +2564,8 @@ mod tests {
                                 words: None,
                                 speaker: None,
                                 background: Vec::new(),
-                            }],
+                            }]
+                            .into(),
                             format: Some(OnlineLyricFormat::Lrc),
                             ..FetchedLyrics::default()
                         })),
@@ -1994,7 +2601,8 @@ mod tests {
                                 words: None,
                                 speaker: None,
                                 background: Vec::new(),
-                            }],
+                            }]
+                            .into(),
                             format: Some(OnlineLyricFormat::Lrc),
                             ..FetchedLyrics::default()
                         })),
@@ -2006,5 +2614,315 @@ mod tests {
         .unwrap();
         assert!(parallel.instrumental);
         assert!(parallel.lines.is_empty());
+    }
+
+    fn multi_verse_lines(prefix: &str, offset_secs: f64) -> Vec<LyricLine> {
+        (0..6)
+            .map(|index| {
+                let time = 1.0 + index as f64 * 4.0 + offset_secs;
+                LyricLine {
+                    time,
+                    end_time: Some(time + 2.0),
+                    text: format!(
+                        "{prefix}{index} {prefix}alpha{index} {prefix}bravo{index} {prefix}charlie{index}"
+                    ),
+                    translated: Some(format!("译文{index}")),
+                    roman: None,
+                    words: None,
+                    speaker: None,
+                    background: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn verified_online_publishes_owner_first_verifies_cross_source_and_shifts_offset() {
+        let published = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let published_cb = published.clone();
+        let winner = resolve_verified_online(
+            Verification::test(),
+            &[LyricProvider::Ncm, LyricProvider::Qq, LyricProvider::Kugou],
+            Some(LyricProvider::Ncm),
+            &[
+                OnlineLyricFormat::Yrc,
+                OnlineLyricFormat::Qrc,
+                OnlineLyricFormat::Krc,
+                OnlineLyricFormat::Lrc,
+            ],
+            None,
+            super::super::matching::MatchMetadata::default(),
+            false,
+            Cancellation::default(),
+            |source, _| {
+                Box::pin(async move {
+                    match source {
+                        LyricProvider::Ncm => Ok(Some(FetchedLyrics {
+                            lines: multi_verse_lines("line", 0.0).into(),
+                            format: Some(OnlineLyricFormat::Lrc),
+                            source: Some("ncm:lrc".into()),
+                            ..FetchedLyrics::default()
+                        })),
+                        // Higher priority format, but wrong version -> must be rejected.
+                        LyricProvider::Qq => Ok(Some(FetchedLyrics {
+                            lines: word_timed_lines(multi_verse_lines("wrong", 0.0)).into(),
+                            format: Some(OnlineLyricFormat::Qrc),
+                            source: Some("qq:qrc".into()),
+                            ..FetchedLyrics::default()
+                        })),
+                        // Matching version shifted by +3s -> accepted, shifted back, and keeps NCM translation.
+                        LyricProvider::Kugou => {
+                            let mut lines = word_timed_lines(multi_verse_lines("line", 3.0));
+                            for line in &mut lines {
+                                line.translated = None;
+                            }
+                            Ok(Some(FetchedLyrics {
+                                lines: lines.into(),
+                                format: Some(OnlineLyricFormat::Krc),
+                                source: Some("kugou:krc".into()),
+                                ..FetchedLyrics::default()
+                            }))
+                        }
+                    }
+                })
+            },
+            |_, _, _, _| Box::pin(async { Ok(None) }),
+            move |candidate| {
+                published_cb.lock().unwrap().push(candidate.source.clone());
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*published.lock().unwrap(), vec![Some("ncm:lrc".to_owned())]);
+        assert_eq!(winner.source.as_deref(), Some("kugou:krc"));
+        assert!((winner.lines[0].time - 1.0).abs() < 1e-6);
+        assert_eq!(winner.lines[0].translated.as_deref(), Some("译文0"));
+    }
+
+    #[tokio::test]
+    async fn verified_online_accepts_traditional_vs_simplified_and_retries_fallback_on_mismatch() {
+        let base_lines = (0..6)
+            .map(|index| {
+                let time = 1.0 + index as f64 * 4.0;
+                LyricLine {
+                    time,
+                    end_time: Some(time + 2.0),
+                    text: format!("风吹过爱情的记忆里第{index}段回忆"),
+                    translated: None,
+                    roman: None,
+                    words: None,
+                    speaker: None,
+                    background: Vec::new(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let trad_lines = (0..6)
+            .map(|index| {
+                let time = 1.0 + index as f64 * 4.0;
+                LyricLine {
+                    time,
+                    end_time: Some(time + 2.0),
+                    text: format!("風吹過愛情的記憶裡第{index}段回憶"),
+                    translated: None,
+                    roman: None,
+                    words: Some(vec![
+                        crate::application::lyrics::LyricWord {
+                            text: "風吹過".into(),
+                            start_time: time,
+                            end_time: time + 0.5,
+                            roman: None,
+                            ruby: None,
+                        },
+                        crate::application::lyrics::LyricWord {
+                            text: format!("愛情的記憶裡第{index}段回憶"),
+                            start_time: time + 0.5,
+                            end_time: time + 2.0,
+                            roman: None,
+                            ruby: None,
+                        },
+                    ]),
+                    speaker: None,
+                    background: Vec::new(),
+                }
+            })
+            .collect::<Vec<_>>();
+
+        // First: t2s retry accepts traditional candidate against simplified owner.
+        let trad_clone = trad_lines.clone();
+        let base_clone = base_lines.clone();
+        let t2s_winner = resolve_verified_online(
+            Verification::test(),
+            &[LyricProvider::Ncm, LyricProvider::Kugou],
+            Some(LyricProvider::Ncm),
+            &OnlineLyricFormat::DEFAULT_ORDER,
+            None,
+            super::super::matching::MatchMetadata::default(),
+            false,
+            Cancellation::default(),
+            move |source, _| {
+                let base = base_clone.clone();
+                let trad = trad_clone.clone();
+                Box::pin(async move {
+                    match source {
+                        LyricProvider::Ncm => Ok(Some(FetchedLyrics {
+                            lines: base.into(),
+                            format: Some(OnlineLyricFormat::Lrc),
+                            source: Some("ncm:lrc".into()),
+                            ..FetchedLyrics::default()
+                        })),
+                        LyricProvider::Kugou => Ok(Some(FetchedLyrics {
+                            lines: trad.into(),
+                            format: Some(OnlineLyricFormat::Krc),
+                            source: Some("kugou:krc".into()),
+                            ..FetchedLyrics::default()
+                        })),
+                        LyricProvider::Qq => Ok(None),
+                    }
+                })
+            },
+            |_, _, _, _| Box::pin(async { Ok(None) }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(t2s_winner.source.as_deref(), Some("kugou:krc"));
+
+        // Second: mismatched first Kugou candidate triggers fallback retry and accepts the verified fallback.
+        let fallback_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fallback_flag = fallback_called.clone();
+        let fallback_winner = resolve_verified_online(
+            Verification::test(),
+            &[LyricProvider::Ncm, LyricProvider::Kugou],
+            Some(LyricProvider::Ncm),
+            &OnlineLyricFormat::DEFAULT_ORDER,
+            None,
+            super::super::matching::MatchMetadata::default(),
+            false,
+            Cancellation::default(),
+            move |source, _| {
+                let base = base_lines.clone();
+                Box::pin(async move {
+                    match source {
+                        LyricProvider::Ncm => Ok(Some(FetchedLyrics {
+                            lines: base.into(),
+                            format: Some(OnlineLyricFormat::Lrc),
+                            source: Some("ncm:lrc".into()),
+                            ..FetchedLyrics::default()
+                        })),
+                        LyricProvider::Kugou => Ok(Some(FetchedLyrics {
+                            lines: word_timed_lines(multi_verse_lines("unrelated", 0.0)).into(),
+                            format: Some(OnlineLyricFormat::Krc),
+                            source: Some("kugou:krc".into()),
+                            ..FetchedLyrics::default()
+                        })),
+                        LyricProvider::Qq => Ok(None),
+                    }
+                })
+            },
+            move |source, _, _, _| {
+                let trad = trad_lines.clone();
+                let flag = fallback_flag.clone();
+                Box::pin(async move {
+                    assert_eq!(source, LyricProvider::Kugou);
+                    flag.store(true, std::sync::atomic::Ordering::Release);
+                    Ok(Some(FetchedLyrics {
+                        lines: trad.into(),
+                        format: Some(OnlineLyricFormat::Krc),
+                        source: Some("kugou:krc".into()),
+                        ..FetchedLyrics::default()
+                    }))
+                })
+            },
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(fallback_called.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(fallback_winner.source.as_deref(), Some("kugou:krc"));
+    }
+
+    #[tokio::test]
+    async fn verified_online_polls_peers_while_the_owner_is_pending() {
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let resolution = resolve_verified_online(
+            Verification::test(),
+            &[LyricProvider::Ncm, LyricProvider::Qq, LyricProvider::Kugou],
+            Some(LyricProvider::Ncm),
+            &OnlineLyricFormat::DEFAULT_ORDER,
+            None,
+            super::super::matching::MatchMetadata::default(),
+            false,
+            Cancellation::default(),
+            move |provider, _| {
+                let barrier = barrier.clone();
+                Box::pin(async move {
+                    barrier.wait().await;
+                    Ok((provider == LyricProvider::Ncm).then(|| FetchedLyrics {
+                        lines: vec![fixture_line("owner")].into(),
+                        format: Some(OnlineLyricFormat::Lrc),
+                        ..FetchedLyrics::default()
+                    }))
+                })
+            },
+            |_, _, _, _| Box::pin(async { Ok(None) }),
+            |candidate| assert_eq!(candidate.lines[0].text, "owner"),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(2), resolution)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.lines[0].text, "owner");
+    }
+
+    #[tokio::test]
+    async fn verified_online_returns_immediately_when_owner_cannot_be_beaten() {
+        let started = tokio::sync::Notify::new();
+        let peer = std::sync::OnceLock::new();
+        let parent = Cancellation::default();
+        let winner = tokio::time::timeout(
+            Duration::from_secs(1),
+            resolve_verified_online(
+                Verification::test(),
+                &[LyricProvider::Ncm, LyricProvider::Kugou],
+                Some(LyricProvider::Ncm),
+                &[
+                    OnlineLyricFormat::Yrc,
+                    OnlineLyricFormat::Krc,
+                    OnlineLyricFormat::Lrc,
+                ],
+                None,
+                super::super::matching::MatchMetadata::default(),
+                false,
+                parent.clone(),
+                |source, cancel| {
+                    let started = &started;
+                    let peer = &peer;
+                    Box::pin(async move {
+                        if source == LyricProvider::Ncm {
+                            started.notified().await;
+                            Ok(Some(FetchedLyrics {
+                                lines: word_timed_lines(multi_verse_lines("line", 0.0)).into(),
+                                format: Some(OnlineLyricFormat::Yrc),
+                                source: Some("ncm:yrc".into()),
+                                ..FetchedLyrics::default()
+                            }))
+                        } else {
+                            assert!(peer.set(cancel).is_ok());
+                            started.notify_one();
+                            std::future::pending().await
+                        }
+                    })
+                },
+                |_, _, _, _| Box::pin(async { Ok(None) }),
+                |_| {},
+            ),
+        )
+        .await
+        .expect("should not wait for slow providers that cannot beat owner YRC")
+        .unwrap();
+        assert_eq!(winner.source.as_deref(), Some("ncm:yrc"));
+        assert!(peer.get().unwrap().is_cancelled());
+        assert!(!parent.is_cancelled());
     }
 }

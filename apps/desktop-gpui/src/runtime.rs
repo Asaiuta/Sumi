@@ -12,6 +12,7 @@ pub fn data_directory() -> Result<PathBuf> {
 }
 pub type Readiness = tokio::sync::oneshot::Receiver<Result<Ready, String>>;
 pub struct Ready {
+    pub updater: crate::software_update::Updater,
     pub client: Arc<Client>,
     #[cfg(all(windows, feature = "native-probe"))]
     pub probe: Option<async_channel::Receiver<crate::actions::Action>>,
@@ -71,6 +72,7 @@ impl Runtime {
                     }
                     *slot = Some(client.clone());
                     Ok(Ready {
+                        updater: client.start_updater(integration_directory.join("updates")),
                         client,
                         #[cfg(all(windows, feature = "native-probe"))]
                         probe,

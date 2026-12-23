@@ -359,7 +359,7 @@ impl LocalLyricLibrary {
             if !lines.is_empty() {
                 return Ok(Some(CurrentLyrics {
                     format: super::LyricFormat::from_extension(extension),
-                    lyrics: lines,
+                    lyrics: lines.into(),
                     source: Some(format!("local-override:{extension}")),
                 }));
             }

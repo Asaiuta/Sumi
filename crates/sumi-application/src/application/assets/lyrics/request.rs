@@ -114,9 +114,29 @@ impl LyricsRequestControl {
         } else {
             Dependency::Independent
         };
+        if state.publication.value.as_ref().is_some_and(|previous| {
+            Arc::ptr_eq(&previous.lyrics, &value.lyrics)
+                && previous.format == value.format
+                && previous.source == value.source
+        }) {
+            return;
+        }
         state.publication.version = state.publication.version.wrapping_add(1);
-        state.publication.value = Some(value);
+        let previous = state.publication.value.replace(value);
+        drop(state);
         self.0.changed.notify_waiters();
+        drop(previous);
+    }
+
+    /// The desktop reader keeps the dependency checks alive for account changes.
+    /// Once it has consumed the ticket, it no longer needs the raw document.
+    pub fn release_finished_value(&self) {
+        let mut state = self.0.state.lock();
+        if state.publication.finished {
+            let value = state.publication.value.take();
+            drop(state);
+            drop(value);
+        }
     }
 
     pub(super) fn finish(&self) {

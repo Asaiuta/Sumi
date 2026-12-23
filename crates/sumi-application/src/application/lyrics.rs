@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 pub(crate) const MAX_LYRIC_INPUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LYRIC_LINES: usize = 20_000;
+pub const MAX_LYRIC_WORDS: usize = 100_000;
 pub const MAX_LYRIC_AGENTS: u8 = 8;
 
 mod budget;
@@ -334,9 +336,19 @@ pub struct LyricLine {
 }
 
 pub(crate) fn validate_lyric_lines(lines: &[LyricLine]) -> Result<(), String> {
+    validate_with_auxiliary(lines, |_, line| {
+        [line.translated.as_deref(), line.roman.as_deref()]
+    })
+}
+
+/// Validate the final tracks before copying borrowed auxiliary text into the result.
+pub(super) fn validate_with_auxiliary<'a>(
+    lines: &'a [LyricLine],
+    auxiliary: impl Fn(usize, &'a LyricLine) -> [Option<&'a str>; 2],
+) -> Result<(), String> {
     let mut budget = Budget::default();
     budget.lines(lines.len())?;
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         if line
             .speaker
             .is_some_and(|speaker| speaker >= MAX_LYRIC_AGENTS)
@@ -344,10 +356,7 @@ pub(crate) fn validate_lyric_lines(lines: &[LyricLine]) -> Result<(), String> {
             return Err("Lyric speaker index exceeds the supported agent limit".into());
         }
         budget.text(line.text.len())?;
-        for text in [line.translated.as_deref(), line.roman.as_deref()]
-            .into_iter()
-            .flatten()
-        {
+        for text in auxiliary(index, line).into_iter().flatten() {
             budget.text(text.len())?;
         }
         if let Some(words) = &line.words {

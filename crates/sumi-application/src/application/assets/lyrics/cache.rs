@@ -10,6 +10,7 @@ use std::{
 
 const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 const WORD_SPACING_PARSER_VERSION: u32 = 2;
+const PARSER_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum OnlineLyricKey {
@@ -88,18 +89,17 @@ struct CacheEntry<T> {
     matched_ncm_id: Option<u64>,
 }
 
-fn is_stale_word_spacing_entry(
+fn is_stale_cache_entry(
     parser_version: u32,
     format: crate::application::lyrics::LyricFormat,
 ) -> bool {
-    parser_version < WORD_SPACING_PARSER_VERSION
-        && matches!(
-            format,
-            crate::application::lyrics::LyricFormat::Yrc
-                | crate::application::lyrics::LyricFormat::Qrc
-                | crate::application::lyrics::LyricFormat::Lys
-                | crate::application::lyrics::LyricFormat::Eslrc
-        )
+    use crate::application::lyrics::LyricFormat::*;
+    let required = match format {
+        Krc | Qrc | Ttml | Yrc => PARSER_VERSION,
+        Lys | Eslrc => WORD_SPACING_PARSER_VERSION,
+        _ => 0,
+    };
+    parser_version < required
 }
 
 pub(super) enum CacheHit {
@@ -128,11 +128,9 @@ pub(super) fn read(
     {
         return None;
     }
-    if entry.selection == *selection
-        && !is_stale_word_spacing_entry(entry.parser_version, entry.format)
-    {
+    if entry.selection == *selection && !is_stale_cache_entry(entry.parser_version, entry.format) {
         return Some(CacheHit::Lyrics(CurrentLyrics {
-            lyrics: entry.lines,
+            lyrics: entry.lines.into(),
             format: entry.format,
             source: entry.source,
         }));
@@ -164,9 +162,9 @@ pub(super) fn write(
     let path = key.path(cache_dir);
     let result = (|| -> Result<(), String> {
         let bytes = serde_json::to_vec(&CacheEntry {
-            parser_version: WORD_SPACING_PARSER_VERSION,
+            parser_version: PARSER_VERSION,
             selection: selection.clone(),
-            lines: &value.lyrics,
+            lines: value.lyrics.as_slice(),
             format: value.format,
             source: value.source.clone(),
             matched_ncm_id: matched_ncm_id
@@ -390,7 +388,7 @@ mod tests {
         let key = track_key("Title");
         let selection = OnlineSelection::from(super::super::LyricResolutionOptions::default());
         let value = |text| CurrentLyrics {
-            lyrics: read_embedded_lyric_lines(text),
+            lyrics: read_embedded_lyric_lines(text).into(),
             source: Some("amll:ncm:ttml".into()),
             format: crate::application::lyrics::LyricFormat::Ttml,
         };
@@ -433,7 +431,7 @@ mod tests {
         );
         std::fs::write(
             key.path(&directory),
-            serde_json::to_vec(&first.lyrics).unwrap(),
+            serde_json::to_vec(first.lyrics.as_slice()).unwrap(),
         )
         .unwrap();
         assert!(read(&directory, &key, &selection).is_none());
@@ -446,6 +444,13 @@ mod tests {
             assert!(read(&directory, &key, &selection).is_none());
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reparses_previously_misaligned_krc_even_if_it_had_translation() {
+        use crate::application::lyrics::LyricFormat;
+        assert!(is_stale_cache_entry(4, LyricFormat::Krc));
+        assert!(!is_stale_cache_entry(PARSER_VERSION, LyricFormat::Krc));
     }
 
     #[test]
@@ -487,6 +492,17 @@ mod tests {
             read(&directory, &track, &selection),
             Some(CacheHit::Lyrics(_))
         ));
+
+        let krc_v2_path = track.path(&directory);
+        let krc_v2 = serde_json::json!({
+            "parser_version": WORD_SPACING_PARSER_VERSION,
+            "selection": selection,
+            "lines": [{"time": 1.0, "end_time": 2.0, "text": "Untranslated KRC"}],
+            "format": "krc",
+            "source": "kugou:krc",
+        });
+        std::fs::write(&krc_v2_path, serde_json::to_vec(&krc_v2).unwrap()).unwrap();
+        assert!(read(&directory, &track, &selection).is_none());
 
         std::fs::remove_dir_all(directory).unwrap();
     }

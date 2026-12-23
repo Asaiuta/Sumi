@@ -1,7 +1,5 @@
 use super::PlaybackSnapshot;
-use super::lastfm_dispatch;
-use super::lifecycle::append_playback_history_and_emit;
-use super::ncm_scrobble::begin_ncm_scrobble_session;
+use super::lifecycle::{activate_session, append_playback_history_and_emit};
 use super::queue_order::{emit_queue_updated_from_shared, sync_queue_snapshot_from_shared};
 use super::queue_source::schedule_online_entry;
 use super::source_access::{
@@ -93,7 +91,7 @@ pub(crate) fn load_queue_entry_at_pre_resolved(
         Some(source) => source,
         None => resolve_queue_media_source(&data.app_db, &entry)?,
     };
-    let (state_response, shared_state) = {
+    let (mut raw, shared_state) = {
         let mut player = data.player.lock();
         player
             .load_with_source_identity_and_range(
@@ -110,7 +108,15 @@ pub(crate) fn load_queue_entry_at_pre_resolved(
         }
         (capture_player_state(&player), player.shared_state())
     };
-    finish_queue_entry_playback_start(data, &entry, autoplay, state_response, shared_state, true)
+    let source_path = entry.source.path().unwrap_or(&resolved.identity_path);
+    shared_state.set_current_queue_entry_id(Some(entry.entry_id));
+    raw.current_queue_entry_id = Some(entry.entry_id);
+    let snapshot = finish_queue_entry_playback_start(data, source_path, autoplay, raw)?;
+    data.app_db
+        .mark_queue_entry_playing("active", entry.entry_id)?;
+    sync_queue_snapshot_from_shared(data, &shared_state);
+    emit_queue_updated_from_shared(&shared_state);
+    Ok((snapshot, shared_state))
 }
 
 pub(crate) fn schedule_media_server_queue_load(
@@ -355,26 +361,6 @@ where
     }
 }
 
-fn finish_promoted_queue_entry_for_playback(
-    data: &Arc<AppState>,
-    entry: QueueEntryRecord,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
-    let shared_state = {
-        let player = data.player.lock();
-        player.shared_state()
-    };
-    let state_response = {
-        let player = data.player.lock();
-        capture_player_state(&player)
-    };
-    log::info!(
-        "Promoted windowed preload for manual next: '{}' (entry {})",
-        super::source_access::queue_identity_path(&entry)?,
-        entry.entry_id
-    );
-    finish_queue_entry_playback_start(data, &entry, true, state_response, shared_state, false)
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum GaplessPublication {
     Committed,
@@ -407,7 +393,6 @@ pub(crate) fn publish_gapless_swap_for_playback(
     data.playback.advance_intent();
     let previous_entry_id = publication.previous_entry_id;
     let next_entry_id = publication.next_entry_id;
-    let manual = publication.manual;
 
     let mut status_error = None;
     if let Some(entry_id) = previous_entry_id
@@ -425,15 +410,19 @@ pub(crate) fn publish_gapless_swap_for_playback(
     sync_queue_snapshot_from_shared(data, shared);
     publication.complete();
     emit_queue_updated_from_shared(shared);
+    drop(publication);
+
+    // The audio owner has already changed tracks. Use the published source
+    // even for a staged path without a persistent queue row.
+    let raw = capture_player_state(&data.player.lock());
+    let path = raw
+        .file_path
+        .clone()
+        .filter(|_| raw.current_queue_entry_id == next_entry_id)
+        .ok_or_else(|| AppError::Conflict("Promoted track was not published".into()))?;
+    finish_queue_entry_playback_start(data, &path, true, raw)?;
     if let Some(error) = status_error {
         return Err(AppError::Database(error));
-    }
-    drop(publication);
-    if manual
-        && let Some(entry_id) = next_entry_id
-        && let Some(entry) = data.app_db.queue_entry_by_id("active", entry_id)?
-    {
-        finish_promoted_queue_entry_for_playback(data, entry)?;
     }
     Ok(GaplessPublication::Committed)
 }
@@ -556,41 +545,14 @@ pub(crate) async fn wait_for_pending_promotion_ready(
 
 fn finish_queue_entry_playback_start(
     data: &Arc<AppState>,
-    entry: &QueueEntryRecord,
+    source_path: &str,
     autoplay: bool,
-    mut raw_state: RawPlaybackSnapshot,
-    shared_state: Arc<SharedState>,
-    publish_queue_identity: bool,
-) -> Result<(PlaybackSnapshot, Arc<SharedState>), AppError> {
-    let track_identity = shared_state.track_identity();
-    let source_path = entry
-        .source
-        .path()
-        .or(track_identity.file_path.as_deref())
-        .ok_or_else(|| AppError::Conflict("Queue source has not been resolved".into()))?
-        .to_owned();
-    drop(track_identity);
-
-    if publish_queue_identity {
-        shared_state.set_current_queue_entry_id(Some(entry.entry_id));
-        raw_state.current_queue_entry_id = Some(entry.entry_id);
-    } else if shared_state.current_queue_entry_id() != Some(entry.entry_id) {
-        return Err(AppError::Conflict(
-            "Promoted queue entry was not published".into(),
-        ));
-    }
+    raw_state: RawPlaybackSnapshot,
+) -> Result<PlaybackSnapshot, AppError> {
     let runtime_snapshot = playback_runtime_snapshot(&raw_state);
     let state_response = enrich_player_state(data, raw_state);
 
-    let media_id = data.app_db.record_media_stub(&source_path);
-    if let Err(e) = &media_id {
-        log::warn!(
-            "Failed to ensure media item for queued '{}': {}",
-            source_path,
-            e
-        );
-    }
-    super::lifecycle::finish_replaced_session(data, &runtime_snapshot)?;
+    super::lifecycle::finish_replaced_session(data)?;
 
     let session_status = if state_response.is_paused {
         "paused"
@@ -601,37 +563,23 @@ fn finish_queue_entry_playback_start(
     };
     let session_id =
         data.app_db
-            .start_playback_session(&source_path, session_status, &runtime_snapshot)?;
-    *data.playback.active_session_id.lock() = Some(session_id);
-    begin_ncm_scrobble_session(
-        data,
-        session_id,
-        &source_path,
-        &state_response,
-        state_response.is_playing && !state_response.is_loading,
-    );
-    lastfm_dispatch::begin(data, session_id, &state_response);
+            .start_playback_session(source_path, session_status, &runtime_snapshot)?;
+    activate_session(data, session_id, source_path, &state_response);
     let payload = serde_json::json!({
-        "media_id": media_id.ok(),
+        "media_id": crate::app_database::media_id_for_path(source_path),
         "kind": if autoplay { "queue_autoplay" } else { "queue_load" },
-        "entry_id": entry.entry_id
+        "entry_id": state_response.current_queue_entry_id
     });
     append_playback_history_and_emit(
         data,
-        &shared_state,
+        &data.player_shared,
         Some(session_id),
-        &source_path,
+        source_path,
         "load_requested",
         runtime_snapshot.position_secs,
         Some(&payload),
     )?;
-    if publish_queue_identity {
-        data.app_db
-            .mark_queue_entry_playing("active", entry.entry_id)?;
-        sync_queue_snapshot_from_shared(data, &shared_state);
-        emit_queue_updated_from_shared(&shared_state);
-    }
-    Ok((state_response, shared_state))
+    Ok(state_response)
 }
 
 pub(crate) fn load_validated_path_for_playback(
@@ -727,7 +675,7 @@ fn load_resolved_media_source_for_playback_at(
     if let Err(e) = &media_id {
         log::warn!("Failed to ensure media item for '{}': {}", identity_path, e);
     }
-    super::lifecycle::finish_replaced_session(data, &runtime_snapshot)?;
+    super::lifecycle::finish_replaced_session(data)?;
 
     match data.app_db.start_playback_session(
         &identity_path,
@@ -735,15 +683,7 @@ fn load_resolved_media_source_for_playback_at(
         &runtime_snapshot,
     ) {
         Ok(session_id) => {
-            *data.playback.active_session_id.lock() = Some(session_id);
-            begin_ncm_scrobble_session(
-                data,
-                session_id,
-                &identity_path,
-                &state_response,
-                state_response.is_playing && !state_response.is_loading,
-            );
-            lastfm_dispatch::begin(data, session_id, &state_response);
+            activate_session(data, session_id, &identity_path, &state_response);
             let payload = serde_json::json!({
                 "media_id": media_id.ok(),
                 "kind": history_kind

@@ -76,11 +76,18 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+; 应用内更新以 /SILENT /RELAUNCH=1 运行安装包，装完后重新打开 Sumi。
+Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Flags: nowait; Check: IsUpdateRelaunch
 
 [Code]
 function IsChineseLanguage: Boolean;
 begin
   Result := ActiveLanguage = 'chinesesimplified';
+end;
+
+function IsUpdateRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

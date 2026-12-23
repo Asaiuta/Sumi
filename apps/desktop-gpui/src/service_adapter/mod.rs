@@ -172,6 +172,13 @@ pub struct Client {
     workers: crate::workers::Workers,
 }
 impl Client {
+    pub(crate) fn start_updater(
+        &self,
+        directory: std::path::PathBuf,
+    ) -> crate::software_update::Updater {
+        crate::software_update::Updater::start(self.services.clone(), &self.workers, directory)
+    }
+
     pub fn spawn_joined_worker(
         &self,
         name: &str,

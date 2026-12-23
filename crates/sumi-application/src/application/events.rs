@@ -613,6 +613,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gapless_scrobbles_each_occurrence_once_across_natural_and_manual_swaps() {
+        use crate::application::{online::NcmScrobbleMode, playback, test_support};
+        use crate::player::PlayerState;
+        for mode in NcmScrobbleMode::ALL {
+            let (state, root) = test_support::playback_test_state("gapless-scrobble");
+            test_support::enable_test_scrobbling(&state, mode);
+            let paths = [
+                "first.wav".to_owned(),
+                "second.wav".to_owned(),
+                "first.wav".to_owned(),
+            ];
+            state
+                .app_db
+                .replace_queue_entries("active", &paths)
+                .unwrap();
+            for (path, id) in paths.iter().zip([11, 22]) {
+                state
+                    .app_db
+                    .record_online_track_source(path, crate::TrackId::Ncm(id), None)
+                    .unwrap();
+            }
+            let shared = &state.player_shared;
+            shared.state.store(PlayerState::Playing);
+            shared.sample_rate.store(44100, Ordering::Release);
+            let entries = state.app_db.list_queue_entries("active").unwrap();
+            for (i, entry) in entries.iter().enumerate() {
+                shared
+                    .total_frames
+                    .store((180 + i as u64) * 44100, Ordering::Release);
+                let token = shared
+                    .begin_preload(paths[i].clone(), Some(entry.entry_id))
+                    .unwrap();
+                if i == 2 {
+                    assert!(shared.arm_manual_promote(token));
+                }
+                finish_test_gapless_owner_install(shared, token);
+                assert!(apply_gapless_swap_side_effects(&state, shared).await);
+                let id = state.playback.active_session_id.lock().unwrap();
+                let sessions = state.app_db.recent_playback_sessions(8).unwrap();
+                assert_eq!(sessions.len(), i + 1);
+                assert_eq!(sessions[0].source_path, paths[i]);
+                for (j, session) in sessions.iter().rev().enumerate() {
+                    assert_eq!(session.duration_secs, Some(180.0 + j as f64));
+                    assert_eq!(session.ended_at_epoch_secs.is_some(), j < i);
+                }
+                assert_eq!(
+                    playback::load::publish_gapless_swap_for_playback(
+                        &state, shared, 0, token, None
+                    )
+                    .unwrap(),
+                    playback::load::GaplessPublication::AlreadyCommitted
+                );
+                assert_eq!(*state.playback.active_session_id.lock(), Some(id));
+                playback::ncm_scrobble::stop_ncm_scrobble_segment(&state, id);
+                let mut scrobbles = state.playback.ncm_scrobble.lock();
+                assert_eq!(scrobbles.sessions.len(), 1);
+                let session = scrobbles.sessions.get_mut(&id).unwrap();
+                assert!(session.started);
+                assert_eq!(session.song_id, [11, 22, 11][i]);
+                session.accumulated = Duration::from_secs([31, 42, 53][i]);
+            }
+            playback::apply_transport(&state, playback::Transport::Stop).unwrap();
+            state.playback.ncm_scrobble_jobs.drain().await.unwrap();
+            let mut reports = state.playback.ncm_scrobble.lock().reports.clone();
+            let mut expected = vec![
+                (mode, 11, Some(31)),
+                (mode, 22, Some(42)),
+                (mode, 11, Some(53)),
+            ];
+            if mode == NcmScrobbleMode::Legacy {
+                expected.extend([(mode, 11, None), (mode, 22, None), (mode, 11, None)]);
+            }
+            reports.sort_by_key(|r| (r.1, r.2));
+            expected.sort_by_key(|r| (r.1, r.2));
+            assert_eq!(reports, expected);
+            assert!(
+                state
+                    .app_db
+                    .latest_open_playback_session()
+                    .unwrap()
+                    .is_none()
+            );
+            drop(state);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn gapless_commit_uses_queue_occurrence_and_is_consumed_once_without_subscribers() {
         let root =
             std::env::temp_dir().join(format!("sumi-gapless-identity-{}", rand::random::<u64>()));

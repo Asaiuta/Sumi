@@ -284,34 +284,21 @@ pub(super) async fn fetch_online_lyrics_for_metadata(
 ) -> Result<Option<ResolvedNcmTrackLyrics>, AppError> {
     let song_id = match matched_id {
         Some(id) => id,
-        None => match search_ncm_song_for_metadata(data, title, artist, 10).await {
-            Ok(Some(id)) => id,
-            Ok(None) => return Ok(None),
-            Err(error) => {
-                log::warn!("Online lyric search for '{title}' -> ERROR: {error}");
-                return Ok(None);
-            }
+        None => match search_ncm_song_for_metadata(data, title, artist, 10).await? {
+            Some(id) => id,
+            None => return Ok(None),
         },
     };
 
-    let mut lyric_query = NcmQuery::new().param("id", &song_id.local());
-    super::inject_active_ncm_cookie(data, &mut lyric_query);
-    match data.client.lyric_new(&lyric_query).await {
-        Ok(response) => {
-            let parsed = lyrics::read_lyric_payload(&response.body, format_order)
-                .map_err(AppError::Failed)?;
-            Ok(Some(ResolvedNcmTrackLyrics {
-                song_id,
-                lyrics: parsed.lines,
-                source_format: parsed.format,
-                instrumental: parsed.instrumental,
-            }))
-        }
-        Err(err) => {
-            log::warn!("Online lyric fetch for song {song_id} -> ERROR: {err}");
-            Ok(None)
-        }
-    }
+    resolve_ncm_track_lyrics(
+        data,
+        ResolveNcmTrackLyricsRequest {
+            song_id,
+            format_order: format_order.to_vec(),
+        },
+    )
+    .await
+    .map(Some)
 }
 
 /// Pick the NCM song id whose title/artist best match the local track. Scores an

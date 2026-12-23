@@ -4,7 +4,7 @@ use crate::player::streaming::rt_view::StreamingRtView;
 use crate::player::{
     fade::FadeEnvelope,
     state::{
-        EVENT_NEEDS_PRELOAD_RESET, EVENT_TRACK_CHANGED, EVENT_TRACK_EOF, PlayerState,
+        EVENT_NEEDS_PRELOAD_RESET, EVENT_TRACK_CHANGED, EVENT_TRACK_EOF, PlayerState, RepeatMode,
         RetiredAudioResource, SharedState,
     },
 };
@@ -86,6 +86,7 @@ pub(super) fn request_gapless_preload_if_needed(
         .preload
         .queue_preload_disabled
         .load(Ordering::Relaxed)
+        && shared.repeat_mode() != RepeatMode::One
         && remaining_frames > 0
         && remaining_frames < sr * 5
         && !shared.pending_preload_is_installed()
@@ -194,12 +195,18 @@ impl TrackTransition {
         frame: u64,
         output_frames: usize,
     ) -> EndOfTrack {
-        let waiting_for_fade = if shared.manual_promotion_pending() {
+        let manual = shared.manual_promotion_pending();
+        let waiting_for_fade = if manual {
             !self.fade.manual_transition_ready(&shared.fade)
         } else {
             shared.fade.has_pending_fade_out()
         };
-        if !waiting_for_fade && let Some(active) = successor {
+        // A ready successor may predate repeat-one. Leave it staged for an
+        // explicit Next and let the supervisor restart this lap at EOF.
+        if !waiting_for_fade
+            && (manual || shared.repeat_mode() != RepeatMode::One)
+            && let Some(active) = successor
+        {
             let (promotion, start) = self
                 .crossfade
                 .successor_offset(shared, active, frame)

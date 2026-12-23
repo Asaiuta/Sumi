@@ -640,7 +640,7 @@
       "remaining": [
         "Other provider integrations, AI model management, remaining unimplemented player/lyrics modes, plugins and other categories",
         "Last.fm 429 Retry-After handling, real desktop and authorization-path validation, Love Sync event delivery, and paired visual acceptance remain open.",
-        "in-app update installation and rollback",
+        "live Windows upgrade and relaunch verification, code signing and automatic rollback",
         "additional main-window layouts",
         "navigation to the track's playback source and the physical shortcut/IME matrix",
         "Paired SPlayer-Next visual comparison for custom wallpaper, other settings routes, physical input and multi-DPI acceptance for route zoom and shared-cover transitions"
@@ -667,6 +667,7 @@
         "cache directory selection, open and restore default, with ownership validation and a real resample write after restart",
         "media source settings and native About page, with shared settings card styling and a responsive link grid",
         "manual and startup Windows x64 update checks, persisted channel and startup options, and a release details dialog that reopens from the window header or About",
+        "user-initiated installer download with progress and cancellation, size and SHA-256 verification, post-shutdown handoff and silent installer relaunch",
         "update release notes lay out Markdown headings, lists and emphasis in a bounded scroll area with wrapping URLs",
         "page transition selector supports none, fade, slide and zoom with the shared route lifecycle and reduced-motion behavior",
         "SPlayer-style main-window custom image wallpaper with bounded local import, thumbnail preview, managed-file replacement/clear, persisted blur/dim/scale and solid fallback; image mode uses dark tinted theme surfaces without overwriting saved theme preferences",
@@ -675,7 +676,7 @@
         "route Zoom and shared-cover intermediate frames verified in the 12-scenario native matrix for two route directions, Classic/Apple full-player entry/exit, delayed targets, reduced motion and disabled transitions (.tmp/shared-cover-transition-20261205-09/manifest.json)",
         "lyric exclusion supports built-in credit detection and editable keyword/regular-expression rules, with live re-projection of the current lyrics",
         "default-off bounded loopback MCP, opaque local search/play, typed playback controls, encrypted independent key and confirmed client configuration",
-        "Lyrics settings expose SPlayer-matched source preference labels, source order, lyric-format priority, automatic format upgrade, parenthetical background-vocal recognition, CJK conversion including Ruby annotations, and optional AMLL TTML lookup/server configuration; the source-order modal is visually close to SPlayer, while the format-order modal has 6 online formats versus 8 in SPlayer, KRC is not implemented, and local sidecar ordering remains fixed",
+        "Lyrics settings expose provider preference and order, seven online formats including KRC, automatic cross-provider verification and timing correction, translation and romanization supplements, parenthetical backing vocals, CJK conversion including Ruby annotations, and optional AMLL TTML lookup. Local sidecar ordering remains fixed.",
         "Audio settings remember volume by uniquely identified device and pause on manual or followed-default output changes; default-device observation polls at about one-second intervals",
         "Last.fm playback capture, Now Playing submission and thresholded Scrobble are wired; Scrobble uses an account-isolated durable outbox. Services settings persist preferences and provide generation-scoped browser authorization, cancel, status and confirmed disconnect. Authorization requires SUMI_LASTFM_API_KEY and SUMI_LASTFM_SHARED_SECRET at build time.",
         "General settings register the Orpheus URI for Windows and route song/play, album and playlist intents through the single-instance owner queue; Windows registry and two-process runtime acceptance remain pending"

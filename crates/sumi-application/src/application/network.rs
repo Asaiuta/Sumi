@@ -100,7 +100,7 @@ pub(crate) struct NetworkHttpClients {
     pub motion: Client,
     pub ncm: Client,
     pub audio_cache: BlockingClient,
-    pub updater: BlockingClient,
+    pub updater: Client,
 }
 
 impl NetworkHttpClients {
@@ -145,12 +145,7 @@ impl NetworkHttpClients {
             .timeout(Duration::from_secs(12))
             .build()
             .map_err(|error| AppError::Failed(format!("Create audio-cache client: {error}")))?;
-        let updater_builder = if settings.proxy_protocol == ProxyProtocol::Off {
-            http_policy::blocking_builder()
-        } else {
-            BlockingClient::builder().connect_timeout(Duration::from_secs(5))
-        };
-        let updater = with_blocking_proxy(updater_builder, settings)?
+        let updater = with_proxy(public_client_builder(settings), settings)?
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -304,7 +299,7 @@ impl NetworkService {
         })
     }
 
-    pub fn updater_client(&self) -> Result<BlockingClient, AppError> {
+    pub fn updater_client(&self) -> Result<Client, AppError> {
         Ok(self.0.state()?.network.clients.load().updater.clone())
     }
 }

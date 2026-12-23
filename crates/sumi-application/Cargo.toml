@@ -23,7 +23,7 @@ notify = "8.2.0"
 # --- Async application runtime ---
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "net", "time"] }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 
 # --- DSP ---
 rand = { workspace = true }
@@ -47,6 +47,7 @@ crc32fast = "1.4"
 base64 = { workspace = true }
 encoding_rs = "0.8"
 flate2 = "1"
+ferrous-opencc = { version = "0.4", features = ["full"] }
 percent-encoding = "2"
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls", "stream", "socks"] }
 quick-xml = { version = "0.41", features = ["serialize"] }

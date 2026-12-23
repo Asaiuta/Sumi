@@ -1,11 +1,11 @@
-use super::{Channel, RELEASE_VERSION, ReleaseDetails, SUPPORTED, Status, check, release_url};
+use super::{Channel, RELEASE_VERSION, ReleaseDetails, SUPPORTED, Status, Updater, release_url};
 use crate::{
     assets::{Icon, icon},
     controls::{ActionButton, tint},
+    formatting::format_bytes,
     latest_request::LatestRequest,
     modal::{FocusRestore, Presentation},
     preferences::Preferences,
-    service_adapter::Client as ServiceClient,
     typography::label,
 };
 use gpui_kit::{base::actions::Cancel, prelude::FluentBuilder, *};
@@ -15,25 +15,33 @@ struct Check {
     startup: bool,
 }
 
+// The GPUI task owns the worker receipt. Dropping the task cancels that request.
+struct Download {
+    received: u64,
+    _task: Task<()>,
+}
+
 pub(crate) struct UpdateDialog {
-    services: sumi_application::application::AppServices,
+    updater: Updater,
     lane: LatestRequest<Check>,
     request: Option<Task<()>>,
     checking: bool,
     result: Option<Result<Status, ()>>,
+    download: Option<Download>,
     open: bool,
     focus: FocusHandle,
     restore_focus: FocusRestore,
 }
 
 impl UpdateDialog {
-    pub(crate) fn new(client: std::sync::Arc<ServiceClient>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(updater: Updater, cx: &mut Context<Self>) -> Self {
         Self {
-            services: client.services.clone(),
+            updater,
             lane: LatestRequest::default(),
             request: None,
             checking: false,
             result: None,
+            download: None,
             open: false,
             focus: cx.focus_handle(),
             restore_focus: FocusRestore::default(),
@@ -69,7 +77,9 @@ impl UpdateDialog {
         cx.notify();
     }
 
+    /// Closing the dialog also cancels a running download.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.download = None;
         if self.open {
             self.open = false;
             self.restore_focus
@@ -83,6 +93,60 @@ impl UpdateDialog {
         self.lane.invalidate();
         self.checking = false;
         self.result = None;
+        cx.notify();
+    }
+
+    fn update_now(&mut self, cx: &mut Context<Self>) {
+        let Some(installer) = self
+            .release()
+            .filter(|_| self.download.is_none())
+            .map(|r| r.installer.clone())
+        else {
+            return;
+        };
+        let updater = self.updater.clone();
+        let (progress, mut received) = tokio::sync::watch::channel(0);
+        let task = cx.spawn(async move |this, cx| {
+            let work = updater.download(installer, progress);
+            tokio::pin!(work);
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    result = &mut work => break result,
+                    Ok(()) = received.changed() => {
+                        let bytes = *received.borrow_and_update();
+                        if this.update(cx, |this, cx| {
+                            if let Some(download) = &mut this.download {
+                                download.received = bytes;
+                                cx.notify();
+                            }
+                        }).is_err() { return; }
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.download = None;
+                match result {
+                    Ok(installer) => {
+                        installer.install_on_exit();
+                        crate::actions::dispatch(crate::actions::Action::Quit, cx);
+                    }
+                    Err(error) => {
+                        log::warn!("Sumi update download failed: {error:#}");
+                        crate::feedback::show(
+                            crate::tm!("settings.update_download_failed"),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.download = Some(Download {
+            received: 0,
+            _task: task,
+        });
         cx.notify();
     }
 
@@ -101,7 +165,7 @@ impl UpdateDialog {
     }
 
     fn check(&mut self, startup: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.checking {
+        if self.checking || self.download.is_some() {
             return;
         }
         let channel = cx.global::<Preferences>().software_update.channel;
@@ -117,13 +181,9 @@ impl UpdateDialog {
             return;
         };
         let handle = window.window_handle();
-        let updater_client = self.services.network().updater_client();
-        let work = cx.background_executor().spawn(async move {
-            let client = updater_client?;
-            check(request.channel, client)
-        });
+        let updater = self.updater.clone();
         self.request = Some(cx.spawn(async move |this, cx| {
-            let result = work.await.map_err(|error| {
+            let result = updater.check(request.channel).await.map_err(|error| {
                 log::warn!("Sumi release check failed: {error:#}");
             });
             let _ = handle.update(cx, |_, window, cx| {
@@ -167,7 +227,10 @@ impl Render for UpdateDialog {
         };
         let open = self.open;
         let owner = cx.entity().downgrade();
-        let download = owner.clone();
+        let release_page = owner.clone();
+        let install = owner.clone();
+        let size = release.installer.size;
+        let received = self.download.as_ref().map(|d| d.received);
         let colors = crate::theme::colors(cx);
         let unit = |value| presentation.unit(value);
         let version_tag = |version: String, active| {
@@ -241,19 +304,20 @@ impl Render for UpdateDialog {
                                                 .to_string(),
                                         )
                                     }))
-                                    .when(release.size > 0, |row| {
-                                        row.child(metadata(
-                                            Icon::HardDrive,
-                                            crate::formatting::format_bytes(release.size),
-                                        ))
+                                    .when(size > 0, |row| {
+                                        row.child(metadata(Icon::HardDrive, format_bytes(size)))
                                     }),
                             )
                             .when(!release.notes.is_empty(), |body| {
                                 body.child(release.notes.panel(&presentation, colors.muted))
-                            }),
+                            })
+                            .children(received.map(|received| {
+                                download_progress(received, size, &presentation, window, cx)
+                            })),
                     )
-                    .child(
-                        presentation
+                    .child(match received {
+                        Some(_) => presentation.footer().child(presentation.cancel(!open)),
+                        None => presentation
                             .footer()
                             .child(
                                 ActionButton::labeled(
@@ -273,20 +337,79 @@ impl Render for UpdateDialog {
                                     crate::tr!("settings.update_open_release"),
                                     36.,
                                 )
-                                .solid(colors.ink, colors.bright)
                                 .scaled(presentation.scale)
                                 .disabled(!open)
                                 .on_click(move |_, window, cx| {
-                                    let _ = download.update(cx, |this, cx| {
+                                    let _ = release_page.update(cx, |this, cx| {
                                         if this.open {
                                             cx.open_url(&url);
                                             this.close(window, cx);
                                         }
                                     });
                                 }),
+                            )
+                            .child(
+                                ActionButton::labeled(
+                                    "software-update-install",
+                                    crate::tr!("settings.update_install_now"),
+                                    36.,
+                                )
+                                .solid(colors.ink, colors.bright)
+                                .scaled(presentation.scale)
+                                .disabled(!open)
+                                .on_click(move |_, _, cx| {
+                                    let _ = install.update(cx, |this, cx| {
+                                        if this.open {
+                                            this.update_now(cx);
+                                        }
+                                    });
+                                }),
                             ),
-                    ),
+                    }),
             )
             .into_any_element()
     }
+}
+
+fn download_progress(
+    received: u64,
+    size: u64,
+    presentation: &Presentation,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let colors = crate::theme::colors(cx);
+    let unit = |value| presentation.unit(value);
+    let fraction = gpui_kit::base::motion::transition(
+        "software-update-progress",
+        (received as f32 / size.max(1) as f32).min(1.),
+        crate::controls::standard(200),
+        window,
+        cx,
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(unit(6.))
+        .text_size(unit(12.))
+        .text_color(rgb(colors.muted))
+        .child(label(crate::tf!(
+            "settings.update_downloading",
+            received = format_bytes(received),
+            total = format_bytes(size)
+        )))
+        .child(
+            div()
+                .w_full()
+                .h(unit(6.))
+                .rounded_full()
+                .bg(tint(colors.ink, 0.08))
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(relative(fraction))
+                        .bg(rgb(colors.accent)),
+                ),
+        )
 }

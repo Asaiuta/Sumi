@@ -12,8 +12,9 @@ sumi-mcp = { path = "../../crates/sumi-mcp" }
 sumi-vcp = { path = "../../crates/sumi-vcp" }
 futures-lite = "2"
 futures-util = { workspace = true }
-tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "time", "process", "io-util"] }
-tokio-util = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "time", "process", "io-util", "fs"] }
+tokio-util = { workspace = true, features = ["io"] }
+tempfile = "3"
 toml_edit = "0.22"
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component"] }
 serde = { workspace = true, features = ["derive", "rc"] }
@@ -32,7 +33,7 @@ material-colors = "=0.4.2"
 sha2 = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
-reqwest = { workspace = true, features = ["blocking", "rustls-tls"] }
+reqwest = { workspace = true, features = ["stream", "rustls-tls"] }
 icu_collator = "=2.4.1"
 icu_locale = "=2.4.1"
 unicode-segmentation = "1.13"

@@ -4,7 +4,13 @@ use super::{
     budget::Budget,
     parsers::{TimedWordList, join_words, parse_ms_pair_line, sort_lines},
 };
+use base64::Engine;
 use flate2::{Decompress, FlushDecompress, Status};
+use serde::{
+    Deserialize,
+    de::{Deserializer, SeqAccess, Visitor},
+};
+use serde_json::value::RawValue;
 
 const MASK: &[u8; 16] = b"@Gaw^2tGQ61-\xce\xd2ni";
 
@@ -54,12 +60,169 @@ fn word_timing(tag: &str) -> Option<(f64, f64)> {
     ))
 }
 
+const DISCLAIMER_KEYWORDS: &[&str] = &[
+    "著作权",
+    "版权所有",
+    "未经许可",
+    "大模型提供",
+    "机器翻译",
+    "TME AI",
+];
+
+fn is_placeholder_aux_text(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '\\' | '_' | '.' | '-' | '—' | '~' | '～' | '·' | '•' | '…'
+            )
+    })
+}
+
+fn clean_aux_text(raw: &str, filter_disclaimers: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || is_placeholder_aux_text(trimmed) {
+        return None;
+    }
+    if filter_disclaimers
+        && DISCLAIMER_KEYWORDS
+            .iter()
+            .any(|keyword| trimmed.contains(keyword))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+// Borrow array elements from the input. Building an entire JSON tree here
+// allocates one Vec per subtitle row before the lyric budget can run.
+fn visit_array<'de>(
+    value: &'de RawValue,
+    limit: usize,
+    visit: impl FnMut(&'de RawValue) -> Option<()>,
+) -> Option<()> {
+    struct Bounded<F>(usize, F);
+    impl<'de, F: FnMut(&'de RawValue) -> Option<()>> Visitor<'de> for Bounded<F> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded KRC language array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(raw) = seq.next_element::<&RawValue>()? {
+                if self.0 == 0 || (self.1)(raw).is_none() {
+                    return Err(serde::de::Error::custom(
+                        "KRC language array exceeds its limit",
+                    ));
+                }
+                self.0 -= 1;
+            }
+            Ok(())
+        }
+    }
+    serde_json::Deserializer::from_str(value.get())
+        .deserialize_seq(Bounded(limit, visit))
+        .ok()
+}
+
+fn parse_language_rows(value: &RawValue) -> Option<Vec<String>> {
+    let mut output = Vec::new();
+    let mut parts_left = super::MAX_LYRIC_WORDS;
+    visit_array(value, super::MAX_LYRIC_LINES, |row| {
+        let mut text = String::new();
+        if row.get().starts_with('[') {
+            visit_array(row, parts_left, |part| {
+                parts_left -= 1;
+                if let Ok(piece) = serde_json::from_str::<String>(part.get()) {
+                    text.push_str(&piece);
+                }
+                Some(())
+            })?;
+        } else if let Ok(piece) = serde_json::from_str::<String>(row.get()) {
+            text = piece;
+        }
+        output.push(text);
+        Some(())
+    })?;
+    Some(output)
+}
+
+#[derive(Deserialize)]
+struct LanguageTag<'a> {
+    #[serde(borrow)]
+    content: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+struct LanguageTrack<'a> {
+    #[serde(rename = "type")]
+    kind: u8,
+    #[serde(borrow, rename = "lyricContent")]
+    rows: &'a RawValue,
+}
+
+#[derive(Default)]
+struct Languages {
+    translations: Vec<String>,
+    romanizations: Vec<String>,
+}
+
+impl Languages {
+    fn read_tag(&mut self, line: &str) -> Option<()> {
+        let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+        let (key, raw_value) = inner.split_once(':')?;
+        if !key.trim().eq_ignore_ascii_case("language") {
+            return None;
+        }
+        let value = raw_value.trim();
+        let decoded;
+        let bytes = if value.starts_with('{') {
+            value.as_bytes()
+        } else {
+            let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+            decoded = base64::engine::general_purpose::STANDARD
+                .decode(&compact)
+                .or_else(|_| {
+                    base64::engine::general_purpose::STANDARD_NO_PAD
+                        .decode(compact.trim_end_matches('='))
+                })
+                .ok()?;
+            &decoded
+        };
+        let tag: LanguageTag<'_> = serde_json::from_slice(bytes).ok()?;
+        visit_array(tag.content, super::MAX_LYRIC_LINES, |item| {
+            let Ok(track) = serde_json::from_str::<LanguageTrack<'_>>(item.get()) else {
+                return Some(());
+            };
+            let target = match track.kind {
+                1 if self.translations.is_empty() => &mut self.translations,
+                0 if self.romanizations.is_empty() => &mut self.romanizations,
+                _ => return Some(()),
+            };
+            if let Some(rows) = parse_language_rows(track.rows) {
+                *target = rows;
+            }
+            Some(())
+        })
+    }
+}
+
 pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, String> {
     let mut lines = Vec::new();
-    for raw in text.trim_start_matches('\u{feff}').lines() {
-        let Some((start, duration, body)) = parse_ms_pair_line(raw.trim()) else {
-            continue;
-        };
+    let mut languages = Languages::default();
+    let rows = text.trim_start_matches('\u{feff}').lines().map(str::trim);
+    // Tags can follow the body. Only timed rows consume language slots, including
+    // rows whose duration or individual words turn out to be unusable.
+    for row in rows.clone() {
+        languages.read_tag(row);
+        if !languages.translations.is_empty() && !languages.romanizations.is_empty() {
+            break;
+        }
+    }
+    let Languages {
+        translations,
+        romanizations,
+    } = languages;
+    for (index, (start, duration, body)) in rows.filter_map(parse_ms_pair_line).enumerate() {
         let end = start + duration;
         if start < 0.0 || !end.is_finite() || end <= start {
             continue;
@@ -87,12 +250,21 @@ pub(super) fn parse(text: &str, budget: &mut Budget) -> Result<Vec<LyricLine>, S
             continue;
         }
         budget.lines(1)?;
+        let translated = translations
+            .get(index)
+            .and_then(|row| clean_aux_text(row, true));
+        let roman = romanizations
+            .get(index)
+            .and_then(|row| clean_aux_text(row, false));
+        for value in [&translated, &roman].into_iter().flatten() {
+            budget.text(value.len())?;
+        }
         lines.push(LyricLine {
             time: start / 1000.0,
             end_time: Some(end / 1000.0),
             text: join_words(&words, budget)?,
-            translated: None,
-            roman: None,
+            translated,
+            roman,
             words: Some(words),
             speaker: None,
             background: Vec::new(),
@@ -195,5 +367,87 @@ mod tests {
         ] {
             assert!(parse(text, &mut Budget::new(limits)).is_err());
         }
+    }
+
+    #[test]
+    fn language_slots_follow_original_timed_rows_before_filtering_and_sorting() {
+        let text = r#"[ar:artist]
+[3000,500]<0,200,0>three
+[4000,500]<0,200,0>
+[4500,0]<0,100,0>invalid
+[ti:title]
+[1000,500]<0,200,0>one
+[language:{"content":[{"type":1,"lyricContent":[["T1"],["T2"],["T3"],["T4"]]},{"type":0,"lyricContent":[["R1"],["R2"],["R3"],["R4"]]}]}]"#;
+        let lines = parse(text, &mut Budget::default()).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "one");
+        assert_eq!(lines[0].translated.as_deref(), Some("T4"));
+        assert_eq!(lines[0].roman.as_deref(), Some("R4"));
+        assert_eq!(lines[1].translated.as_deref(), Some("T1"));
+        assert_eq!(lines[1].roman.as_deref(), Some("R1"));
+    }
+
+    #[test]
+    fn oversized_language_tracks_are_discarded_without_losing_the_body_or_other_track() {
+        for oversized in [
+            format!(
+                r#"[["partial"],{}]"#,
+                vec!["[]"; super::super::MAX_LYRIC_LINES].join(",")
+            ),
+            format!(
+                r#"[["partial"],[{}]]"#,
+                vec![r#""x""#; super::super::MAX_LYRIC_WORDS].join(",")
+            ),
+        ] {
+            let tag = format!(
+                r#"{{"content":[{{"type":1,"lyricContent":{oversized}}},{{"type":0,"lyricContent":[["a","b"]]}}]}}"#
+            );
+            serde_json::from_str::<LanguageTag<'_>>(&tag).unwrap();
+            for encoded in [
+                tag.clone(),
+                base64::engine::general_purpose::STANDARD.encode(&tag),
+            ] {
+                let text = format!("[language:{encoded}]\n[20,1000]<0,10,0>正文");
+                let lines =
+                    crate::application::lyrics::read_lyric_lines_from_source(&text, "krc").unwrap();
+                assert_eq!(lines.len(), 1);
+                assert_eq!(lines[0].text, "正文");
+                assert_eq!(lines[0].roman.as_deref(), Some("ab"));
+                assert!(lines[0].translated.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn parses_base64_language_translations_and_romanizations_and_filters_placeholders() {
+        let language_json = serde_json::json!({
+            "version": 1,
+            "content": [
+                {
+                    "type": 0,
+                    "lyricContent": [["se", "ka", "i"], ["a", "ri", "ga", "to"], ["//"]]
+                },
+                {
+                    "type": 1,
+                    "lyricContent": [["世界"], ["//"], ["翻译由大模型提供"]]
+                }
+            ]
+        });
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(&language_json).unwrap());
+        let text = format!(
+            "[language:{encoded}]\n\
+             [1000,1000]<0,500,0>世界\n\
+             [2500,1000]<0,500,0>ありがとう\n\
+             [4000,1000]<0,500,0>またね\n"
+        );
+        let lines = parse(&text, &mut Budget::default()).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].translated.as_deref(), Some("世界"));
+        assert_eq!(lines[0].roman.as_deref(), Some("sekai"));
+        assert_eq!(lines[1].translated, None);
+        assert_eq!(lines[1].roman.as_deref(), Some("arigato"));
+        assert_eq!(lines[2].translated, None);
+        assert_eq!(lines[2].roman, None);
     }
 }

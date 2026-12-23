@@ -135,25 +135,27 @@ Test setup: i5-12500H / 15.68 GiB / 2560×1440 @ 96 DPI.
 - **Live spectrum** — it already renders; performance baselines and visual calibration across scaling factors are in progress.
 - **QQ / Kugou sign-in & playback** — separate Rust crates for [QQ Music](crates/sumi-qq-api/) and [Kugou](crates/sumi-kugou-api/) handle unofficial QR sign-in, manual credential import and refresh. Kugou supports Standard and Lite editions. Sumi protects credentials per platform with Windows DPAPI and supports queue playback, preload, expired URL refresh, quality selection and download resolution. Live account verification is pending. Personal playlists and likes are not yet supported.
 - QQ / Kugou lyrics passed live checks against public anonymous samples with the current release. QQ translations remain dependent on what the provider returns for each song.
+- **Online lyrics** — RC2 checks cross-provider matches against the lyrics, corrects consistent timing offsets and fills missing translations and romanization when possible. It also reads translations and romanization embedded in Kugou KRC files.
+- **Windows x64 updates** — To upgrade from RC1, download the installer from the release page. RC2 supports channel selection and manual or startup checks in About. Once you choose to update, you can cancel the download. Sumi verifies the size and SHA-256 digest before exiting and launching the installer. A successful installation reopens Sumi.
 
 ### Roadmap (TODO)
 
 | Area | Notes |
 | --- | --- |
-| Advanced lyrics | Online multi-source selection, annotations and per-word romanization, backing vocals, more rendering modes |
+| Advanced lyrics | More testing of cross-provider matching, annotations, per-word romanization and backing vocals, plus additional rendering modes |
 | Media servers | Subsonic / Navidrome / Jellyfin / Emby library browsing and aggregation (server setup, testing, and queue playback resolution are already in place) |
-| Distribution | A per-user Windows installer is published via Inno Setup. Current builds support manual and startup update checks, channel selection in About, and links to GitHub releases. Code signing, in-app installation, and macOS / Linux release builds are pending (Linux platform adapters and CI are in place) |
+| Distribution | Live Windows upgrade verification, code signing, automatic rollback and macOS / Linux release builds. Linux platform adapters and CI are in place. |
 | AutoMix | Currently a fixed 500 ms crossfade; automatic cue points, beat alignment and mix component management are not implemented |
 | Listening ecosystem | Last.fm real-account verification, Discord presence |
 | Plugins | Native plugin host, permission model and third-party extensions |
 
 ## Get it and try it
 
-> **Before trying an RC1 build**, quit Sumi completely and back up the entire data folder (default on Windows: `%LOCALAPPDATA%\Sumi`, unless `SUMI_DATA_DIR` is set). On first launch, Sumi automatically upgrades databases from v6–v9 to v10. Preview.4 cannot open a v10 database. To roll back, restore the folder you backed up before upgrading. Portable settings backups do not include the database.
+> **Before upgrading to RC2**, quit Sumi completely and back up the entire data folder (default on Windows: `%LOCALAPPDATA%\Sumi`, unless `SUMI_DATA_DIR` is set). On first launch, Sumi automatically upgrades databases from v6–v9 to v10. RC1 already uses v10. Preview.4 cannot open a v10 database. To roll back, restore the folder you backed up before upgrading. Portable settings backups do not include the database.
 
 Three options right now:
 
-1. **Download it** — grab the Windows installer from [Releases](https://github.com/Asaiuta/Sumi/releases). Builds are unsigned, so SmartScreen shows an unknown-publisher prompt; choose **More info → Run anyway**.
+1. **Download it** — get the [RC2 Windows x64 installer](https://github.com/Asaiuta/Sumi/releases/tag/v0.1.0-rc.2). Builds are unsigned, so SmartScreen shows an unknown-publisher prompt; choose **More info → Run anyway**.
 2. **Build it yourself** — see the section below; it needs a development environment.
 3. **File a request** — tell us in Issues what you want or what broke; that is more effective than waiting.
 

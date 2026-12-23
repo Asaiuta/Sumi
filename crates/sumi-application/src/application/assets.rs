@@ -227,7 +227,7 @@ pub struct CurrentLyricsRequest {
 #[derive(Clone, Debug, Default)]
 pub struct CurrentLyrics {
     pub format: LyricFormat,
-    pub lyrics: Vec<LyricLine>,
+    pub lyrics: Arc<Vec<LyricLine>>,
     pub source: Option<String>,
 }
 

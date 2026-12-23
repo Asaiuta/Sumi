@@ -144,6 +144,7 @@ struct Desktop {
 impl Desktop {
     fn new(
         client: Arc<service_adapter::Client>,
+        updater: software_update::Updater,
         show_onboarding: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -185,8 +186,7 @@ impl Desktop {
                     .configure_lyrics(&cx.global::<preferences::Preferences>().local_lyrics);
             });
         let sources = cx.new(|_| media_sources::Sources::new(client.clone()));
-        let update_client = client.clone();
-        let update_dialog = cx.new(|cx| software_update::UpdateDialog::new(update_client, cx));
+        let update_dialog = cx.new(|cx| software_update::UpdateDialog::new(updater, cx));
         let settings = cx.new(|cx| {
             settings::SettingsView::new(
                 client.clone(),
@@ -482,8 +482,15 @@ impl Startup {
                                 !cx.global::<preferences::Preferences>().onboarding_completed;
                             #[cfg(all(windows, feature = "native-probe"))]
                             let show_onboarding = show_onboarding && ready.probe.is_none();
-                            let desktop = cx
-                                .new(|cx| Desktop::new(ready.client, show_onboarding, window, cx));
+                            let desktop = cx.new(|cx| {
+                                Desktop::new(
+                                    ready.client,
+                                    ready.updater,
+                                    show_onboarding,
+                                    window,
+                                    cx,
+                                )
+                            });
                             #[cfg(all(windows, feature = "native-probe"))]
                             native_probe::connect(ready.probe, cx);
                             let desktop_view = desktop.read(cx);
@@ -653,11 +660,14 @@ fn run() -> anyhow::Result<()> {
             .detach();
         });
     let owner = runtime.lock().expect("application host poisoned").take();
-    if let Some(owner) = owner {
-        owner.shutdown()?;
-    }
+    let shutdown = owner.map_or(Ok(()), |owner| owner.shutdown());
     drop(instance);
-    Ok(())
+    if let Err(error) = software_update::launch_pending_installer() {
+        log::error!("{error}");
+        #[cfg(windows)]
+        show_error(&error);
+    }
+    shutdown
 }
 fn main() {
     if std::env::args_os()
@@ -683,22 +693,22 @@ fn main() {
             std::process::exit(1);
         }
         #[cfg(windows)]
-        {
-            let message: Vec<u16> = format!("Sumi could not start:\n{error:#}")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let title: Vec<u16> = "Sumi".encode_utf16().chain(Some(0)).collect();
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                    std::ptr::null_mut(),
-                    message.as_ptr(),
-                    title.as_ptr(),
-                    windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
-                        | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
-                );
-            }
-        }
+        show_error(&format!("Sumi could not start:\n{error:#}"));
         std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+fn show_error(message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "Sumi".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }

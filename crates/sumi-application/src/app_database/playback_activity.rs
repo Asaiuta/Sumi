@@ -125,6 +125,19 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// By the time a replacement is published the engine clock belongs to the
+    /// successor. Keep the previous session's last known position and duration.
+    pub(crate) fn replace_playback_session(&self, session_id: i64) -> DbResult<()> {
+        let conn = self.connection("closing replaced playback session")?;
+        conn.execute(
+            "UPDATE playback_sessions SET status = 'replaced', updated_at = ?2, ended_at = ?2
+             WHERE session_id = ?1",
+            params![session_id, now_epoch_secs_i64()],
+        )
+        .map_err(|error| DbError::sqlite("close replaced playback session", error))?;
+        Ok(())
+    }
+
     pub fn finish_playback_session(
         &self,
         session_id: i64,

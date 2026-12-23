@@ -221,6 +221,14 @@ It respects the scrobble setting, the account that owned the round and the sessi
 generation; successful settle submission marks the source as scrobbled. Views do
 not run a wall-clock timer or call the provider directly.
 
+Each committed gapless transition and successful repeat-one restart gets its
+own playback session, local listening record and provider rounds. A repeat
+keeps the queue cursor. Opening an already audible session releases the NCM
+session lock before starting the first segment. On normal shutdown the owner
+stops playback, settles the active NCM round, then drains the dedicated bounded
+report jobs. In-flight sends get up to four seconds of shutdown grace. A timeout
+is logged and leaves the source unmarked. No report survives process exit.
+
 The captured session fixes both the selected report mode (`legacy` web log or
 `ncbl` encrypted NCBL v3) and account identity. Legacy sends `startPlay` on the
 first audible segment and `play` on settle. NCBL v3 skips the start event and sends
@@ -593,12 +601,11 @@ represent one NCM song. Display metadata is not a stable provider identity.
 
 ### 2. Signatures
 
-- `current_lyrics(CurrentLyricsRequest { song_id: Option<TrackId>, lyric_dirs: Vec<String> }, LyricsRequestControl) -> Result<Ticket<CurrentLyrics>, AppError>`
+- `current_lyrics(CurrentLyricsRequest, LyricsRequestControl) -> Result<Ticket<CurrentLyrics>, AppError>`
 - `NcmService::track_lyrics` retains its public signature; the crate-private
   `track_lyrics_with_cancellation(request, cancel)` forwards cancellation into
   the actual provider future through `perform_cancellable`.
-- Native `fetch_lyrics(&AppServices, Vec<String>, LyricsRequestControl)` shares the service result
-  between the main player and desktop lyrics.
+- Native `fetch_lyrics` projects the service result for both the main player and desktop lyrics.
 
 ### 3. Contracts
 
@@ -622,6 +629,14 @@ identity. One selector handles AMLL fallback, format priority and cancellation.
 Known-provider requests retain captured title, artist, duration and provider
 metadata for fallback to other providers, including NCM-origin tracks. These
 matching fields do not alter the stable provider/ID cache filename.
+
+With online preference and automatic selection enabled, peer requests run
+alongside the track's own provider. Without a local baseline the owner can
+publish an initial result. A higher-priority cross-provider candidate must
+match the available baseline before it can replace it. Verification uses a
+bounded blocking pool, corrects consistent timing offsets and can supplement
+missing translation and romanization. KRC language data participates in this
+selection. Parsed KRC, QRC, YRC and TTML caches require parser version 5.
 
 `PublicCatalogService::lyrics` returns the parsed format with the lines under
 one 12-second deadline and cancellation token. Display, cache and the native
@@ -654,6 +669,13 @@ control belongs to one request and its result; submitting a clone again is
 `InvalidInput`. A retry creates a new control and native lyric revision rather
 than resetting the dependency of an earlier request. Highest-priority baselines
 do not admit impossible provider upgrades.
+
+`CurrentLyrics.lyrics` shares an `Arc<Vec<LyricLine>>` between notifications and
+the ticket. A repeat publication with the same allocation, format and source
+keeps its version. The desktop drains the ticket on success, failure and
+cancellation, then calls `release_finished_value`. The control retains the
+account dependency for later invalidation. An already projected final version
+is reused without rerunning segmentation or CJK conversion.
 
 Native metadata owns a track generation and a separate lyric revision/cancellation
 token. Track/tag replacement invalidates both assets. Account replacement
@@ -717,8 +739,8 @@ AssetService::current_lyrics(CurrentLyricsRequest, LyricsRequestControl) -> Resu
 AssetService::refresh_local_lyrics() -> Result<(), AppError>
 ```
 
-The existing request has `song_id` and `lyric_dirs`; the result has `lyrics` and
-`source`. No second lookup API or request schema is needed for native settings.
+The request carries `song_id`, `lyric_dirs` and `options`. The result carries
+`lyrics`, `format` and `source`. Native settings use the same lookup API.
 
 ### 3. Contracts
 

@@ -16,6 +16,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod auxiliary;
 mod cache;
 pub(crate) fn remove_cached_matched_lyrics(path: &std::path::Path) -> std::io::Result<bool> {
     cache::remove_matched_lyrics(path)
@@ -31,6 +32,7 @@ pub(crate) fn cached_lyric_flags(path: &std::path::Path) -> std::io::Result<(boo
 use cache::OnlineLyricKey;
 mod matching;
 mod multi;
+mod verification;
 
 mod request;
 pub use request::{LyricsRequestControl, LyricsUpdate};
@@ -201,21 +203,20 @@ async fn publish(
 
 #[derive(Clone, Debug, Default)]
 struct FetchedLyrics {
-    lines: Vec<LyricLine>,
+    lines: Arc<Vec<LyricLine>>,
     format: Option<OnlineLyricFormat>,
     matched_ncm_id: Option<u64>,
     source: Option<String>,
     instrumental: bool,
+    verified_against_local: bool,
+    alternatives: Vec<crate::application::catalog::CatalogTrack>,
 }
 
 impl From<Vec<LyricLine>> for FetchedLyrics {
     fn from(lines: Vec<LyricLine>) -> Self {
         Self {
-            lines,
-            format: None,
-            matched_ncm_id: None,
-            source: None,
-            instrumental: false,
+            lines: lines.into(),
+            ..Self::default()
         }
     }
 }
@@ -223,7 +224,7 @@ impl From<Vec<LyricLine>> for FetchedLyrics {
 impl From<ResolvedNcmTrackLyrics> for FetchedLyrics {
     fn from(payload: ResolvedNcmTrackLyrics) -> Self {
         Self {
-            lines: payload.lyrics,
+            lines: payload.lyrics.into(),
             format: payload.source_format,
             matched_ncm_id: payload.song_id.ncm(),
             source: Some(payload.source_format.map_or_else(
@@ -231,6 +232,7 @@ impl From<ResolvedNcmTrackLyrics> for FetchedLyrics {
                 |format| format!("ncm:{}", lyric_format_name(format)),
             )),
             instrumental: payload.instrumental,
+            ..Self::default()
         }
     }
 }
@@ -339,7 +341,7 @@ fn prepare(
             };
             (!lyrics.is_empty()).then_some(CurrentLyrics {
                 format: super::LyricFormat::from_extension(&source),
-                lyrics,
+                lyrics: lyrics.into(),
                 source: Some(source),
             })
         });
@@ -550,8 +552,16 @@ pub(super) fn current_lyrics(
         input,
         control,
         true,
-        move |key, selection, baseline, cache_epoch, cancel| {
-            multi::fetch(provider, key, selection, baseline, cache_epoch, cancel)
+        move |key, selection, baseline, request, cancel, on_preliminary| {
+            multi::fetch(
+                provider,
+                key,
+                selection,
+                baseline,
+                request,
+                cancel,
+                move |value| on_preliminary(value),
+            )
         },
     )
 }
@@ -568,7 +578,7 @@ pub(super) fn current_local_lyrics(
         },
         LyricsRequestControl::default(),
         false,
-        |_, _, _, _, _| async { Ok(FetchedLyrics::default()) },
+        |_, _, _, _, _, _| async { Ok(FetchedLyrics::default()) },
     )
 }
 
@@ -592,9 +602,11 @@ where
         input,
         control,
         allow_online,
-        move |key, selection, baseline, _, cancel| fetch(key, selection, baseline, cancel),
+        move |key, selection, baseline, _, cancel, _| fetch(key, selection, baseline, cancel),
     )
 }
+
+type PreliminaryPublisher = Arc<dyn Fn(CurrentLyrics) + Send + Sync>;
 
 fn resolve_with_epoch<F, Fut, Output>(
     services: &AppServices,
@@ -604,7 +616,14 @@ fn resolve_with_epoch<F, Fut, Output>(
     fetch: F,
 ) -> Result<Ticket<CurrentLyrics>, AppError>
 where
-    F: FnOnce(OnlineLyricKey, OnlineSelection, Option<CurrentLyrics>, u64, Cancellation) -> Fut
+    F: FnOnce(
+            OnlineLyricKey,
+            OnlineSelection,
+            Option<CurrentLyrics>,
+            multi::FetchContext,
+            Cancellation,
+            PreliminaryPublisher,
+        ) -> Fut
         + Send
         + 'static,
     Fut: Future<Output = Result<Output, AppError>> + Send + 'static,
@@ -705,6 +724,23 @@ where
                         _ => "ncm",
                     };
                     let fetch_cancel = control.fetch_cancellation();
+                    let preliminary_state = owned.clone();
+                    let preliminary_track = track.clone();
+                    let preliminary_control = control.clone();
+                    let on_preliminary: PreliminaryPublisher = Arc::new(move |value| {
+                        let state = preliminary_state.clone();
+                        let check_state = state.clone();
+                        let track = preliminary_track.clone();
+                        let control = preliminary_control.clone();
+                        let _ = state.control.submit(move || {
+                            if control.check().is_ok() && track.check(&check_state).is_ok() {
+                                control.publish(value, true);
+                            }
+                            Ok(())
+                        });
+                    });
+                    let request = multi::FetchContext::new(&owned, cache_epoch);
+                    let verification = request.verification.clone();
                     let fetched = tokio::select! {
                         biased;
                         _ = owned.closing.cancelled() => return Err(AppError::Cancelled),
@@ -716,8 +752,9 @@ where
                             key.clone(),
                             selection.clone(),
                             fallback.clone(),
-                            cache_epoch,
+                            request,
                             fetch_cancel.clone(),
+                            on_preliminary,
                         ) => result.map(Into::into),
                     };
                     cancel.check()?;
@@ -750,24 +787,32 @@ where
                     cache_entry = Some((key, cache_value.clone(), matched_ncm_id, cache_epoch));
                     let mut value = cache_value;
                     if let Some(baseline) = fallback.as_ref() {
-                        let is_upgrade = baseline_format.zip(fetched.format).is_some_and(
-                            |(baseline_format, candidate_format)| {
-                                if candidate_format.priority_in(&selection.format_order)
-                                    >= baseline_format.priority_in(&selection.format_order)
-                                {
-                                    return false;
-                                }
-                                let Some(offset) =
-                                    matching::lyric_time_offset(&baseline.lyrics, &value.lyrics)
-                                else {
-                                    return false;
-                                };
-                                matching::shift_lyrics(&mut value.lyrics, -offset);
-                                true
-                            },
-                        );
-                        if !is_upgrade {
+                        if !baseline_format
+                            .zip(fetched.format)
+                            .is_some_and(|(local, online)| {
+                                online.priority_in(&selection.format_order)
+                                    < local.priority_in(&selection.format_order)
+                            })
+                        {
                             return Ok(baseline.clone());
+                        }
+                        // The automatic selector already aligned its winner to this
+                        // exact local snapshot. Explicit source selection still needs
+                        // validation before replacing a visible baseline.
+                        if !fetched.verified_against_local {
+                            match verification
+                                .local_upgrade(baseline.lyrics.clone(), value.lyrics, &fetch_cancel)
+                                .await
+                            {
+                                Ok(Some(lines)) => value.lyrics = lines,
+                                Ok(None) => return Ok(baseline.clone()),
+                                Err(error) => {
+                                    cancel.check()?;
+                                    owned.closing.check()?;
+                                    log::debug!("Optional lyric verification failed: {error}");
+                                    return Ok(baseline.clone());
+                                }
+                            }
                         }
                     }
                     online_result = true;

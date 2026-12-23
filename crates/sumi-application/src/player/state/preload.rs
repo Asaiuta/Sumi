@@ -24,7 +24,6 @@ impl Drop for GaplessIdentityPublicationGuard<'_> {
 pub(crate) struct GaplessTrackPublication<'a> {
     pub previous_entry_id: Option<i64>,
     pub next_entry_id: Option<i64>,
-    pub manual: bool,
     shared: &'a SharedState,
     generation: u64,
     identity: Option<GaplessIdentityPublicationGuard<'a>>,
@@ -174,7 +173,6 @@ impl SharedState {
         Published(GaplessTrackPublication {
             previous_entry_id,
             next_entry_id,
-            manual: phase == PreloadClaimPhase::InstalledManual,
             shared: self,
             generation: preload_generation,
             identity: Some(identity),

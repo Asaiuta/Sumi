@@ -239,6 +239,7 @@ pub(crate) fn create_state(
             intent: Default::default(),
             active_session_id: Mutex::new(None),
             ncm_scrobble: Mutex::new(NcmScrobbleState::default()),
+            ncm_scrobble_jobs: Jobs::new(tokio::runtime::Handle::current(), 32),
             lastfm_scrobble: Mutex::new(Default::default()),
             listening: Mutex::new(Default::default()),
         },

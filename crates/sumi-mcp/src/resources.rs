@@ -164,7 +164,7 @@ async fn lyrics(app: &Tools) -> Result<Value, AppError> {
     let mut lines = Vec::new();
     let mut bytes = 0;
     let mut truncated = false;
-    for line in value.lyrics {
+    for line in value.lyrics.iter() {
         let line = json!({
             "positionMs": line.time * 1000.,
             "endMs": line.end_time.map(|seconds| seconds * 1000.),

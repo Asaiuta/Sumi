@@ -1,11 +1,12 @@
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Read,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
+mod installer;
+mod worker;
+pub(crate) use installer::launch_pending_installer;
+pub(crate) use worker::Updater;
 mod dialog;
 mod notes;
 pub(crate) use dialog::UpdateDialog;
@@ -66,9 +67,18 @@ pub(crate) enum Status {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ReleaseDetails {
     pub version: Version,
-    size: u64,
+    installer: Installer,
     published_at: Option<chrono::DateTime<chrono::FixedOffset>>,
     notes: notes::Notes,
+}
+
+/// The release asset and the SHA-256 digest GitHub computed when it was uploaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Installer {
+    name: String,
+    url: String,
+    size: u64,
+    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -86,13 +96,14 @@ struct Asset {
     name: String,
     state: String,
     size: u64,
+    digest: Option<String>,
 }
 
 pub(crate) fn release_url(version: &Version) -> String {
     format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")
 }
 
-pub(crate) fn check(channel: Channel, client: reqwest::blocking::Client) -> Result<Status> {
+async fn check(channel: Channel, client: reqwest::Client) -> Result<Status> {
     let current = if RELEASE_VERSION.is_empty() {
         None
     } else {
@@ -103,7 +114,7 @@ pub(crate) fn check(channel: Channel, client: reqwest::blocking::Client) -> Resu
     for page in 1..=MAX_PAGES {
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "Sumi release check timed out");
-        let response = client
+        let mut response = client
             .get(format!(
                 "https://api.github.com/repos/{REPOSITORY}/releases?per_page={PAGE_SIZE}&page={page}"
             ))
@@ -113,14 +124,16 @@ pub(crate) fn check(channel: Channel, client: reqwest::blocking::Client) -> Resu
             )
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .timeout(remaining)
-            .send()?
+            .send().await?
             .error_for_status()?;
         let mut body = Vec::new();
-        response.take(MAX_BODY_BYTES + 1).read_to_end(&mut body)?;
-        ensure!(
-            body.len() as u64 <= MAX_BODY_BYTES,
-            "release response is too large"
-        );
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                (body.len() + chunk.len()) as u64 <= MAX_BODY_BYTES,
+                "release response is too large"
+            );
+            body.extend_from_slice(&chunk);
+        }
         let batch: Vec<Release> =
             serde_json::from_slice(&body).context("invalid release response")?;
         let done = batch.len() < PAGE_SIZE;
@@ -144,17 +157,30 @@ fn select(releases: &[Release], current: Option<&Version>, channel: Channel) -> 
             if stable_only && !version.pre.is_empty() {
                 return None;
             }
-            let installer = format!("Sumi-{version}-x64-setup.exe");
+            let name = format!("Sumi-{version}-x64-setup.exe");
             let asset = release
                 .assets
                 .iter()
-                .find(|asset| asset.name == installer && asset.state == "uploaded")?;
-            Some((version, release, asset.size))
+                .find(|asset| asset.name == name && asset.state == "uploaded")?;
+            let sha256 = asset.digest.as_deref()?.strip_prefix("sha256:")?;
+            if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            let installer = Installer {
+                url: format!(
+                    "https://github.com/{REPOSITORY}/releases/download/{}/{name}",
+                    release.tag_name
+                ),
+                name,
+                size: asset.size,
+                sha256: sha256.to_ascii_lowercase(),
+            };
+            Some((version, release, installer))
         })
         .max_by(|(left, _, _), (right, _, _)| left.cmp_precedence(right));
     match (latest, current) {
         (None, _) => Status::NoRelease,
-        (Some((version, release, size)), current) => {
+        (Some((version, release, installer)), current) => {
             if current.is_some_and(|current| !version.cmp_precedence(current).is_gt()) {
                 return Status::UpToDate;
             }
@@ -166,7 +192,7 @@ fn select(releases: &[Release], current: Option<&Version>, channel: Channel) -> 
             }
             let details = ReleaseDetails {
                 version,
-                size,
+                installer,
                 published_at: release
                     .published_at
                     .as_deref()
@@ -201,6 +227,7 @@ mod tests {
                 name: format!("Sumi-{value}-x64-setup.exe"),
                 state: "uploaded".into(),
                 size: 1024,
+                digest: Some(format!("sha256:{}", "AB".repeat(32))),
             }],
         }
     }
@@ -208,10 +235,35 @@ mod tests {
     fn details(value: &str) -> ReleaseDetails {
         ReleaseDetails {
             version: version(value),
-            size: 1024,
+            installer: Installer {
+                name: format!("Sumi-{value}-x64-setup.exe"),
+                url: format!(
+                    "https://github.com/{REPOSITORY}/releases/download/v{value}/Sumi-{value}-x64-setup.exe"
+                ),
+                size: 1024,
+                sha256: "ab".repeat(32),
+            },
             published_at: None,
             notes: notes::Notes::default(),
         }
+    }
+
+    #[test]
+    fn releases_without_a_sha256_digest_are_not_offered() {
+        let mut missing = release("2.0.0");
+        missing.assets[0].digest = None;
+        let mut other = release("1.5.0");
+        other.assets[0].digest = Some("sha512:00".into());
+        let mut short = release("1.2.0");
+        short.assets[0].digest = Some("sha256:abcd".into());
+        assert_eq!(
+            select(
+                &[missing, other, short],
+                Some(&version("1.0.0")),
+                Channel::Installed
+            ),
+            Status::NoRelease
+        );
     }
 
     #[test]

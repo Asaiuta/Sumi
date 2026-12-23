@@ -20,9 +20,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             input: super::MAX_LYRIC_INPUT_BYTES,
-            lines: 20_000,
+            lines: super::MAX_LYRIC_LINES,
             text: 8 * 1024 * 1024,
-            words: 100_000,
+            words: super::MAX_LYRIC_WORDS,
         }
     }
 }

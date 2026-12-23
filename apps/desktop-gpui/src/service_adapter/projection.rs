@@ -1,7 +1,7 @@
 use super::*;
-use crate::{local_catalog::Library, lyric_content::Word};
+use crate::local_catalog::Library;
 use sumi_application::application::assets::{
-    CurrentLyricsRequest, LyricResolutionOptions, LyricsRequestControl,
+    CurrentLyrics, CurrentLyricsRequest, LyricResolutionOptions, LyricsRequestControl,
 };
 pub(super) async fn fetch_artwork(app: &AppServices, id: &str) -> Result<Option<Arc<[u8]>>> {
     match app.assets().cover(id.into())?.result().await {
@@ -53,42 +53,60 @@ pub(super) async fn fetch_lyrics(
         control.clone(),
     )?;
     let mut version = 0;
-    loop {
+    let mut projected = None;
+    let completion = loop {
         let update = control.wait_update(version).await;
+        if update.finished || control.is_cancelled() {
+            break Ok(update.version);
+        }
         if update.version > version {
             version = update.version;
             if let Some(value) = update.value {
                 match project_lyrics(value, processing).await {
-                    Ok(value) => publish(value),
+                    Ok(value) => {
+                        publish(value.clone());
+                        projected = Some(value);
+                    }
                     Err(error) => {
                         control.cancel();
-                        let _ = ticket.result().await;
-                        return Err(error);
+                        break Err(error);
                     }
                 }
             }
         }
-        if update.finished || control.is_cancelled() {
-            break;
-        }
+    };
+    // The final publication can precede the ticket while the cache write runs.
+    // Drain on every path, keeping only the control's dependency checks alive.
+    let result = ticket.result().await;
+    control.release_finished_value();
+    let final_version = completion?;
+    let value = result?;
+    if control.is_cancelled() {
+        return Err(AppError::Cancelled.into());
     }
-    project_lyrics(ticket.result().await?, processing).await
+    if version == final_version
+        && let Some(projected) = projected
+    {
+        return Ok(projected);
+    }
+    let value = project_lyrics(value, processing).await?;
+    publish(value.clone());
+    Ok(value)
 }
 
 async fn project_lyrics(
-    value: sumi_application::application::assets::CurrentLyrics,
+    value: CurrentLyrics,
     processing: crate::preferences::LyricProcessing,
 ) -> Result<Lyrics> {
     tokio::task::spawn_blocking(move || prepare_lyrics(value, processing)).await?
 }
 
 fn prepare_lyrics(
-    value: sumi_application::application::assets::CurrentLyrics,
+    value: CurrentLyrics,
     processing: crate::preferences::LyricProcessing,
 ) -> Result<Lyrics> {
     let format = (!value.lyrics.is_empty()).then(|| value.format.label());
-    let lines: Vec<_> = value
-        .lyrics
+    let lines: Vec<_> = Arc::unwrap_or_clone(value.lyrics)
         .into_iter()
         .map(|line| LyricLine {
             time: line.time,
@@ -98,18 +116,7 @@ fn prepare_lyrics(
             roman: line.roman,
             speaker: line.speaker,
             background: line.background,
-            words: line
-                .words
-                .unwrap_or_default()
-                .into_iter()
-                .map(|word| Word {
-                    start_time: word.start_time,
-                    end_time: word.end_time,
-                    text: word.text,
-                    roman: word.roman,
-                    ruby: word.ruby,
-                })
-                .collect(),
+            words: line.words.unwrap_or_default(),
         })
         .collect();
     if !validate_lyrics(&lines) {
@@ -132,4 +139,47 @@ pub(super) async fn fetch_library(
         return Ok(None);
     };
     Ok(Some(snapshot))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sumi_application::application::{assets::LyricFormat, lyrics::LyricWord};
+
+    #[test]
+    fn shared_and_owned_lyrics_preserve_the_same_word_metadata() {
+        let value = CurrentLyrics {
+            format: LyricFormat::Krc,
+            source: Some("kugou:krc".into()),
+            lyrics: Arc::new(vec![sumi_application::application::lyrics::LyricLine {
+                time: 1.0,
+                end_time: Some(2.0),
+                text: "歌".into(),
+                translated: Some("song".into()),
+                roman: Some("uta".into()),
+                speaker: Some(1),
+                background: vec![],
+                words: Some(vec![LyricWord {
+                    start_time: 1.0,
+                    end_time: 2.0,
+                    text: "歌".into(),
+                    roman: Some("uta".into()),
+                    ruby: Some("うた".into()),
+                }]),
+            }]),
+        };
+        let raw = Arc::downgrade(&value.lyrics);
+        let shared = prepare_lyrics(value.clone(), Default::default()).unwrap();
+        assert_eq!(raw.strong_count(), 1);
+        assert_eq!(
+            shared.lines[0].words,
+            *value.lyrics[0].words.as_ref().unwrap()
+        );
+        let owned = prepare_lyrics(value, Default::default()).unwrap();
+        assert!(raw.upgrade().is_none());
+        assert_eq!(owned.lines[0].words, shared.lines[0].words);
+        assert_eq!(owned.lines[0].translated.as_deref(), Some("song"));
+        assert_eq!(owned.source.as_deref(), Some("kugou:krc"));
+        assert_eq!(owned.format, Some("KRC"));
+    }
 }

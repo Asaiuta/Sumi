@@ -37,6 +37,12 @@ findings belong in the [structural audit](../../research/11-24-gpui-structural-a
   changes use a brief fade/vertical entrance and the current progress segment is
   highlighted; both respect reduced motion. Language, color mode and theme source
   use the shared preference store. Defer the startup-update prompt until completion.
+- The Windows x64 update worker serializes checks and downloads. The dialog
+  owns the receipt and cancels a download on close. A release must provide the
+  expected installer name and SHA-256 digest. Only an explicit update action
+  followed by size and digest verification can queue installation. The desktop
+  launches the installer after runtime shutdown and single-instance release.
+  Silent installations with `/RELAUNCH=1` reopen Sumi after installation.
 - Client sends typed AppServices commands; no second UI mutation queue. One bounded
   FIFO async task handles terminal playback tickets; preload-waiting Queue.next
   has an independent async waiter so it cannot stall transport. Events, reads,

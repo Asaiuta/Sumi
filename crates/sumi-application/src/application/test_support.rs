@@ -128,6 +128,7 @@ pub(crate) fn test_app_state_for_analysis(
             intent: Default::default(),
             active_session_id: Mutex::new(None),
             ncm_scrobble: Mutex::new(NcmScrobbleState::default()),
+            ncm_scrobble_jobs: crate::application::jobs::Jobs::new(job_runtime.clone(), 32),
             lastfm_scrobble: Mutex::new(Default::default()),
             listening: Mutex::new(Default::default()),
         },
@@ -320,6 +321,31 @@ pub(crate) fn write_wave(path: &std::path::Path, seconds: u32) {
 }
 
 pub(crate) use sumi_provider_http::test_support::{respond_http, serve_http_once};
+
+pub(crate) fn enable_test_scrobbling(data: &AppState, mode: super::online::NcmScrobbleMode) {
+    data.app_db
+        .upsert_ncm_account(&crate::app_database::NcmAccountUpsert {
+            user_id: 7,
+            cookie: "MUSIC_U=fixture".into(),
+            nickname: None,
+            avatar_url: None,
+            vip_type: None,
+            level: None,
+            signin_at_ms: None,
+        })
+        .unwrap();
+    data.online
+        .online_settings
+        .update(
+            super::online::OnlineSettings {
+                ncm_scrobble_enabled: true,
+                ncm_scrobble_mode: mode,
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .unwrap();
+}
 
 pub(crate) fn playback_test_state(name: &str) -> (std::sync::Arc<AppState>, std::path::PathBuf) {
     let nonce = std::time::SystemTime::now()

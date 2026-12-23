@@ -445,10 +445,23 @@ impl Owned {
             player.shared_state()
         };
         playback::listening::sync_from_shared(&self.state, &shared);
+        let session = self.state.playback.active_session_id.lock().take();
+        if let Some(session_id) = session {
+            playback::ncm_scrobble::finish_ncm_scrobble_session(
+                &self.state,
+                session_id,
+                "shutdown",
+            );
+        }
+        if let Err(error) = self
+            .runtime
+            .block_on(self.state.playback.ncm_scrobble_jobs.drain())
+        {
+            failure.get_or_insert(error);
+        }
         if let Err(error) = self.state.analysis.runtime.shutdown() {
             failure.get_or_insert(error);
         }
-        self.state.playback.active_session_id.lock().take();
         self.state.player.lock().stop();
         if let Err(error) = self.state.event_jobs.drain() {
             failure.get_or_insert(error);
@@ -473,6 +486,56 @@ impl Owned {
 mod tests {
     use super::*;
     use crate::config::EngineSettings;
+
+    #[test]
+    fn shutdown_settles_the_final_paused_ncm_scrobble_before_releasing_the_database() {
+        use crate::application::{online::NcmScrobbleMode, state_view, test_support};
+        let root =
+            std::env::temp_dir().join(format!("sumi-scrobble-exit-{}", rand::random::<u64>()));
+        let (owner, services) = AppRuntime::start(AppOptions::in_directory(&root)).unwrap();
+        let state = services.state().unwrap();
+        test_support::enable_test_scrobbling(&state, NcmScrobbleMode::Ncbl);
+        let path = "final.wav";
+        state
+            .app_db
+            .record_online_track_source(path, crate::TrackId::Ncm(77), None)
+            .unwrap();
+        let mut raw = state_view::capture_player_state(&state.player.lock());
+        raw.is_playing = true;
+        let id = state
+            .app_db
+            .start_playback_session(path, "paused", &state_view::playback_runtime_snapshot(&raw))
+            .unwrap();
+        *state.playback.active_session_id.lock() = Some(id);
+        playback::ncm_scrobble::begin_ncm_scrobble_session(
+            &state,
+            id,
+            path,
+            &state_view::enrich_player_state(&state, raw),
+        );
+        playback::ncm_scrobble::stop_ncm_scrobble_segment(&state, id);
+        state
+            .playback
+            .ncm_scrobble
+            .lock()
+            .sessions
+            .get_mut(&id)
+            .unwrap()
+            .accumulated = Duration::from_secs(47);
+        owner.shutdown().unwrap();
+        assert_eq!(
+            state.playback.ncm_scrobble.lock().reports,
+            [(NcmScrobbleMode::Ncbl, 77, Some(47))]
+        );
+        let source = state
+            .app_db
+            .online_track_source_for_path(path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(source.scrobble_secs, Some(47));
+        drop(state);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn independent_runtime_needs_no_http_and_releases_data_ownership() {
